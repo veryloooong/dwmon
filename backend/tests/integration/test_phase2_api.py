@@ -1,9 +1,11 @@
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from cryptography.fernet import Fernet
 from httpx import ASGITransport, AsyncClient
 
+from app.collectors.telegram_channel import TelegramChannelCollector
 from app.config import Settings
 from app.db.models import Base
 from app.db.session import create_engine_and_sessionmaker
@@ -29,15 +31,40 @@ async def phase2_client(tmp_path: Path):
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
 
+    (tmp_path / "tg.session").write_bytes(b"sqlite")
     settings = Settings(
         database_url="sqlite+aiosqlite:///:memory:",
         dwmon_encryption_key=Fernet.generate_key().decode(),
         dwmon_jwt_secret="phase2-integration-jwt-secret-32b!",
         artifact_dir=str(tmp_path / "artifacts"),
         scratch_dir=str(tmp_path / "scratch"),
+        tg_api_id=12345,
+        tg_api_hash="test_hash",
+        tg_session_path=str(tmp_path / "tg"),
     )
     fake_redis = _FakeRedis()
     app = create_app(settings=settings, session_factory=factory, redis_client=fake_redis)
+
+    class _FakeTgClient:
+        async def connect(self) -> None:
+            return None
+
+        async def is_user_authorized(self) -> bool:
+            return True
+
+        async def get_entity(self, _target):
+            return SimpleNamespace(id=1000000001, username="example_channel_1")
+
+        async def iter_messages(self, _entity, offset_date=None):
+            if False:
+                yield None
+
+        async def disconnect(self) -> None:
+            return None
+
+    app.state.collector_registry.register(
+        TelegramChannelCollector(client_factory=lambda _s, _i, _h: _FakeTgClient(), settings=settings)
+    )
 
     async with factory() as session:
         auth = AuthService(

@@ -105,6 +105,7 @@ class FastWorkerSettings:
     on_startup = startup
     on_shutdown = shutdown
     redis_settings = _redis_settings()
+    job_timeout = 3600
 
 
 class HeavyWorkerSettings:

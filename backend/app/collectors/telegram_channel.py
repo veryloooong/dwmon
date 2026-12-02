@@ -1,8 +1,20 @@
+import asyncio
+import fcntl
+import os
 import re
-from datetime import UTC, datetime, timedelta
+import shutil
+import subprocess
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
-from app.collectors.base import CollectorResult
+from app.collectors.base import CollectorResult, RawObservation, parse_ulp_line
+from app.config import Settings, get_settings
+from app.domain.classifiers import matches_scope_target
+
+_DEFAULT_RG_PATTERN = r"(example\.com|example\.org|example\.net)"
 
 
 def channel_cutoff(
@@ -39,10 +51,114 @@ def caption_password(text: str) -> str:
     return m.group(1).strip() if m else ""
 
 
+@asynccontextmanager
+async def _session_lock(lock_path: Path) -> AsyncIterator[None]:
+    """Serialize Telethon SQLite session access across worker processes/containers."""
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                await asyncio.sleep(1.0)
+        yield
+    finally:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
+
+
 class TelegramChannelCollector:
     """Telethon channel harvester with --catch-up window and 7z+rg scanning."""
 
     kind = "telegram_channel"
+
+    def __init__(
+        self,
+        client_factory: Callable[[str, int, str], Any] | None = None,
+        settings: Settings | None = None,
+    ) -> None:
+        self._client_factory = client_factory or self._default_client_factory
+        self._settings = settings
+
+    @staticmethod
+    def _default_client_factory(session_path: str, api_id: int, api_hash: str) -> Any:
+        from telethon import TelegramClient
+
+        return TelegramClient(session_path, api_id, api_hash)
+
+    @staticmethod
+    def doc_name(msg: Any) -> str:
+        for attr in getattr(msg.document, "attributes", []) or []:
+            if hasattr(attr, "file_name") and attr.file_name:
+                return str(attr.file_name)
+        return f"msg_{msg.id}.bin"
+
+    @staticmethod
+    def rg_scan(target: Path, rg_pattern: str = _DEFAULT_RG_PATTERN) -> list[str]:
+        res = subprocess.run(
+            ["rg", "-i", "-N", "--no-heading", rg_pattern, str(target)],
+            capture_output=True,
+            text=True,
+        )
+        return [ln for ln in res.stdout.splitlines() if ln.strip()]
+
+    @classmethod
+    def extract_and_scan(
+        cls,
+        archive: Path,
+        password: str,
+        channel_label: str,
+        msg_date: date | None,
+        msg_id: int,
+        rg_pattern: str = _DEFAULT_RG_PATTERN,
+    ) -> list[RawObservation]:
+        """Extract archive if compressed, rg-scan for target terms, filter by scope, and delete temp files."""
+        hit_lines: list[str] = []
+        low = archive.name.lower()
+        ext_dir = archive.parent / f"ext_{channel_label}_{msg_id}"
+        try:
+            if low.endswith((".rar", ".zip", ".7z")):
+                ext_dir.mkdir(parents=True, exist_ok=True)
+                cmd = ["7z", "x", "-y", f"-o{ext_dir}", str(archive)]
+                if password:
+                    cmd.insert(2, f"-p{password}")
+                subprocess.run(cmd, capture_output=True, text=True, timeout=1800)
+                for fpath in (p for p in ext_dir.rglob("*") if p.is_file()):
+                    hit_lines.extend(cls.rg_scan(fpath, rg_pattern=rg_pattern))
+            else:
+                hit_lines.extend(cls.rg_scan(archive, rg_pattern=rg_pattern))
+        finally:
+            shutil.rmtree(ext_dir, ignore_errors=True)
+            archive.unlink(missing_ok=True)
+
+        date_tag = msg_date.isoformat() if msg_date else "unknown"
+        raw_label = f"{channel_label}_{date_tag}_{msg_id}"
+        observations: list[RawObservation] = []
+        for raw_line in hit_lines:
+            parsed = parse_ulp_line(raw_line)
+            if not parsed:
+                continue
+            host, username, pw = parsed
+            if not matches_scope_target(host, username):
+                continue
+            observations.append(
+                RawObservation(
+                    domain=host,
+                    login_host=host,
+                    username=username,
+                    password=pw,
+                    source_label="Telegram: channel drop",
+                    occurred_date=msg_date,
+                    raw_source_file=raw_label,
+                    external_record_id=f"{channel_label}:{msg_id}",
+                    metadata={"channel": channel_label, "msg_id": msg_id},
+                )
+            )
+        return observations
 
     async def collect(
         self,
@@ -50,18 +166,109 @@ class TelegramChannelCollector:
         checkpoint: dict[str, Any],
         dry_run: bool = False,
     ) -> CollectorResult:
-        channel = str(config.get("channel") or "@example_channel_1")
-        now = datetime.now(UTC)
-        cutoff = channel_cutoff(
-            checkpoint,
-            now=now,
-            hours=int(config.get("hours", 24)),
-            catch_up=bool(config.get("catch_up", True)),
-            max_days=int(config.get("max_catchup_days", 14)),
+        settings = self._settings or get_settings()
+        api_id_raw = config.get("api_id") or settings.tg_api_id or os.environ.get("TG_API_ID")
+        api_hash = str(config.get("api_hash") or settings.tg_api_hash or os.environ.get("TG_API_HASH") or "").strip()
+        session_path = str(
+            config.get("session_path") or settings.tg_session_path or os.environ.get("TG_SESSION_PATH") or "/var/lib/dwmon/sessions/tg"
         )
+        if not api_id_raw or not api_hash:
+            raise RuntimeError("TG_API_ID and TG_API_HASH must be configured for TelegramChannelCollector")
+        if not (Path(f"{session_path}.session").exists() or Path(session_path).exists()):
+            raise RuntimeError(f"Telegram session file not found at {session_path}.session")
+
+        channel = str(config.get("channel") or "@example_channel_1")
+        hours = int(config.get("hours", 24))
+        catch_up = bool(config.get("catch_up", True))
+        max_days = int(config.get("max_catchup_days", 14))
+        max_bytes = int(float(config.get("max_gb", 4.0)) * (1024**3))
+        rg_pattern = str(config.get("rg_pattern") or _DEFAULT_RG_PATTERN)
+        scratch_dir = Path(config.get("scratch_dir") or settings.scratch_dir)
+
+        now = datetime.now(UTC)
+        cutoff = channel_cutoff(checkpoint, now=now, hours=hours, catch_up=catch_up, max_days=max_days)
+        seen_list: list[int] = [int(x) for x in (checkpoint.get("seen") or [])]
+        done_ids = set(seen_list)
+
+        observations: list[RawObservation] = []
+        candidates = 0
+        oversized = 0
+        downloaded = 0
+        logs: list[str] = []
+
+        async with _session_lock(Path(f"{session_path}.lock")):
+            client = self._client_factory(session_path, int(api_id_raw), api_hash)
+            await client.connect()
+            try:
+                if not await client.is_user_authorized():
+                    raise RuntimeError("tg.session is not authorized")
+                target: int | str = int(channel) if channel.lstrip("-").isdigit() else channel
+                entity = await client.get_entity(target)
+                ch_id = str(entity.id)
+                label = str(getattr(entity, "username", None) or ch_id)
+                logs.append(f"telegram_channel={label} (id={ch_id}) cutoff={cutoff.isoformat()[:16]}")
+
+                async for msg in client.iter_messages(entity, offset_date=now):
+                    msg_dt = getattr(msg, "date", None)
+                    if msg_dt is not None:
+                        aware_dt = msg_dt.replace(tzinfo=UTC) if msg_dt.tzinfo is None else msg_dt
+                        if aware_dt < cutoff:
+                            break
+                    if msg.id in done_ids:
+                        continue
+                    doc = getattr(msg, "document", None)
+                    if doc is None:
+                        continue
+
+                    fname = self.doc_name(msg)
+                    pw = caption_password(getattr(msg, "raw_text", "") or "")
+                    doc_size = int(getattr(doc, "size", 0) or 0)
+
+                    if doc_size > max_bytes:
+                        oversized += 1
+                        logs.append(f"skip oversized msg={msg.id} {fname} ({doc_size} B)")
+                        if not dry_run:
+                            seen_list.append(int(msg.id))
+                        continue
+
+                    if dry_run:
+                        candidates += 1
+                        logs.append(f"dry_run candidate msg={msg.id} {fname} ({doc_size} B) pw={'yes' if pw else 'no'}")
+                        continue
+
+                    dl_dir = scratch_dir / "tg_dl"
+                    dl_dir.mkdir(parents=True, exist_ok=True)
+                    os.chmod(dl_dir, 0o700)
+                    safe = re.sub(r"[^A-Za-z0-9._-]+", "_", fname)
+                    dest = dl_dir / f"{ch_id}_{msg.id}_{safe}"
+                    await client.download_media(msg, file=str(dest))
+                    downloaded += 1
+                    msg_date = msg_dt.date() if msg_dt is not None else None
+                    msg_obs = await asyncio.to_thread(
+                        self.extract_and_scan,
+                        dest,
+                        pw,
+                        label,
+                        msg_date,
+                        int(msg.id),
+                        rg_pattern,
+                    )
+                    observations.extend(msg_obs)
+                    seen_list.append(int(msg.id))
+                    logs.append(f"processed msg={msg.id} {fname} scope_obs={len(msg_obs)}")
+            finally:
+                await client.disconnect()
+
+        now_str = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S")
+        updated_cp = None if dry_run else {**checkpoint, "seen": sorted(set(seen_list))[-500:], "last_run": now_str}
         return CollectorResult(
-            observations=[],
-            updated_checkpoint=None if dry_run else {**checkpoint, "last_run": now.strftime("%Y-%m-%d %H:%M:%S")},
-            logs=[f"telegram_channel={channel} cutoff={cutoff.isoformat()[:16]}"],
-            metrics={"observations": 0},
+            observations=observations,
+            updated_checkpoint=updated_cp,
+            logs=logs,
+            metrics={
+                "candidates": candidates if dry_run else downloaded,
+                "downloaded": downloaded,
+                "oversized": oversized,
+                "observations": len(observations),
+            },
         )

@@ -38,9 +38,11 @@ services:
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       DWMON_ENCRYPTION_KEY: ${DWMON_ENCRYPTION_KEY:-}
       DWMON_JWT_SECRET: ${DWMON_JWT_SECRET:-dev-insecure-jwt-secret-change-in-prod-32b}
+      TG_SESSION_PATH: /var/lib/dwmon/sessions/tg
     volumes:
       - ./data/artifacts:/var/lib/dwmon/artifacts
       - ./data/scratch:/var/lib/dwmon/scratch
+      - ./sessions:/var/lib/dwmon/sessions
     ports:
       - "8000:8000"
     depends_on:
@@ -83,9 +85,11 @@ services:
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       DWMON_ENCRYPTION_KEY: ${DWMON_ENCRYPTION_KEY:-}
       DWMON_JWT_SECRET: ${DWMON_JWT_SECRET:-dev-insecure-jwt-secret-change-in-prod-32b}
+      TG_SESSION_PATH: /var/lib/dwmon/sessions/tg
     volumes:
       - ./data/artifacts:/var/lib/dwmon/artifacts
       - ./data/scratch:/var/lib/dwmon/scratch
+      - ./sessions:/var/lib/dwmon/sessions
     depends_on:
       postgres:
         condition: service_healthy
@@ -106,9 +110,11 @@ services:
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       DWMON_ENCRYPTION_KEY: ${DWMON_ENCRYPTION_KEY:-}
       DWMON_JWT_SECRET: ${DWMON_JWT_SECRET:-dev-insecure-jwt-secret-change-in-prod-32b}
+      TG_SESSION_PATH: /var/lib/dwmon/sessions/tg
     volumes:
       - ./data/artifacts:/var/lib/dwmon/artifacts
       - ./data/scratch:/var/lib/dwmon/scratch
+      - ./sessions:/var/lib/dwmon/sessions
     depends_on:
       postgres:
         condition: service_healthy

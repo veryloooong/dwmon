@@ -13,6 +13,7 @@ from app.domain.classifiers import (
     is_hash_or_cipher,
     is_third_party,
     mask_password,
+    matches_scope_target,
     normalize_domain_and_url,
     password_sha256_prefix,
     password_status,
@@ -135,3 +136,18 @@ def test_build_dedupe_key() -> None:
     assert k1 == k2
     assert k1 != k3
     assert len(k1) == 64
+
+
+def test_matches_scope_target() -> None:
+    assert matches_scope_target("identity.monitored.example", "bob@gmail.com")
+    assert matches_scope_target("github.com", "alice@monitored.example")
+    assert matches_scope_target("monitored-internal.example.net", "bob@gmail.com")
+    assert matches_scope_target("portal.example.com", "admin@monitoreduk.onmicrosoft.com")
+    assert matches_scope_target("example.com", "monitored_svc")
+
+    # Password-only rg hit (unrelated host + unrelated username) must be rejected
+    assert not matches_scope_target("example.com", "bob@gmail.com")
+
+    # False-positive substrings must be rejected even if domain/user looks similar
+    assert not matches_scope_target("falsematch1.example", "monitored@falsematch1.example")
+    assert not matches_scope_target("falsematch2.example", "monitored_admin")

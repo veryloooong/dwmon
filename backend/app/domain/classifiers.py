@@ -93,6 +93,25 @@ def is_excluded_match(
     return any(rx.search(domain) or rx.search(username) for rx in compiled)
 
 
+def matches_scope_target(
+    host: str,
+    username: str,
+    company_domains: Iterable[str] = DEFAULT_COMPANY_DOMAINS,
+    exclusion_patterns: Iterable[str] = DEFAULT_EXCLUSION_PATTERNS,
+) -> bool:
+    """Return True if host or username matches monitored scope rules (excludes password-only hits)."""
+    clean_host = host.strip().lower().strip(".")
+    if is_excluded_match(clean_host, username, exclusion_patterns):
+        return False
+    domains_tuple = tuple(d.lower() for d in company_domains)
+    edom = email_domain(username)
+    if is_company_host(clean_host, domains_tuple):
+        return True
+    if edom and (edom in domains_tuple or _is_tenant_variant(edom, set(domains_tuple))):
+        return True
+    return False
+
+
 def normalize_domain_and_url(raw_domain: str, existing_url: str | None) -> tuple[str, str | None]:
     """Strip scheme/port/path from raw_domain; preserve path as source_url if missing."""
     raw = raw_domain.strip()

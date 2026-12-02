@@ -187,3 +187,78 @@ async def test_pipeline_runner_4_stages_exclusions_hibp_and_siem_output(db_sessi
     failed_run = await runner.run_source(src_fail.id, trigger="manual")
     assert failed_run.status == RunStatus.FAILED.value
     assert "upstream 503" in (failed_run.error_summary or "")
+
+
+class _FakeArqPool:
+    def __init__(self) -> None:
+        self.calls: list[dict] = []
+
+    async def enqueue_job(self, func_name: str, *args, **kwargs) -> None:
+        self.calls.append({"func": func_name, "args": args, "kwargs": kwargs})
+
+
+async def test_scheduler_tick_skips_manual_upload_and_uses_deterministic_job_id() -> None:
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+
+    from app.domain.enums import SourceKind
+    from app.workers.scheduler import tick_once
+
+    engine, factory = create_engine_and_sessionmaker("sqlite+aiosqlite:///:memory:")
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+
+    async with factory() as session:
+        repo = SqlAlchemySourceRepository(session)
+        await repo.create(
+            Source(
+                name="manual-upload",
+                kind=SourceKind.MANUAL_UPLOAD.value,
+                queue="fast",
+                enabled=True,
+                cron_expr="0 0 31 2 *",
+                catch_up=False,
+                config={},
+                checkpoint={},
+            )
+        )
+        await repo.create(
+            Source(
+                name="bad-cron",
+                kind="secretline",
+                queue="fast",
+                enabled=True,
+                cron_expr="not a valid cron",
+                catch_up=True,
+                config={},
+                checkpoint={"last_run": "2026-12-01 05:00:00"},
+            )
+        )
+        due_src = await repo.create(
+            Source(
+                name="secretline-free",
+                kind="secretline",
+                queue="fast",
+                enabled=True,
+                cron_expr="5 5 * * *",
+                catch_up=True,
+                config={},
+                checkpoint={"last_run": "2020-01-01 00:00:00"},
+            )
+        )
+        await session.commit()
+
+    pool = _FakeArqPool()
+    assert isinstance(factory, async_sessionmaker)
+    enqueued_1 = await tick_once(factory, pool)
+    enqueued_2 = await tick_once(factory, pool)
+    await engine.dispose()
+
+    assert enqueued_1 == 1
+    assert enqueued_2 == 1
+    assert len(pool.calls) == 2
+    assert pool.calls[0]["args"] == (str(due_src.id), "scheduled")
+    assert pool.calls[0]["kwargs"]["_queue_name"] == "dwmon:fast"
+    job_id_1 = pool.calls[0]["kwargs"].get("_job_id")
+    job_id_2 = pool.calls[1]["kwargs"].get("_job_id")
+    assert job_id_1 is not None and job_id_1.startswith(f"sched:{due_src.id}:")
+    assert job_id_1 == job_id_2

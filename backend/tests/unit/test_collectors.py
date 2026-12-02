@@ -1,4 +1,7 @@
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
 
 import httpx
 
@@ -108,3 +111,185 @@ def test_secretline_helpers_and_tg_catchup() -> None:
     )
     assert caption_password("Archive\nPassword:\n`pass123`") == "pass123"
     assert isinstance(TelegramChannelCollector(), object)
+
+
+def test_secretline_extract_mirrors_and_parse_hit_lines() -> None:
+    html = """
+    <html><body>
+      <a href="https://pixeldrain.com/u/abcd1234">Pixeldrain</a>
+      <a href="https://www.mediafire.com/file/xyz999/dump.txt/file">Mediafire</a>
+      <a href="https://mega.nz/file/foo#bar">Mega</a>
+    </body></html>
+    """
+    mirrors = SecretlineCollector.extract_mirrors(html)
+    assert mirrors == {
+        "pixeldrain": "https://pixeldrain.com/api/file/abcd1234",
+        "mediafire": "https://www.mediafire.com/file/xyz999/dump.txt/file",
+        "mega": "https://mega.nz/file/foo#bar",
+    }
+
+    lines = [
+        "https://identity.monitored.example/adfs/ls:alice@monitored.example:StrongPass1",
+        "https://unrelated.example.com/login:bob@gmail.com:monitored_in_password",
+        "https://falsematch1.example/login:alice@falsematch1.example:Pass123",
+    ]
+    obs = SecretlineCollector.parse_hit_lines(lines, dump_title="Daily Mix #1", file_id="f100")
+    assert len(obs) == 1
+    assert obs[0].domain == "identity.monitored.example"
+    assert obs[0].username == "alice@monitored.example"
+    assert obs[0].password == "StrongPass1"
+    assert obs[0].source_label == "Secretline: ulp dump"
+    assert obs[0].raw_source_file == "Daily Mix #1"
+    assert obs[0].external_record_id == "f100"
+
+
+class _FakeHttpResp:
+    def __init__(self, body: str, url: str = "https://secretline.top/", status: int = 200) -> None:
+        self._body = body.encode("utf-8")
+        self._url = url
+        self.status = status
+
+    def geturl(self) -> str:
+        return self._url
+
+    def read(self) -> bytes:
+        return self._body
+
+
+class _FakeSecretlineOpener:
+    def __init__(self, pages: dict[str, str]) -> None:
+        self.pages = pages
+        self.calls: list[str] = []
+
+    def open(self, req_or_url, timeout: int = 20):
+        url = req_or_url.full_url if hasattr(req_or_url, "full_url") else str(req_or_url)
+        self.calls.append(url)
+        return _FakeHttpResp(self.pages[url], url=url)
+
+
+async def test_secretline_collect_dry_run_skips_vip_and_seen(tmp_path: Path) -> None:
+    index_html = """
+    <html><body>
+      <div class="file-item" data-file-id="seen1"><a class="view-file-btn">Already Seen</a></div>
+      <div class="file-item file-item--vip" data-file-id="vip1"><a class="view-file-btn">VIP Pack [VIP]</a></div>
+      <div class="file-item" data-file-id="new1"><a class="view-file-btn">Fresh Free NEW</a></div>
+      <a href="/?page=1">1</a>
+    </body></html>
+    """
+    opener = _FakeSecretlineOpener({"https://secretline.top/?page=1": index_html})
+    collector = SecretlineCollector(opener_factory=lambda _cookie_path, _base_url: opener)
+    res = await collector.collect(
+        config={"base_url": "https://secretline.top", "scratch_dir": str(tmp_path)},
+        checkpoint={"seen_ids": ["seen1"]},
+        dry_run=True,
+    )
+    assert res.observations == []
+    assert res.updated_checkpoint is None
+    assert res.metrics["pages"] == 1
+    assert res.metrics["targets"] == 1
+    # Dry run never fetches /file/ or /like/file/
+    assert opener.calls == ["https://secretline.top/?page=1"]
+
+
+def test_telegram_extract_and_scan_filters_scope_and_cleans_up(tmp_path: Path) -> None:
+    target = tmp_path / "drop.txt"
+    target.write_text(
+        "https://identity.monitored.example/adfs/ls:alice@monitored.example:StrongPass9\n"
+        "https://other.example.com/login:bob@gmail.com:monitored_pass_only\n",
+        encoding="utf-8",
+    )
+    obs = TelegramChannelCollector.extract_and_scan(
+        target,
+        password="",
+        channel_label="example_channel_1",
+        msg_date=date(2026, 12, 2),
+        msg_id=42,
+    )
+    assert len(obs) == 1
+    assert obs[0].domain == "identity.monitored.example"
+    assert obs[0].username == "alice@monitored.example"
+    assert obs[0].password == "StrongPass9"
+    assert obs[0].source_label == "Telegram: channel drop"
+    assert obs[0].raw_source_file == "example_channel_1_2026-12-02_42"
+    assert not target.exists()
+
+
+class _FakeTelethonClient:
+    def __init__(self, messages: list[Any]) -> None:
+        self._messages = messages
+        self.downloaded: list[int] = []
+        self.disconnected = False
+
+    async def connect(self) -> None:
+        return None
+
+    async def is_user_authorized(self) -> bool:
+        return True
+
+    async def get_entity(self, target):
+        return SimpleNamespace(id=1000000001, username="example_channel_1")
+
+    async def iter_messages(self, entity, offset_date=None):
+        for m in self._messages:
+            yield m
+
+    async def download_media(self, msg, file: str) -> str:
+        self.downloaded.append(msg.id)
+        return file
+
+    async def disconnect(self) -> None:
+        self.disconnected = True
+
+
+async def test_telegram_collect_dry_run_with_mock_client(tmp_path: Path) -> None:
+    sess = tmp_path / "tg.session"
+    sess.write_bytes(b"sqlite")
+    now = datetime.now(UTC)
+    msgs = [
+        SimpleNamespace(
+            id=100,
+            date=now - timedelta(hours=1),
+            document=SimpleNamespace(size=1024, attributes=[SimpleNamespace(file_name="seen.txt")]),
+            raw_text="",
+        ),
+        SimpleNamespace(
+            id=102,
+            date=now - timedelta(hours=2),
+            document=SimpleNamespace(size=2048, attributes=[SimpleNamespace(file_name="daily.rar")]),
+            raw_text="Password:\n`pass123`",
+        ),
+        SimpleNamespace(
+            id=101,
+            date=now - timedelta(hours=3),
+            document=SimpleNamespace(size=6 * 1024**3, attributes=[SimpleNamespace(file_name="huge.rar")]),
+            raw_text="",
+        ),
+        SimpleNamespace(
+            id=99,
+            date=now - timedelta(days=30),
+            document=SimpleNamespace(size=500, attributes=[SimpleNamespace(file_name="old.txt")]),
+            raw_text="",
+        ),
+    ]
+    fake_client = _FakeTelethonClient(msgs)
+    collector = TelegramChannelCollector(client_factory=lambda _s, _i, _h: fake_client)
+    res = await collector.collect(
+        config={
+            "channel": "@example_channel_1",
+            "max_gb": 4,
+            "catch_up": True,
+            "skip_links": True,
+            "api_id": 12345,
+            "api_hash": "abc",
+            "session_path": str(tmp_path / "tg"),
+            "scratch_dir": str(tmp_path),
+        },
+        checkpoint={"seen": [100], "last_run": (now - timedelta(hours=24)).strftime("%Y-%m-%d %H:%M:%S")},
+        dry_run=True,
+    )
+    assert res.observations == []
+    assert res.updated_checkpoint is None
+    assert res.metrics["candidates"] == 1
+    assert res.metrics["oversized"] == 1
+    assert fake_client.downloaded == []
+    assert fake_client.disconnected is True

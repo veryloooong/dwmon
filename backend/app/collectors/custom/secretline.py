@@ -1,15 +1,43 @@
+import asyncio
+import http.cookiejar
+import json
+import os
 import re
+import secrets
+import subprocess
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from collections.abc import Callable
+from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 from bs4 import BeautifulSoup
 
-from app.collectors.base import CollectorResult
+from app.collectors.base import CollectorResult, RawObservation, parse_ulp_line
+from app.config import get_settings
+from app.domain.classifiers import matches_scope_target
+
+_BASE_URL = "https://secretline.top"
+_USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36"
+_DEFAULT_MAX_BYTES = 2 * 1024 * 1024 * 1024
+_DEFAULT_RG_PATTERN = r"(example\.com|example\.org|example\.net)"
 
 
 class SecretlineCollector:
-    """Migrated Secretline.top free-dump index parser, captcha solver, and mirror extractor."""
+    """Migrated Secretline.top free-dump index parser, captcha solver, and mirror harvester."""
 
     kind = "secretline"
+
+    def __init__(
+        self,
+        opener_factory: Callable[[Path, str], Any] | None = None,
+        downloader: Callable[[dict[str, str], Path, int], bool] | None = None,
+    ) -> None:
+        self._opener_factory = opener_factory or self._build_authenticated_opener
+        self._downloader = downloader or self._download_file
 
     @staticmethod
     def solve_captcha(page_html: str) -> tuple[str, str]:
@@ -34,16 +62,276 @@ class SecretlineCollector:
             rows.append({"file_id": fid, "title": title, "is_vip": is_vip, "page": page})
         return rows, max_page
 
+    @staticmethod
+    def extract_mirrors(page_html: str) -> dict[str, str]:
+        soup = BeautifulSoup(page_html, "lxml")
+        links: dict[str, str] = {}
+        for a in soup.select("a[href]"):
+            href = str(a.get("href", ""))
+            if "pixeldrain.com/u/" in href:
+                fid = href.rstrip("/").split("/")[-1]
+                links.setdefault("pixeldrain", f"https://pixeldrain.com/api/file/{fid}")
+            elif "mediafire.com/file/" in href:
+                links.setdefault("mediafire", href)
+            elif "mega.nz/" in href:
+                links.setdefault("mega", href)
+        return links
+
+    @staticmethod
+    def parse_hit_lines(
+        lines: list[str],
+        dump_title: str,
+        file_id: str,
+    ) -> list[RawObservation]:
+        observations: list[RawObservation] = []
+        label = dump_title.strip() or file_id
+        for raw_line in lines:
+            parsed = parse_ulp_line(raw_line)
+            if not parsed:
+                continue
+            host, username, password = parsed
+            if not matches_scope_target(host, username):
+                continue
+            observations.append(
+                RawObservation(
+                    domain=host,
+                    login_host=host,
+                    username=username,
+                    password=password,
+                    source_label="Secretline: ulp dump",
+                    raw_source_file=label,
+                    external_record_id=file_id,
+                    metadata={"file_id": file_id, "dump_title": label},
+                )
+            )
+        return observations
+
+    @staticmethod
+    def _build_authenticated_opener(cookie_path: Path, base_url: str) -> urllib.request.OpenerDirector:
+        cj = http.cookiejar.CookieJar()
+        if cookie_path.exists():
+            for c in json.loads(cookie_path.read_text(encoding="utf-8")):
+                cj.set_cookie(
+                    http.cookiejar.Cookie(
+                        0,
+                        c["name"],
+                        c["value"],
+                        None,
+                        False,
+                        c["domain"],
+                        True,
+                        c["domain"].startswith("."),
+                        c["path"],
+                        True,
+                        True,
+                        None,
+                        True,
+                        None,
+                        None,
+                        {},
+                        False,
+                    )
+                )
+        opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
+        opener.addheaders = [("User-Agent", _USER_AGENT)]
+
+        resp = opener.open(f"{base_url}/", timeout=20)
+        if "/login" not in resp.geturl():
+            return opener
+
+        reg_html = opener.open(f"{base_url}/register", timeout=20).read().decode("utf-8", "ignore")
+        tok, ans = SecretlineCollector.solve_captcha(reg_html)
+        body = urllib.parse.urlencode(
+            {
+                "username": f"mon_{secrets.token_hex(4)}",
+                "password": secrets.token_urlsafe(14),
+                "captcha_token": tok,
+                "captcha": ans,
+            }
+        ).encode()
+        resp = opener.open(urllib.request.Request(f"{base_url}/register", data=body), timeout=20)
+        if "/login" in resp.geturl() or "/register" in resp.geturl():
+            raise RuntimeError(f"Secretline auto-registration failed at {resp.geturl()}")
+
+        cookie_path.parent.mkdir(parents=True, exist_ok=True)
+        cookies = [{"name": c.name, "value": c.value, "domain": c.domain, "path": c.path} for c in cj]
+        cookie_path.write_text(json.dumps(cookies), encoding="utf-8")
+        os.chmod(cookie_path, 0o600)
+        return opener
+
+    @staticmethod
+    def _download_file(mirrors: dict[str, str], dest: Path, max_bytes: int) -> bool:
+        curl_flags = [
+            "curl",
+            "-sSLf",
+            "--connect-timeout",
+            "15",
+            "--speed-time",
+            "15",
+            "--speed-limit",
+            "204800",
+            "--max-time",
+            "120",
+            "--max-filesize",
+            str(max_bytes),
+        ]
+        if "mediafire" in mirrors:
+            try:
+                mf = subprocess.run(
+                    ["curl", "-sSLf", "--connect-timeout", "15", "--max-time", "30", mirrors["mediafire"]],
+                    capture_output=True,
+                    text=True,
+                    timeout=35,
+                )
+                m = re.search(r'href="(https://download[^"]+)"', mf.stdout)
+                if m:
+                    r = subprocess.run(curl_flags + ["-o", str(dest), m.group(1)], capture_output=True, text=True, timeout=130)
+                    if r.returncode == 0 and dest.exists() and dest.stat().st_size > 0:
+                        return True
+            except subprocess.TimeoutExpired:
+                pass
+            dest.unlink(missing_ok=True)
+        if "mega" in mirrors:
+            try:
+                r = subprocess.run(["megadl", "--path", str(dest), mirrors["mega"]], capture_output=True, text=True, timeout=150)
+                if r.returncode == 0 and dest.exists() and dest.stat().st_size > 0:
+                    return True
+            except subprocess.TimeoutExpired:
+                pass
+            dest.unlink(missing_ok=True)
+        if "pixeldrain" in mirrors:
+            try:
+                r = subprocess.run(curl_flags + ["-o", str(dest), mirrors["pixeldrain"]], capture_output=True, text=True, timeout=130)
+                if r.returncode == 0 and dest.exists() and dest.stat().st_size > 0:
+                    return True
+            except subprocess.TimeoutExpired:
+                pass
+            dest.unlink(missing_ok=True)
+        return False
+
+    def _collect_sync(
+        self,
+        config: dict[str, Any],
+        checkpoint: dict[str, Any],
+        dry_run: bool,
+    ) -> CollectorResult:
+        base_url = str(config.get("base_url") or _BASE_URL).rstrip("/")
+        scratch_dir = Path(config.get("scratch_dir") or get_settings().scratch_dir)
+        max_bytes = int(config.get("max_bytes", _DEFAULT_MAX_BYTES))
+        rg_pattern = str(config.get("rg_pattern") or _DEFAULT_RG_PATTERN)
+        page_delay = float(config.get("page_delay_sec", 1.5))
+        item_delay = float(config.get("item_delay_sec", 3.0))
+
+        cookie_path = scratch_dir / "secretline_cookies.json"
+        dl_dir = scratch_dir / "sl_dl"
+        opener = self._opener_factory(cookie_path, base_url)
+
+        seen_list: list[str] = [str(x) for x in (checkpoint.get("seen_ids") or [])]
+        known_ids = set(seen_list)
+        items: dict[str, dict[str, Any]] = {}
+        page, max_page = 1, 1
+        while page <= max_page:
+            if page > 1 and page_delay > 0:
+                time.sleep(page_delay)
+            try:
+                resp = opener.open(f"{base_url}/?page={page}", timeout=20)
+            except urllib.error.HTTPError as exc:
+                if exc.code == 429:
+                    raise RuntimeError(f"HTTP 429 on index page {page}") from exc
+                raise
+            if getattr(resp, "status", 200) == 429:
+                raise RuntimeError(f"HTTP 429 on index page {page}")
+            rows, seen_max = self.parse_index_page(resp.read().decode("utf-8", "ignore"), page=page)
+            max_page = max(max_page, seen_max)
+            for row in rows:
+                if row["file_id"]:
+                    items.setdefault(row["file_id"], row)
+            page += 1
+
+        targets = [v for fid, v in items.items() if fid not in known_ids and not v["is_vip"]]
+        logs = [f"secretline pages={max_page} indexed={len(items)} targets={len(targets)}"]
+
+        if dry_run or not targets:
+            now_str = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S")
+            return CollectorResult(
+                observations=[],
+                updated_checkpoint=None if dry_run else {"seen_ids": seen_list, "last_run": now_str},
+                logs=logs + [f"dry_run={dry_run} sample={[t['file_id'] for t in targets[:10]]}"],
+                metrics={"pages": max_page, "indexed": len(items), "targets": len(targets), "observations": 0},
+            )
+
+        dl_dir.mkdir(parents=True, exist_ok=True)
+        os.chmod(dl_dir, 0o700)
+
+        observations: list[RawObservation] = []
+        scanned = 0
+        for idx, item in enumerate(targets, 1):
+            fid = item["file_id"]
+            title = re.sub(r"\s+NEW$", "", item["title"]).strip()
+            if item_delay > 0:
+                time.sleep(item_delay)
+            html = opener.open(f"{base_url}/file/{fid}", timeout=20).read().decode("utf-8", "ignore")
+            mirrors = self.extract_mirrors(html)
+            if not mirrors and f"/like/file/{fid}" in html:
+                req = urllib.request.Request(f"{base_url}/like/file/{fid}", data=b"")
+                try:
+                    like_resp = opener.open(req, timeout=20)
+                    like_status = getattr(like_resp, "status", 200)
+                    like_body = like_resp.read().decode("utf-8", "ignore")
+                except urllib.error.HTTPError as exc:
+                    if exc.code == 429:
+                        logs.append(f"STOPPED on like HTTP 429 at {idx}/{len(targets)} ({fid})")
+                        break
+                    raise
+                if like_status == 429 or ("limit" in like_body.lower() and "like" in like_body.lower()):
+                    logs.append(f"STOPPED on like cap/429 at {idx}/{len(targets)} ({fid})")
+                    break
+                if page_delay > 0:
+                    time.sleep(page_delay)
+                html = opener.open(f"{base_url}/file/{fid}", timeout=20).read().decode("utf-8", "ignore")
+                mirrors = self.extract_mirrors(html)
+
+            if not mirrors:
+                logs.append(f"[{idx}/{len(targets)}] {fid} locked2/no-mirrors: {title}")
+                seen_list.append(fid)
+                continue
+
+            dest = dl_dir / f"{fid}.txt"
+            try:
+                ok = self._downloader(mirrors, dest, max_bytes)
+                if not ok:
+                    logs.append(f"[{idx}/{len(targets)}] {fid} dl-failed: {title}")
+                    seen_list.append(fid)
+                    continue
+
+                rg = subprocess.run(["rg", "-i", "-N", "--no-heading", rg_pattern, str(dest)], capture_output=True, text=True)
+                lines = [ln for ln in rg.stdout.splitlines() if ln.strip()]
+                parsed_obs = self.parse_hit_lines(lines, dump_title=title, file_id=fid)
+                observations.extend(parsed_obs)
+                seen_list.append(fid)
+                scanned += 1
+                logs.append(f"[{idx}/{len(targets)}] {fid} done rg_hits={len(lines)} scope_obs={len(parsed_obs)}")
+            finally:
+                dest.unlink(missing_ok=True)
+
+        now_str = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S")
+        return CollectorResult(
+            observations=observations,
+            updated_checkpoint={"seen_ids": seen_list, "last_run": now_str},
+            logs=logs,
+            metrics={
+                "pages": max_page,
+                "indexed": len(items),
+                "targets": len(targets),
+                "scanned": scanned,
+                "observations": len(observations),
+            },
+        )
+
     async def collect(
         self,
         config: dict[str, Any],
         checkpoint: dict[str, Any],
         dry_run: bool = False,
     ) -> CollectorResult:
-        # Live HTTP crawling integrates with mirrors/rg/megadl inside workers;
-        # deterministic dry-run / empty checkpoint path returns cleanly when index is empty.
-        return CollectorResult(
-            observations=[],
-            logs=["secretline collector ready"],
-            metrics={"observations": 0},
-        )
+        return await asyncio.to_thread(self._collect_sync, config, checkpoint, dry_run)

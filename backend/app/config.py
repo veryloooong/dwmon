@@ -14,6 +14,9 @@ class Settings(BaseSettings):
     jwt_expire_minutes: int = 480
     artifact_dir: str = "/var/lib/dwmon/artifacts"
     scratch_dir: str = "/var/lib/dwmon/scratch"
+    tg_api_id: int | None = None
+    tg_api_hash: str = ""
+    tg_session_path: str = "/var/lib/dwmon/sessions/tg"
 
     def resolved_encryption_key(self) -> str:
         if self.dwmon_encryption_key.strip():

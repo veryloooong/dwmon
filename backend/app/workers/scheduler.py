@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import get_settings
 from app.db.session import create_engine_and_sessionmaker
+from app.domain.enums import SourceKind
 from app.repositories.sqlalchemy import SqlAlchemySourceRepository
 
 logger = logging.getLogger("dwmon.scheduler")
@@ -39,18 +40,52 @@ def is_source_due(
     return next_run <= now
 
 
+def scheduled_slot_id(
+    source_id: object,
+    cron_expr: str,
+    checkpoint: dict,
+    now: datetime,
+    catch_up: bool = True,
+) -> str:
+    """Deterministic job_id for a due cron window to prevent duplicate enqueue on 60s ticks."""
+    last_raw = checkpoint.get("last_run")
+    if catch_up and last_raw:
+        try:
+            last_dt = datetime.strptime(str(last_raw)[:19], "%Y-%m-%d %H:%M:%S").replace(tzinfo=UTC)
+            slot_dt = croniter(cron_expr, last_dt).get_next(datetime)
+        except ValueError:
+            slot_dt = croniter(cron_expr, now).get_prev(datetime)
+    else:
+        slot_dt = croniter(cron_expr, now).get_prev(datetime)
+    if slot_dt.tzinfo is None:
+        slot_dt = slot_dt.replace(tzinfo=UTC)
+    return f"sched:{source_id}:{int(slot_dt.timestamp())}"
+
+
 async def tick_once(session_factory: async_sessionmaker[AsyncSession], redis_pool) -> int:
     now = datetime.now(UTC)
     enqueued = 0
     async with session_factory() as session:
         sources = await SqlAlchemySourceRepository(session).list_enabled()
         for src in sources:
-            if not is_source_due(src.cron_expr, src.checkpoint, now, catch_up=src.catch_up):
+            if src.kind == SourceKind.MANUAL_UPLOAD.value:
                 continue
-            queue_name = "dwmon:heavy" if src.queue == "heavy" else "dwmon:fast"
-            await redis_pool.enqueue_job("run_source_job", str(src.id), "scheduled", _queue_name=queue_name)
-            enqueued += 1
-            logger.info("Enqueued source=%s queue=%s", src.name, queue_name)
+            try:
+                if not is_source_due(src.cron_expr, src.checkpoint, now, catch_up=src.catch_up):
+                    continue
+                job_id = scheduled_slot_id(src.id, src.cron_expr, src.checkpoint, now, catch_up=src.catch_up)
+                queue_name = "dwmon:heavy" if src.queue == "heavy" else "dwmon:fast"
+                await redis_pool.enqueue_job(
+                    "run_source_job",
+                    str(src.id),
+                    "scheduled",
+                    _queue_name=queue_name,
+                    _job_id=job_id,
+                )
+                enqueued += 1
+                logger.info("Enqueued source=%s queue=%s job_id=%s", src.name, queue_name, job_id)
+            except Exception as exc:
+                logger.exception("Scheduler evaluation error for source=%s: %s", src.name, exc)
     return enqueued
 
 
