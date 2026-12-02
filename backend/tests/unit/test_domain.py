@@ -1,0 +1,137 @@
+from datetime import date
+
+import pytest
+
+from app.domain.classifiers import (
+    DEFAULT_COMPANY_DOMAINS,
+    DEFAULT_EXCLUSION_PATTERNS,
+    build_dedupe_key,
+    classify_identity,
+    classify_severity,
+    email_domain,
+    is_excluded_match,
+    is_hash_or_cipher,
+    is_third_party,
+    mask_password,
+    normalize_domain_and_url,
+    password_sha256_prefix,
+    password_status,
+)
+from app.domain.enums import IdentityClass, PasswordStatus, Severity
+
+
+def test_email_domain_and_third_party() -> None:
+    assert email_domain("Alice@Monitored.example") == "monitored.example"
+    assert email_domain("localadmin") == ""
+    assert not is_third_party("alice@monitored.example", DEFAULT_COMPANY_DOMAINS)
+    assert not is_third_party("localadmin", DEFAULT_COMPANY_DOMAINS)
+    assert is_third_party("partner@gmail.com", DEFAULT_COMPANY_DOMAINS)
+    assert not is_third_party("u@portal-a.test", DEFAULT_COMPANY_DOMAINS)
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("0x1234abcd", True),
+        ("5f4dcc3b5aa765d61d8327deb882cf99", True),
+        ("a" * 40, True),
+        ("b" * 64, True),
+        ("QWxhZGRpbjpvcGVuIHNlc2FtZQ==", True),
+        ("plainpass123", False),
+        ("abcde", False),
+    ],
+)
+def test_is_hash_or_cipher(value: str, expected: bool) -> None:
+    assert is_hash_or_cipher(value) is expected
+
+
+def test_password_status_rules() -> None:
+    assert password_status("") == PasswordStatus.NONE
+    assert password_status("?") == PasswordStatus.NONE
+    assert password_status("12345") == PasswordStatus.NONE
+    assert password_status("123456") == PasswordStatus.LEAKED
+    assert password_status("pa**word") == PasswordStatus.PARTIAL
+    assert password_status("5f4dcc3b5aa765d61d8327deb882cf99") == PasswordStatus.PARTIAL
+    assert password_status("abc=") == PasswordStatus.PARTIAL
+
+
+def test_mask_password_exact_censor_parity() -> None:
+    assert mask_password("") == ""
+    assert mask_password("?") == "?"
+    assert mask_password("a") == "*"
+    assert mask_password("abc") == "***"
+    assert mask_password("abcd") == "abc*"
+    assert mask_password("Secret123") == "Sec******"
+
+
+def test_password_sha256_prefix() -> None:
+    assert password_sha256_prefix("") is None
+    pref = password_sha256_prefix("Secret123")
+    assert pref is not None and len(pref) == 16
+
+
+def test_normalize_domain_and_url() -> None:
+    dom, url = normalize_domain_and_url("VieCoi.vn/dang-ky-nha-tuyen-dung.html", None)
+    assert dom == "viecoi.vn"
+    assert url == "https://VieCoi.vn/dang-ky-nha-tuyen-dung.html"
+
+    dom2, url2 = normalize_domain_and_url(
+        "https://identity.monitored.example:443/adfs/ls",
+        "https://identity.monitored.example/adfs/ls",
+    )
+    assert dom2 == "identity.monitored.example"
+    assert url2 == "https://identity.monitored.example/adfs/ls"
+
+
+def test_classify_identity_and_exclusions() -> None:
+    assert is_excluded_match("falsematch1.example.br", "bob", DEFAULT_EXCLUSION_PATTERNS)
+    assert not is_excluded_match("identity.monitored.example", "alice@monitored.example", DEFAULT_EXCLUSION_PATTERNS)
+
+    assert (
+        classify_identity("login.microsoftonline.com", "alice@monitored.example", DEFAULT_COMPANY_DOMAINS)
+        == IdentityClass.COMPANY_EMAIL
+    )
+    assert (
+        classify_identity("payroll.monitored.example", "admin", DEFAULT_COMPANY_DOMAINS)
+        == IdentityClass.COMPANY_LOCAL
+    )
+    assert (
+        classify_identity("license.monitored.example", "cust@vendor.example", DEFAULT_COMPANY_DOMAINS)
+        == IdentityClass.THIRD_PARTY
+    )
+    assert (
+        classify_identity("mt.dev.portal-a.test", "admin@monitoreduk.onmicrosoft.com", DEFAULT_COMPANY_DOMAINS)
+        == IdentityClass.TENANT_VARIANT
+    )
+    assert (
+        classify_identity("github.com", "user@gmail.com", DEFAULT_COMPANY_DOMAINS)
+        == IdentityClass.EXTERNAL_SITE
+    )
+
+
+def test_classify_severity() -> None:
+    assert (
+        classify_severity(IdentityClass.COMPANY_EMAIL, PasswordStatus.LEAKED, "identity.monitored.example")
+        == Severity.P1_CANDIDATE
+    )
+    assert (
+        classify_severity(IdentityClass.COMPANY_EMAIL, PasswordStatus.LEAKED, "example.com")
+        == Severity.P2
+    )
+    assert (
+        classify_severity(IdentityClass.THIRD_PARTY, PasswordStatus.LEAKED, "license.monitored.example")
+        == Severity.P3
+    )
+    assert (
+        classify_severity(IdentityClass.COMPANY_EMAIL, PasswordStatus.NONE, "monitored.example")
+        == Severity.INFO
+    )
+
+
+def test_build_dedupe_key() -> None:
+    k1 = build_dedupe_key("Alice@Monitored.example", "Secret123", "monitored.example", date(2026, 1, 1), "Secretline: ulp dump")
+    k2 = build_dedupe_key("alice@monitored.example", "Secret123", "monitored.example", date(2026, 1, 1), "Secretline: ulp dump")
+    k3 = build_dedupe_key("alice@monitored.example", "secret123", "monitored.example", date(2026, 1, 1), "Secretline: ulp dump")
+    assert k1 == k2
+    assert k1 != k3
+    assert len(k1) == 64

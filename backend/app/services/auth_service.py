@@ -1,0 +1,68 @@
+from uuid import UUID
+
+from app.db.models import ApiKey, User
+from app.domain.enums import Role
+from app.repositories.protocols import ApiKeyRepository, UserRepository
+from app.security.auth import ApiKeyService, JwtTokenProvider, PasswordHasher
+
+
+class AuthService:
+    """Manage local users, JWT login, and scoped API keys."""
+
+    def __init__(
+        self,
+        users: UserRepository,
+        api_keys: ApiKeyRepository,
+        hasher: PasswordHasher,
+        jwt_provider: JwtTokenProvider,
+    ) -> None:
+        self._users = users
+        self._api_keys = api_keys
+        self._hasher = hasher
+        self._jwt = jwt_provider
+
+    async def create_user(self, username: str, password: str, role: Role = Role.ANALYST) -> User:
+        existing = await self._users.get_by_username(username)
+        if existing is not None:
+            raise ValueError(f"User {username!r} already exists")
+        user = User(
+            username=username,
+            password_hash=self._hasher.hash(password),
+            role=role.value,
+            active=True,
+        )
+        return await self._users.create(user)
+
+    async def authenticate(self, username: str, password: str) -> str | None:
+        user = await self._users.get_by_username(username)
+        if user is None or not user.active:
+            return None
+        if not self._hasher.verify(password, user.password_hash):
+            return None
+        return self._jwt.create_access_token(str(user.id), user.username, Role(user.role))
+
+    async def create_api_key(
+        self,
+        user_id: UUID,
+        name: str,
+        scopes: list[str] | None = None,
+    ) -> tuple[str, ApiKey]:
+        raw_key, key_hash = ApiKeyService.generate_key()
+        row = ApiKey(
+            user_id=user_id,
+            name=name,
+            key_hash=key_hash,
+            scopes=scopes or ["findings:read"],
+        )
+        created = await self._api_keys.create(row)
+        return raw_key, created
+
+    async def verify_api_key(self, raw_key: str) -> User | None:
+        key_hash = ApiKeyService.hash_key(raw_key)
+        row = await self._api_keys.get_by_hash(key_hash)
+        if row is None:
+            return None
+        user = await self._users.get_by_id(row.user_id)
+        if user is None or not user.active:
+            return None
+        return user

@@ -1,0 +1,164 @@
+from datetime import date, datetime
+from typing import Any
+from uuid import UUID
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from app.domain.enums import Role, Severity, VerificationStatus
+
+
+class LoginRequest(BaseModel):
+    username: str
+    password: str
+
+
+class TokenResponse(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+
+
+class UserOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: UUID
+    username: str
+    role: Role
+    active: bool
+
+
+class CreateApiKeyRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=128)
+    scopes: list[str] = Field(default_factory=lambda: ["findings:read"])
+
+
+class ApiKeyCreatedOut(BaseModel):
+    id: UUID
+    name: str
+    scopes: list[str]
+    api_key: str
+
+
+class ApiKeyOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: UUID
+    name: str
+    scopes: list[str]
+    created_at: datetime
+
+
+class FindingOut(BaseModel):
+    """Redacted finding representation — never includes plaintext or ciphertext."""
+
+    model_config = ConfigDict(from_attributes=True)
+    id: UUID
+    account_id: UUID
+    domain: str
+    login_host: str | None
+    source_url: str | None
+    username: str
+    email_domain: str
+    identity_class: str
+    password_status: str
+    password_length: int
+    password_masked: str
+    hibp_pwned_count: int | None
+    occurred_date: date | None
+    discovered_at: datetime | None
+    retrieved_at: datetime
+    source_label: str
+    raw_source_file: str | None
+    breach_name: str | None
+    victim_hash: str | None
+    external_record_id: str | None
+    legacy_metadata: dict[str, Any]
+    verification_status: str
+    severity: str
+    admin_notes: str | None
+    deleted_at: datetime | None
+    delete_reason: str | None
+
+
+class PaginatedFindingsOut(BaseModel):
+    items: list[FindingOut]
+    total: int
+    limit: int
+    offset: int
+
+
+class RevealResponse(BaseModel):
+    id: UUID
+    password: str
+
+
+class FindingUpdateRequest(BaseModel):
+    verification_status: VerificationStatus | None = None
+    severity: Severity | None = None
+    admin_notes: str | None = None
+
+
+class SoftDeleteRequest(BaseModel):
+    reason: str = Field(min_length=1)
+
+
+class AccountOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: UUID
+    username_lower: str
+    display_username: str
+    email_domain: str
+    identity_class: str
+    finding_count: int
+    highest_severity: str
+    first_seen_at: datetime
+    last_seen_at: datetime
+
+
+class PaginatedAccountsOut(BaseModel):
+    items: list[AccountOut]
+    total: int
+    limit: int
+    offset: int
+
+
+class AccountDetailOut(BaseModel):
+    account: AccountOut
+    findings: list[FindingOut]
+
+
+class ScopeSettingsOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    company_domains: list[str]
+    exclusion_patterns: list[str]
+    artifact_retention_max_mb: int
+    artifact_retention_ttl_days: int
+    output_settings: dict[str, Any]
+    updated_at: datetime
+
+
+class ScopeSettingsUpdateRequest(BaseModel):
+    company_domains: list[str] | None = None
+    exclusion_patterns: list[str] | None = None
+    artifact_retention_max_mb: int | None = Field(default=None, ge=1, le=2048)
+    artifact_retention_ttl_days: int | None = Field(default=None, ge=1, le=3650)
+    output_settings: dict[str, Any] | None = None
+
+
+class ReclassifyOut(BaseModel):
+    updated_findings: int
+
+
+class AuditEventOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: UUID
+    actor: str
+    action: str
+    target_type: str
+    target_id: UUID | None
+    diff: dict[str, Any]
+    created_at: datetime
+
+
+class PaginatedAuditOut(BaseModel):
+    items: list[AuditEventOut]
+    total: int
+    limit: int
+    offset: int

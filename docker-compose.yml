@@ -1,0 +1,50 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-dwmon}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-dwmon_dev_password}
+      POSTGRES_DB: ${POSTGRES_DB:-dwmon}
+    volumes:
+      - ./data/postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-dwmon} -d ${POSTGRES_DB:-dwmon}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    volumes:
+      - ./data/redis:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  api:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://dwmon:dwmon_dev_password@postgres:5432/dwmon}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      DWMON_ENCRYPTION_KEY: ${DWMON_ENCRYPTION_KEY:-}
+      DWMON_JWT_SECRET: ${DWMON_JWT_SECRET:-dev-insecure-jwt-secret-change-in-prod-32b}
+    volumes:
+      - ./data/artifacts:/var/lib/dwmon/artifacts
+      - ./data/scratch:/var/lib/dwmon/scratch
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy

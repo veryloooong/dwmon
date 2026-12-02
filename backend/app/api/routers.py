@@ -1,0 +1,388 @@
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api.deps import (
+    get_auth_service,
+    get_cipher,
+    get_current_user,
+    get_session,
+    require_roles,
+)
+from app.api.schemas import (
+    AccountDetailOut,
+    AccountOut,
+    ApiKeyCreatedOut,
+    ApiKeyOut,
+    AuditEventOut,
+    CreateApiKeyRequest,
+    FindingOut,
+    FindingUpdateRequest,
+    LoginRequest,
+    PaginatedAccountsOut,
+    PaginatedAuditOut,
+    PaginatedFindingsOut,
+    ReclassifyOut,
+    RevealResponse,
+    ScopeSettingsOut,
+    ScopeSettingsUpdateRequest,
+    SoftDeleteRequest,
+    TokenResponse,
+    UserOut,
+)
+from app.db.models import User
+from app.domain.enums import Role
+from app.repositories.protocols import FindingFilter
+from app.repositories.sqlalchemy import (
+    SqlAlchemyAccountRepository,
+    SqlAlchemyApiKeyRepository,
+    SqlAlchemyAuditRepository,
+    SqlAlchemyFindingRepository,
+    SqlAlchemyScopeRepository,
+)
+from app.security.crypto import FernetPasswordCipher
+from app.services.auth_service import AuthService
+from app.services.export_service import ExportService
+from app.services.reclassify_service import ReclassifyService
+from app.services.triage_service import TriageService
+
+router = APIRouter(prefix="/api/v1")
+
+
+@router.get("/health")
+async def health() -> dict[str, str]:
+    return {"status": "ok"}
+
+
+@router.post("/auth/login", response_model=TokenResponse)
+async def login(body: LoginRequest, auth_svc: AuthService = Depends(get_auth_service)) -> TokenResponse:
+    token = await auth_svc.authenticate(body.username, body.password)
+    if token is None:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid username or password")
+    return TokenResponse(access_token=token)
+
+
+@router.get("/auth/me", response_model=UserOut)
+async def me(user: User = Depends(get_current_user)) -> User:
+    return user
+
+
+@router.get("/auth/api-keys", response_model=list[ApiKeyOut])
+async def list_api_keys(
+    user: User = Depends(require_roles(Role.ADMIN)),
+    session: AsyncSession = Depends(get_session),
+) -> list:
+    return await SqlAlchemyApiKeyRepository(session).list_for_user(user.id)
+
+
+@router.post("/auth/api-keys", response_model=ApiKeyCreatedOut, status_code=status.HTTP_201_CREATED)
+async def create_api_key(
+    body: CreateApiKeyRequest,
+    user: User = Depends(require_roles(Role.ADMIN)),
+    session: AsyncSession = Depends(get_session),
+    auth_svc: AuthService = Depends(get_auth_service),
+) -> ApiKeyCreatedOut:
+    raw, row = await auth_svc.create_api_key(user.id, body.name, body.scopes)
+    await session.commit()
+    return ApiKeyCreatedOut(id=row.id, name=row.name, scopes=row.scopes, api_key=raw)
+
+
+@router.get("/findings", response_model=PaginatedFindingsOut)
+async def list_findings(
+    domain: str | None = None,
+    username: str | None = None,
+    identity_class: str | None = None,
+    password_status: str | None = None,
+    verification_status: str | None = None,
+    severity: str | None = None,
+    source_label: str | None = None,
+    include_deleted: bool = False,
+    limit: int = Query(default=50, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+    _user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+) -> PaginatedFindingsOut:
+    flt = FindingFilter(
+        domain=domain,
+        username=username,
+        identity_class=identity_class,
+        password_status=password_status,
+        verification_status=verification_status,
+        severity=severity,
+        source_label=source_label,
+        include_deleted=include_deleted,
+        limit=limit,
+        offset=offset,
+    )
+    items, total = await SqlAlchemyFindingRepository(session).list_findings(flt)
+    return PaginatedFindingsOut(
+        items=[FindingOut.model_validate(x) for x in items],
+        total=total,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@router.get("/findings/{finding_id}", response_model=FindingOut)
+async def get_finding(
+    finding_id: UUID,
+    _user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+) -> FindingOut:
+    row = await SqlAlchemyFindingRepository(session).get_by_id(finding_id)
+    if row is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Finding not found")
+    return FindingOut.model_validate(row)
+
+
+@router.post("/findings/{finding_id}/reveal", response_model=RevealResponse)
+async def reveal_finding_password(
+    finding_id: UUID,
+    user: User = Depends(require_roles(Role.ADMIN, Role.ANALYST)),
+    session: AsyncSession = Depends(get_session),
+    cipher: FernetPasswordCipher = Depends(get_cipher),
+) -> RevealResponse:
+    svc = TriageService(
+        session=session,
+        findings=SqlAlchemyFindingRepository(session),
+        audit=SqlAlchemyAuditRepository(session),
+        cipher=cipher,
+    )
+    try:
+        plaintext = await svc.reveal_password(finding_id, actor=user.username)
+        await session.commit()
+    except LookupError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    return RevealResponse(id=finding_id, password=plaintext)
+
+
+@router.patch("/findings/{finding_id}", response_model=FindingOut)
+async def update_finding(
+    finding_id: UUID,
+    body: FindingUpdateRequest,
+    user: User = Depends(require_roles(Role.ADMIN, Role.ANALYST)),
+    session: AsyncSession = Depends(get_session),
+    cipher: FernetPasswordCipher = Depends(get_cipher),
+) -> FindingOut:
+    svc = TriageService(
+        session=session,
+        findings=SqlAlchemyFindingRepository(session),
+        audit=SqlAlchemyAuditRepository(session),
+        cipher=cipher,
+    )
+    try:
+        updated = await svc.update_finding(
+            finding_id,
+            actor=user.username,
+            verification_status=body.verification_status,
+            severity=body.severity,
+            admin_notes=body.admin_notes,
+        )
+        await session.commit()
+    except LookupError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    return FindingOut.model_validate(updated)
+
+
+@router.delete("/findings/{finding_id}", response_model=FindingOut)
+async def delete_finding(
+    finding_id: UUID,
+    body: SoftDeleteRequest,
+    user: User = Depends(require_roles(Role.ADMIN, Role.ANALYST)),
+    session: AsyncSession = Depends(get_session),
+    cipher: FernetPasswordCipher = Depends(get_cipher),
+) -> FindingOut:
+    svc = TriageService(
+        session=session,
+        findings=SqlAlchemyFindingRepository(session),
+        audit=SqlAlchemyAuditRepository(session),
+        cipher=cipher,
+    )
+    try:
+        deleted = await svc.soft_delete_finding(finding_id, actor=user.username, reason=body.reason)
+        await session.commit()
+    except LookupError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    return FindingOut.model_validate(deleted)
+
+
+@router.post("/findings/{finding_id}/restore", response_model=FindingOut)
+async def restore_finding(
+    finding_id: UUID,
+    user: User = Depends(require_roles(Role.ADMIN, Role.ANALYST)),
+    session: AsyncSession = Depends(get_session),
+    cipher: FernetPasswordCipher = Depends(get_cipher),
+) -> FindingOut:
+    svc = TriageService(
+        session=session,
+        findings=SqlAlchemyFindingRepository(session),
+        audit=SqlAlchemyAuditRepository(session),
+        cipher=cipher,
+    )
+    try:
+        restored = await svc.restore_finding(finding_id, actor=user.username)
+        await session.commit()
+    except LookupError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    return FindingOut.model_validate(restored)
+
+
+@router.get("/accounts", response_model=PaginatedAccountsOut)
+async def list_accounts(
+    search: str | None = None,
+    limit: int = Query(default=50, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+    _user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+) -> PaginatedAccountsOut:
+    items, total = await SqlAlchemyAccountRepository(session).list_accounts(search, limit, offset)
+    return PaginatedAccountsOut(
+        items=[AccountOut.model_validate(x) for x in items],
+        total=total,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@router.get("/accounts/{account_id}", response_model=AccountDetailOut)
+async def get_account(
+    account_id: UUID,
+    _user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+) -> AccountDetailOut:
+    acc = await SqlAlchemyAccountRepository(session).get_by_id(account_id)
+    if acc is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Account not found")
+    findings = await SqlAlchemyFindingRepository(session).list_by_account(account_id)
+    return AccountDetailOut(
+        account=AccountOut.model_validate(acc),
+        findings=[FindingOut.model_validate(x) for x in findings],
+    )
+
+
+@router.get("/settings", response_model=ScopeSettingsOut)
+async def get_settings_route(
+    _user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+) -> ScopeSettingsOut:
+    rule = await SqlAlchemyScopeRepository(session).get_or_create_default()
+    await session.commit()
+    return ScopeSettingsOut.model_validate(rule)
+
+
+@router.patch("/settings", response_model=ScopeSettingsOut)
+async def patch_settings_route(
+    body: ScopeSettingsUpdateRequest,
+    user: User = Depends(require_roles(Role.ADMIN)),
+    session: AsyncSession = Depends(get_session),
+) -> ScopeSettingsOut:
+    svc = ReclassifyService(
+        session=session,
+        scope_repo=SqlAlchemyScopeRepository(session),
+        findings=SqlAlchemyFindingRepository(session),
+        accounts=SqlAlchemyAccountRepository(session),
+        audit=SqlAlchemyAuditRepository(session),
+    )
+    rule = await svc.update_settings(
+        actor=user.username,
+        company_domains=body.company_domains,
+        exclusion_patterns=body.exclusion_patterns,
+        artifact_retention_max_mb=body.artifact_retention_max_mb,
+        artifact_retention_ttl_days=body.artifact_retention_ttl_days,
+        output_settings=body.output_settings,
+    )
+    await session.commit()
+    return ScopeSettingsOut.model_validate(rule)
+
+
+@router.post("/settings/reclassify", response_model=ReclassifyOut)
+async def reclassify_route(
+    user: User = Depends(require_roles(Role.ADMIN)),
+    session: AsyncSession = Depends(get_session),
+) -> ReclassifyOut:
+    svc = ReclassifyService(
+        session=session,
+        scope_repo=SqlAlchemyScopeRepository(session),
+        findings=SqlAlchemyFindingRepository(session),
+        accounts=SqlAlchemyAccountRepository(session),
+        audit=SqlAlchemyAuditRepository(session),
+    )
+    changed = await svc.reclassify_all(actor=user.username)
+    await session.commit()
+    return ReclassifyOut(updated_findings=changed)
+
+
+@router.get("/audit", response_model=PaginatedAuditOut)
+async def list_audit_events(
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+    _user: User = Depends(require_roles(Role.ADMIN)),
+    session: AsyncSession = Depends(get_session),
+) -> PaginatedAuditOut:
+    items, total = await SqlAlchemyAuditRepository(session).list_events(limit, offset)
+    return PaginatedAuditOut(
+        items=[AuditEventOut.model_validate(x) for x in items],
+        total=total,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@router.get("/exports/csv")
+async def export_csv(
+    _user: User = Depends(require_roles(Role.ADMIN, Role.ANALYST)),
+    session: AsyncSession = Depends(get_session),
+    cipher: FernetPasswordCipher = Depends(get_cipher),
+) -> Response:
+    svc = ExportService(
+        findings=SqlAlchemyFindingRepository(session),
+        scope_repo=SqlAlchemyScopeRepository(session),
+        cipher=cipher,
+    )
+    data = await svc.export_csv()
+    return Response(
+        content=data,
+        media_type="text/csv",
+        headers={"Content-Disposition": 'attachment; filename="leaked-credentials.csv"'},
+    )
+
+
+@router.get("/exports/xlsx")
+async def export_xlsx_full(
+    _user: User = Depends(require_roles(Role.ADMIN, Role.ANALYST)),
+    session: AsyncSession = Depends(get_session),
+    cipher: FernetPasswordCipher = Depends(get_cipher),
+) -> Response:
+    svc = ExportService(
+        findings=SqlAlchemyFindingRepository(session),
+        scope_repo=SqlAlchemyScopeRepository(session),
+        cipher=cipher,
+    )
+    data = await svc.export_xlsx_full()
+    return Response(
+        content=data,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": 'attachment; filename="leaked-credentials.xlsx"'},
+    )
+
+
+@router.get("/exports/xlsx-redacted")
+async def export_xlsx_redacted(
+    _user: User = Depends(require_roles(Role.ADMIN, Role.ANALYST)),
+    session: AsyncSession = Depends(get_session),
+    cipher: FernetPasswordCipher = Depends(get_cipher),
+) -> Response:
+    svc = ExportService(
+        findings=SqlAlchemyFindingRepository(session),
+        scope_repo=SqlAlchemyScopeRepository(session),
+        cipher=cipher,
+    )
+    data = await svc.export_xlsx_redacted()
+    return Response(
+        content=data,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": 'attachment; filename="leaked-credentials-redacted.xlsx"'},
+    )

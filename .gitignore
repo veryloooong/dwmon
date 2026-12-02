@@ -1,0 +1,47 @@
+# Secrets & environment
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.session
+*.session-journal
+
+# Runtime data, volumes, evidence, and exports (TLP:AMBER - never commit)
+data/
+artifacts/
+evidence/
+sessions/
+scratch/
+logs/
+backups/
+*.csv
+*.xlsx
+*.7z
+*.zip
+*.rar
+*.tar.gz
+*.sqlite
+*.db
+
+# Python / uv
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Node / Frontend
+node_modules/
+frontend/dist/
+dist/
+build/
+
+# OS / Editor
+.DS_Store
+*.swp
+*.swo
+*.bak
