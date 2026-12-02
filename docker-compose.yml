@@ -48,3 +48,69 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+
+  scheduler:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    command: ["python", "-m", "app.workers.scheduler"]
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://dwmon:dwmon_dev_password@postgres:5432/dwmon}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      DWMON_ENCRYPTION_KEY: ${DWMON_ENCRYPTION_KEY:-}
+      DWMON_JWT_SECRET: ${DWMON_JWT_SECRET:-dev-insecure-jwt-secret-change-in-prod-32b}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  worker-fast:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    command: ["arq", "app.workers.tasks.FastWorkerSettings"]
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://dwmon:dwmon_dev_password@postgres:5432/dwmon}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      DWMON_ENCRYPTION_KEY: ${DWMON_ENCRYPTION_KEY:-}
+      DWMON_JWT_SECRET: ${DWMON_JWT_SECRET:-dev-insecure-jwt-secret-change-in-prod-32b}
+    volumes:
+      - ./data/artifacts:/var/lib/dwmon/artifacts
+      - ./data/scratch:/var/lib/dwmon/scratch
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  worker-heavy:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    command: ["arq", "app.workers.tasks.HeavyWorkerSettings"]
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://dwmon:dwmon_dev_password@postgres:5432/dwmon}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      DWMON_ENCRYPTION_KEY: ${DWMON_ENCRYPTION_KEY:-}
+      DWMON_JWT_SECRET: ${DWMON_JWT_SECRET:-dev-insecure-jwt-secret-change-in-prod-32b}
+    volumes:
+      - ./data/artifacts:/var/lib/dwmon/artifacts
+      - ./data/scratch:/var/lib/dwmon/scratch
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy

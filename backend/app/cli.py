@@ -1,16 +1,19 @@
 import asyncio
+import json
 from pathlib import Path
 
 import typer
 
 from app.config import get_settings
+from app.db.models import Source
 from app.db.session import create_engine_and_sessionmaker
-from app.domain.enums import Role
+from app.domain.enums import Role, SourceKind
 from app.repositories.sqlalchemy import (
     SqlAlchemyAccountRepository,
     SqlAlchemyApiKeyRepository,
     SqlAlchemyFindingRepository,
     SqlAlchemyScopeRepository,
+    SqlAlchemySourceRepository,
     SqlAlchemyUserRepository,
 )
 from app.security.auth import JwtTokenProvider, PasswordHasher
@@ -74,6 +77,71 @@ def migrate_csv(
                 f"skipped={rep.skipped_duplicates} unparsed_token_rows={rep.unparsed_token_rows} "
                 f"sheets={rep.sheet_counts}"
             )
+        await engine.dispose()
+
+    asyncio.run(_run())
+
+
+@app.command("import-checkpoints")
+def import_checkpoints(
+    secretline_json: Path | None = typer.Option(None, "--secretline", exists=True, dir_okay=False),
+    tg_daily_json: Path | None = typer.Option(None, "--tg-daily", exists=True, dir_okay=False),
+) -> None:
+    """Seed dwmon sources with checkpoints from legacy secretline-dumps.json / tg-daily-progress.json."""
+    cfg = get_settings()
+
+    async def _run() -> None:
+        engine, factory = create_engine_and_sessionmaker(cfg.database_url)
+        async with factory() as session:
+            repo = SqlAlchemySourceRepository(session)
+            if secretline_json is not None:
+                dumps = json.loads(secretline_json.read_text(encoding="utf-8"))
+                seen_ids = [d["file_id"] for d in dumps if "file_id" in d]
+                src = await repo.get_by_name("secretline-free")
+                if src is None:
+                    src = Source(
+                        name="secretline-free",
+                        kind="secretline",
+                        queue="fast",
+                        enabled=True,
+                        cron_expr="0 5 * * *",
+                        catch_up=True,
+                        config={"base_url": "https://secretline.top"},
+                        checkpoint={"seen_ids": seen_ids},
+                        quota_state={},
+                    )
+                    await repo.create(src)
+                else:
+                    src.checkpoint = {"seen_ids": seen_ids}
+                    await repo.save(src)
+                typer.echo(f"Imported secretline checkpoint: {len(seen_ids)} file_ids")
+
+            if tg_daily_json is not None:
+                prog = json.loads(tg_daily_json.read_text(encoding="utf-8"))
+                channels = prog.get("channels", {})
+                for ch_id, ch_state in channels.items():
+                    name = f"telegram-{ch_id}"
+                    queue = "heavy" if str(ch_id) == "1000000003" else "fast"
+                    src = await repo.get_by_name(name)
+                    if src is None:
+                        src = Source(
+                            name=name,
+                            kind=SourceKind.TELEGRAM_CHANNEL.value,
+                            queue=queue,
+                            enabled=True,
+                            cron_expr="0 5 * * *",
+                            catch_up=True,
+                            config={"channel": str(ch_id), "max_gb": 4, "catch_up": True},
+                            checkpoint=ch_state,
+                            quota_state={},
+                        )
+                        await repo.create(src)
+                    else:
+                        src.checkpoint = ch_state
+                        await repo.save(src)
+                typer.echo(f"Imported telegram checkpoints: {len(channels)} channels")
+
+            await session.commit()
         await engine.dispose()
 
     asyncio.run(_run())

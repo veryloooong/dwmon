@@ -1,0 +1,344 @@
+from datetime import UTC, datetime
+from typing import Any
+from uuid import UUID
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.collectors.base import CollectorRegistry, CollectorResult, RawObservation
+from app.db.models import Account, Finding, PipelineRun, RunStage
+from app.domain.classifiers import (
+    build_dedupe_key,
+    classify_identity,
+    classify_severity,
+    email_domain,
+    is_excluded_match,
+    mask_password,
+    normalize_domain_and_url,
+    password_sha256_prefix,
+    password_status,
+)
+from app.domain.enums import (
+    PasswordStatus,
+    RunStatus,
+    Severity,
+    StageName,
+    StageStatus,
+    VerificationStatus,
+)
+from app.enrichers.hibp import EnricherPlugin
+from app.publishers.mappers import FindingEventDTO, RunEventDTO
+from app.publishers.sinks import EventPublisher
+from app.repositories.protocols import (
+    AccountRepository,
+    FindingRepository,
+    RunRepository,
+    ScopeRepository,
+    SourceRepository,
+)
+from app.security.crypto import PasswordCipher
+from app.services.notification_service import NotificationService
+from app.services.retention_service import ArtifactRetentionService
+
+_SEVERITY_RANK = {
+    Severity.P1_CONFIRMED.value: 5,
+    Severity.P1_CANDIDATE.value: 4,
+    Severity.P2.value: 3,
+    Severity.P3.value: 2,
+    Severity.INFO.value: 1,
+}
+
+
+class PipelineRunner:
+    """Execute the 4-stage pipeline (`fetch` -> `process` -> `ingest` -> `output`)."""
+
+    def __init__(
+        self,
+        session: AsyncSession,
+        registry: CollectorRegistry,
+        sources: SourceRepository,
+        runs: RunRepository,
+        accounts: AccountRepository,
+        findings: FindingRepository,
+        scope_repo: ScopeRepository,
+        retention: ArtifactRetentionService,
+        notifications: NotificationService,
+        publisher: EventPublisher,
+        cipher: PasswordCipher,
+        hibp: EnricherPlugin,
+    ) -> None:
+        self._session = session
+        self._registry = registry
+        self._sources = sources
+        self._runs = runs
+        self._accounts = accounts
+        self._findings = findings
+        self._scope = scope_repo
+        self._retention = retention
+        self._notifications = notifications
+        self._publisher = publisher
+        self._cipher = cipher
+        self._hibp = hibp
+
+    async def run_source(
+        self,
+        source_id: UUID,
+        trigger: str = "manual",
+        dry_run: bool = False,
+        config_override: dict[str, Any] | None = None,
+    ) -> PipelineRun:
+        source = await self._sources.get_by_id(source_id)
+        if source is None:
+            raise LookupError(f"Source {source_id} not found")
+
+        run = await self._runs.create_run(
+            PipelineRun(
+                source_id=source.id,
+                trigger=trigger,
+                status=RunStatus.RUNNING.value,
+                metrics={},
+            )
+        )
+        await self._session.flush()
+
+        cfg = {**source.config, **(config_override or {})}
+        rule = await self._scope.get_or_create_default()
+        company_domains = tuple(rule.company_domains)
+        exclusions = tuple(rule.exclusion_patterns)
+
+        # Stage 1: FETCH
+        fetch_stage = await self._start_stage(run.id, StageName.FETCH)
+        try:
+            plugin = self._registry.get(source.kind)
+            col_res: CollectorResult = await plugin.collect(cfg, dict(source.checkpoint), dry_run=dry_run)
+            retained_ids: list[UUID] = []
+            if not dry_run:
+                for art in col_res.artifacts:
+                    saved_art = await self._retention.retain_if_small(
+                        run_id=run.id,
+                        filename=art.filename,
+                        content=art.content,
+                        max_mb=rule.artifact_retention_max_mb,
+                        ttl_days=rule.artifact_retention_ttl_days,
+                    )
+                    retained_ids.append(saved_art.id)
+            await self._finish_stage(
+                fetch_stage,
+                StageStatus.SUCCEEDED,
+                metrics={"artifacts": len(col_res.artifacts), "raw_observations": len(col_res.observations)},
+                log_excerpt="\n".join(col_res.logs),
+            )
+        except Exception as exc:
+            await self._finish_stage(fetch_stage, StageStatus.FAILED, {}, f"{type(exc).__name__}: {exc}")
+            for st_name in (StageName.PROCESS, StageName.INGEST, StageName.OUTPUT):
+                st = await self._start_stage(run.id, st_name)
+                await self._finish_stage(st, StageStatus.SKIPPED, {}, "Skipped due to fetch failure")
+            run.status = RunStatus.FAILED.value
+            run.finished_at = datetime.now(UTC)
+            run.error_summary = f"fetch failed: {exc}"
+            await self._notifications.notify(
+                level="error",
+                title=f"Source {source.name} fetch failed",
+                body=str(exc),
+                run_id=run.id,
+            )
+            await self._session.flush()
+            return run
+
+        # Stage 2: PROCESS
+        proc_stage = await self._start_stage(run.id, StageName.PROCESS)
+        accepted: list[tuple[RawObservation, str, str | None, str]] = []
+        rejected = 0
+        for obs in col_res.observations:
+            norm_dom, src_url = normalize_domain_and_url(obs.domain, obs.source_url)
+            if not norm_dom or not obs.username:
+                rejected += 1
+                continue
+            if is_excluded_match(norm_dom, obs.username, exclusions):
+                rejected += 1
+                continue
+            dedupe_key = build_dedupe_key(
+                obs.username, obs.password, norm_dom, obs.occurred_date, obs.source_label
+            )
+            accepted.append((obs, norm_dom, src_url, dedupe_key))
+        await self._finish_stage(
+            proc_stage,
+            StageStatus.SUCCEEDED,
+            metrics={"accepted": len(accepted), "rejected": rejected},
+            log_excerpt=f"accepted={len(accepted)} rejected={rejected}",
+        )
+
+        # Stage 3: INGEST
+        ing_stage = await self._start_stage(run.id, StageName.INGEST)
+        created_findings: list[Finding] = []
+        dupes = 0
+        p1_count = 0
+        seen_keys: set[str] = set()
+        now = datetime.now(UTC)
+        primary_art_id = retained_ids[0] if retained_ids else None
+
+        for obs, norm_dom, src_url, dedupe_key in accepted:
+            if dedupe_key in seen_keys or (await self._findings.get_by_dedupe_key(dedupe_key)) is not None:
+                dupes += 1
+                continue
+            seen_keys.add(dedupe_key)
+            if dry_run:
+                continue
+
+            pw_stat = password_status(obs.password)
+            ic = classify_identity(norm_dom, obs.username, company_domains)
+            sev = classify_severity(ic, pw_stat, norm_dom)
+            hibp_count: int | None = None
+            if pw_stat == PasswordStatus.LEAKED:
+                try:
+                    hibp_count = await self._hibp.lookup_password(obs.password)
+                except Exception:
+                    hibp_count = None
+
+            uname_lower = obs.username.lower()
+            acc = await self._accounts.get_by_username_lower(uname_lower)
+            if acc is None:
+                acc = Account(
+                    username_lower=uname_lower,
+                    display_username=obs.username,
+                    email_domain=email_domain(obs.username),
+                    identity_class=ic.value,
+                    finding_count=0,
+                    highest_severity=sev.value,
+                    first_seen_at=now,
+                    last_seen_at=now,
+                )
+                await self._accounts.upsert(acc)
+            acc.finding_count += 1
+            acc.last_seen_at = now
+            if _SEVERITY_RANK.get(sev.value, 0) > _SEVERITY_RANK.get(acc.highest_severity, 0):
+                acc.highest_severity = sev.value
+
+            finding = Finding(
+                dedupe_key=dedupe_key,
+                account_id=acc.id,
+                source_id=source.id,
+                first_run_id=run.id,
+                artifact_id=primary_art_id,
+                domain=norm_dom,
+                login_host=obs.login_host or norm_dom,
+                source_url=src_url,
+                username=obs.username,
+                username_lower=uname_lower,
+                email_domain=email_domain(obs.username),
+                identity_class=ic.value,
+                password_status=pw_stat.value,
+                password_length=len(obs.password),
+                password_masked=mask_password(obs.password),
+                password_encrypted=self._cipher.encrypt(obs.password),
+                password_sha256_prefix=password_sha256_prefix(obs.password),
+                hibp_pwned_count=hibp_count,
+                occurred_date=obs.occurred_date,
+                discovered_at=obs.discovered_at,
+                retrieved_at=now,
+                source_label=obs.source_label,
+                raw_source_file=obs.raw_source_file,
+                breach_name=obs.breach_name,
+                victim_hash=obs.victim_hash,
+                external_record_id=obs.external_record_id,
+                legacy_metadata=obs.metadata,
+                verification_status=VerificationStatus.UNVERIFIED.value,
+                severity=sev.value,
+                admin_notes=None,
+            )
+            await self._findings.add(finding)
+            created_findings.append(finding)
+            if sev == Severity.P1_CANDIDATE:
+                p1_count += 1
+
+        if not dry_run and col_res.updated_checkpoint is not None:
+            source.checkpoint = col_res.updated_checkpoint
+            source.updated_at = now
+            await self._sources.save(source)
+
+        await self._finish_stage(
+            ing_stage,
+            StageStatus.SUCCEEDED,
+            metrics={"new_rows": len(created_findings), "dupes": dupes, "p1_candidates": p1_count},
+            log_excerpt=f"new_rows={len(created_findings)} dupes={dupes} p1_candidates={p1_count}",
+        )
+
+        # Stage 4: OUTPUT
+        out_stage = await self._start_stage(run.id, StageName.OUTPUT)
+        run_metrics = {
+            "fetched": len(col_res.observations),
+            "rejected": rejected,
+            "new_rows": len(created_findings),
+            "dupes": dupes,
+            "p1_candidates": p1_count,
+        }
+        if not dry_run:
+            for f in created_findings:
+                dto = FindingEventDTO(
+                    id=f.id,
+                    account_id=f.account_id,
+                    run_id=run.id,
+                    domain=f.domain,
+                    login_host=f.login_host,
+                    source_url=f.source_url,
+                    username=f.username,
+                    email_domain=f.email_domain,
+                    identity_class=f.identity_class,
+                    password_status=f.password_status,
+                    password_length=f.password_length,
+                    password_masked=f.password_masked,
+                    hibp_pwned_count=f.hibp_pwned_count,
+                    occurred_date=f.occurred_date,
+                    retrieved_at=f.retrieved_at,
+                    source_label=f.source_label,
+                    raw_source_file=f.raw_source_file,
+                    verification_status=f.verification_status,
+                    severity=f.severity,
+                    admin_notes=f.admin_notes,
+                )
+                await self._publisher.publish_finding("dwmon.finding.created", dto, rule.output_settings)
+                if f.severity == Severity.P1_CANDIDATE.value:
+                    await self._notifications.notify(
+                        level="critical",
+                        title=f"New P1 candidate: {f.username}",
+                        body=f"Exposed plaintext on {f.domain} ({f.source_label})",
+                        run_id=run.id,
+                        finding_id=f.id,
+                    )
+
+            await self._publisher.publish_run(
+                RunEventDTO(run_id=run.id, source_name=source.name, status="succeeded", metrics=run_metrics),
+                rule.output_settings,
+            )
+
+        await self._finish_stage(
+            out_stage,
+            StageStatus.SUCCEEDED,
+            metrics={"published": len(created_findings)},
+            log_excerpt=f"published={len(created_findings)}",
+        )
+
+        run.status = RunStatus.SUCCEEDED.value
+        run.finished_at = datetime.now(UTC)
+        run.metrics = run_metrics
+        await self._session.flush()
+        return run
+
+    async def _start_stage(self, run_id: UUID, stage: StageName) -> RunStage:
+        return await self._runs.create_stage(
+            RunStage(
+                run_id=run_id,
+                stage=stage.value,
+                status=StageStatus.RUNNING.value,
+                started_at=datetime.now(UTC),
+                metrics={},
+            )
+        )
+
+    async def _finish_stage(
+        self, stage: RunStage, status: StageStatus, metrics: dict[str, Any], log_excerpt: str
+    ) -> None:
+        stage.status = status.value
+        stage.finished_at = datetime.now(UTC)
+        stage.metrics = metrics
+        stage.log_excerpt = log_excerpt
+        await self._session.flush()

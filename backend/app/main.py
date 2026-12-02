@@ -1,27 +1,38 @@
+from typing import Any
+
+import redis.asyncio as aioredis
 from fastapi import FastAPI
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.api.pipeline_routers import pipeline_router
 from app.api.routers import router
 from app.config import Settings, get_settings
 from app.db.session import create_engine_and_sessionmaker
 from app.security.auth import JwtTokenProvider
 from app.security.crypto import FernetPasswordCipher
+from app.workers.tasks import build_default_registry
 
 
 def create_app(
     settings: Settings | None = None,
     session_factory: async_sessionmaker[AsyncSession] | None = None,
+    redis_client: Any = None,
 ) -> FastAPI:
     cfg = settings or get_settings()
     if session_factory is None:
         _, session_factory = create_engine_and_sessionmaker(cfg.database_url)
+    if redis_client is None:
+        redis_client = aioredis.from_url(cfg.redis_url, decode_responses=True)
 
-    app = FastAPI(title="dwmon API", version="0.1.0")
+    app = FastAPI(title="dwmon API", version="0.2.0")
     app.state.settings = cfg
     app.state.session_factory = session_factory
+    app.state.redis_client = redis_client
     app.state.cipher = FernetPasswordCipher(cfg.resolved_encryption_key())
     app.state.jwt_provider = JwtTokenProvider(cfg.dwmon_jwt_secret, expire_minutes=cfg.jwt_expire_minutes)
+    app.state.collector_registry = build_default_registry()
     app.include_router(router)
+    app.include_router(pipeline_router)
     return app
 
 

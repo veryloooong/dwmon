@@ -1,9 +1,22 @@
+from datetime import datetime
 from uuid import UUID
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models import Account, ApiKey, AuditEvent, Finding, ScopeRule, User
+from app.db.models import (
+    Account,
+    ApiKey,
+    Artifact,
+    AuditEvent,
+    Finding,
+    Notification,
+    PipelineRun,
+    RunStage,
+    ScopeRule,
+    Source,
+    User,
+)
 from app.repositories.protocols import FindingFilter
 
 
@@ -170,3 +183,122 @@ class SqlAlchemyAuditRepository:
             select(AuditEvent).order_by(AuditEvent.created_at.desc()).limit(limit).offset(offset)
         )
         return list(res.scalars().all()), total
+
+
+class SqlAlchemySourceRepository:
+    def __init__(self, session: AsyncSession) -> None:
+        self._s = session
+
+    async def get_by_id(self, source_id: UUID) -> Source | None:
+        return await self._s.get(Source, source_id)
+
+    async def get_by_name(self, name: str) -> Source | None:
+        res = await self._s.execute(select(Source).where(Source.name == name))
+        return res.scalar_one_or_none()
+
+    async def list_sources(self) -> list[Source]:
+        res = await self._s.execute(select(Source).order_by(Source.name))
+        return list(res.scalars().all())
+
+    async def list_enabled(self) -> list[Source]:
+        res = await self._s.execute(select(Source).where(Source.enabled.is_(True)).order_by(Source.name))
+        return list(res.scalars().all())
+
+    async def create(self, source: Source) -> Source:
+        self._s.add(source)
+        await self._s.flush()
+        return source
+
+    async def save(self, source: Source) -> Source:
+        self._s.add(source)
+        await self._s.flush()
+        return source
+
+
+class SqlAlchemyRunRepository:
+    def __init__(self, session: AsyncSession) -> None:
+        self._s = session
+
+    async def create_run(self, run: PipelineRun) -> PipelineRun:
+        self._s.add(run)
+        await self._s.flush()
+        return run
+
+    async def get_run(self, run_id: UUID) -> PipelineRun | None:
+        return await self._s.get(PipelineRun, run_id)
+
+    async def list_runs(
+        self, source_id: UUID | None = None, limit: int = 50, offset: int = 0
+    ) -> tuple[list[PipelineRun], int]:
+        stmt = select(PipelineRun)
+        count_stmt = select(func.count(PipelineRun.id))
+        if source_id is not None:
+            stmt = stmt.where(PipelineRun.source_id == source_id)
+            count_stmt = count_stmt.where(PipelineRun.source_id == source_id)
+        total = int((await self._s.execute(count_stmt)).scalar_one())
+        res = await self._s.execute(
+            stmt.order_by(PipelineRun.started_at.desc()).limit(limit).offset(offset)
+        )
+        return list(res.scalars().all()), total
+
+    async def create_stage(self, stage: RunStage) -> RunStage:
+        self._s.add(stage)
+        await self._s.flush()
+        return stage
+
+    async def list_stages(self, run_id: UUID) -> list[RunStage]:
+        res = await self._s.execute(
+            select(RunStage).where(RunStage.run_id == run_id).order_by(RunStage.started_at.asc())
+        )
+        return list(res.scalars().all())
+
+
+class SqlAlchemyArtifactRepository:
+    def __init__(self, session: AsyncSession) -> None:
+        self._s = session
+
+    async def add(self, artifact: Artifact) -> Artifact:
+        self._s.add(artifact)
+        await self._s.flush()
+        return artifact
+
+    async def list_expired(self, now: datetime) -> list[Artifact]:
+        res = await self._s.execute(
+            select(Artifact).where(
+                Artifact.purged_at.is_(None),
+                Artifact.expires_at.is_not(None),
+                Artifact.expires_at <= now,
+            )
+        )
+        return list(res.scalars().all())
+
+
+class SqlAlchemyNotificationRepository:
+    def __init__(self, session: AsyncSession) -> None:
+        self._s = session
+
+    async def add(self, notification: Notification) -> Notification:
+        self._s.add(notification)
+        await self._s.flush()
+        return notification
+
+    async def list_notifications(
+        self, unread_only: bool = False, limit: int = 50, offset: int = 0
+    ) -> tuple[list[Notification], int]:
+        stmt = select(Notification)
+        count_stmt = select(func.count(Notification.id))
+        if unread_only:
+            stmt = stmt.where(Notification.read.is_(False))
+            count_stmt = count_stmt.where(Notification.read.is_(False))
+        total = int((await self._s.execute(count_stmt)).scalar_one())
+        res = await self._s.execute(
+            stmt.order_by(Notification.created_at.desc()).limit(limit).offset(offset)
+        )
+        return list(res.scalars().all()), total
+
+    async def mark_read(self, notification_id: UUID) -> Notification | None:
+        row = await self._s.get(Notification, notification_id)
+        if row is not None:
+            row.read = True
+            await self._s.flush()
+        return row

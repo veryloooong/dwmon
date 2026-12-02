@@ -1,0 +1,92 @@
+import re
+from dataclasses import dataclass, field
+from datetime import date, datetime
+from typing import Any, Protocol
+
+from app.domain.classifiers import normalize_domain_and_url
+
+
+@dataclass(slots=True)
+class RawObservation:
+    """Normalized candidate finding produced by a collector before ingest."""
+
+    domain: str
+    username: str
+    password: str
+    source_label: str
+    login_host: str | None = None
+    source_url: str | None = None
+    occurred_date: date | None = None
+    discovered_at: datetime | None = None
+    raw_source_file: str | None = None
+    breach_name: str | None = None
+    victim_hash: str | None = None
+    external_record_id: str | None = None
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(slots=True)
+class FetchArtifact:
+    """Raw file fetched during Stage 1 (`fetch`) subject to retention policy."""
+
+    filename: str
+    content: bytes
+    content_type: str = "application/octet-stream"
+
+
+@dataclass(slots=True)
+class CollectorResult:
+    """Result returned by a collector plugin run."""
+
+    observations: list[RawObservation] = field(default_factory=list)
+    artifacts: list[FetchArtifact] = field(default_factory=list)
+    updated_checkpoint: dict[str, Any] | None = None
+    logs: list[str] = field(default_factory=list)
+    metrics: dict[str, Any] = field(default_factory=dict)
+
+
+class CollectorPlugin(Protocol):
+    kind: str
+
+    async def collect(
+        self,
+        config: dict[str, Any],
+        checkpoint: dict[str, Any],
+        dry_run: bool = False,
+    ) -> CollectorResult: ...
+
+
+class CollectorRegistry:
+    """Explicit registry of `CollectorPlugin` implementations."""
+
+    def __init__(self) -> None:
+        self._plugins: dict[str, CollectorPlugin] = {}
+
+    def register(self, plugin: CollectorPlugin) -> None:
+        self._plugins[plugin.kind] = plugin
+
+    def get(self, kind: str) -> CollectorPlugin:
+        if kind not in self._plugins:
+            raise KeyError(f"Unsupported collector kind: {kind!r}")
+        return self._plugins[kind]
+
+    def list_kinds(self) -> list[str]:
+        return sorted(self._plugins.keys())
+
+
+def parse_ulp_line(line: str) -> tuple[str, str, str] | None:
+    """Parse `url_or_host:username:password` preserving colons in passwords."""
+    s = line.rstrip("\r\n")
+    if not s or ":" not in s:
+        return None
+    m = re.match(r"^([a-zA-Z][a-zA-Z0-9+.-]*://)(.+)$", s)
+    rest = m.group(2) if m else s
+    m_ulp = re.match(r"^([^:/]+(?::\d+/[^:]*|/[^:]*)?):([^:]+):(.*)$", rest)
+    if not m_ulp:
+        return None
+    url_part, user, pw = m_ulp.groups()
+    host, _ = normalize_domain_and_url(url_part, None)
+    user = user.strip()
+    if not host or not user or len(user) > 254:
+        return None
+    return host, user, pw
