@@ -1,4 +1,4 @@
-import type { Page } from "@playwright/test"
+import type { Locator, Page } from "@playwright/test"
 
 import { expect, test as base } from "@playwright/test"
 
@@ -36,31 +36,31 @@ export const findings: FindingOut[] = ["alice", "bob", "carol"].map((name, index
   delete_reason: null,
 }))
 
-const account = {
+export const account = {
   id: accountId, username_lower: findings[0].username, display_username: findings[0].username,
   email_domain: "monitored.example", identity_class: "company_email", finding_count: 1,
   highest_severity: "p2", first_seen_at: timestamp, last_seen_at: timestamp,
 }
 
-const source = {
+export const source = {
   id: "30000000-0000-4000-8000-000000000001", name: "Synthetic source", kind: "web_bs4",
   queue: "fast", enabled: true, cron_expr: "0 5 * * *", catch_up: true,
   config: { url: "https://synthetic.example.invalid" }, checkpoint: {}, quota_state: {}, updated_at: timestamp,
 }
 
-const run = {
+export const run = {
   id: "40000000-0000-4000-8000-000000000001", source_id: source.id,
   trigger: "manual", status: "succeeded", started_at: timestamp, finished_at: timestamp,
   metrics: { fetched: 3, new_rows: 3, dupes: 0, rejected: 0, p1_candidates: 0 }, error_summary: null,
 }
 
-const stages = ["fetch", "process", "ingest", "output"].map((stage, index) => ({
+export const stages = ["fetch", "process", "ingest", "output"].map((stage, index) => ({
   id: `50000000-0000-4000-8000-00000000000${index + 1}`, run_id: run.id,
   stage, status: "succeeded", started_at: timestamp, finished_at: timestamp,
   metrics: {}, log_excerpt: `Synthetic ${stage} stage`,
 }))
 
-const notification = {
+export const notification = {
   id: "60000000-0000-4000-8000-000000000001", level: "info", title: "Synthetic ingestion completed",
   body: "Three synthetic findings", run_id: run.id, finding_id: null, read: false, created_at: timestamp,
 }
@@ -71,7 +71,7 @@ export const draft = {
   config: { url: "https://synthetic.example.invalid" },
 }
 
-function paginated<T>(items: T[], params: URLSearchParams, defaultLimit = 50) {
+export function paginated<T>(items: T[], params: URLSearchParams, defaultLimit = 50) {
   const limit = Number(params.get("limit") ?? defaultLimit)
   const offset = Number(params.get("offset") ?? 0)
   return { items: items.slice(offset, offset + limit), total: items.length, limit, offset }
@@ -79,14 +79,19 @@ function paginated<T>(items: T[], params: URLSearchParams, defaultLimit = 50) {
 
 type Role = "admin" | "analyst" | "read_only"
 type RecordedRequest = { method: string; path: string; params: URLSearchParams; body: unknown }
+type StubResponse =
+  | { json: unknown; status?: number }
+  | { body: string; contentType: string; status?: number }
+type Stub = (request: RecordedRequest) => StubResponse
 
 export const test = base.extend<{
   role: Role
-  api: { requests: RecordedRequest[] }
+  api: { requests: RecordedRequest[]; stub: (method: string, path: string, handle: Stub) => void }
 }>({
   role: ["admin", { option: true }],
   api: async ({ page, baseURL, role }, use) => {
     const requests: RecordedRequest[] = []
+    const stubs = new Map<string, Stub>()
     const unhandled: string[] = []
     const loginToken = "synthetic-ui-session"
     const currentFindings = findings.map((finding) => ({ ...finding }))
@@ -111,7 +116,8 @@ export const test = base.extend<{
       const method = request.method()
       const params = url.searchParams
       const body = request.postDataJSON()
-      requests.push({ method, path, params, body })
+      const recorded = { method, path, params, body }
+      requests.push(recorded)
 
       const respond = (json: unknown, status = 200) => route.fulfill({ status, json })
       const stream = (body: string) => route.fulfill({ status: 200, contentType: "text/event-stream", body })
@@ -128,6 +134,8 @@ export const test = base.extend<{
       if (method === "GET" && path === "/auth/me") {
         return respond({ id: accountId, username: "fixture-user", role, active: true })
       }
+      const stub = stubs.get(`${method} ${path}`)
+      if (stub) return route.fulfill({ status: 200, ...stub(recorded) })
       if (method === "GET" && path === "/findings") {
         return respond(paginated(currentFindings.filter((finding) =>
           (params.get("include_deleted") === "true" || finding.deleted_at === null)
@@ -205,7 +213,7 @@ export const test = base.extend<{
       return respond({ detail: "Unhandled synthetic test endpoint" }, 501)
     })
 
-    await use({ requests })
+    await use({ requests, stub: (method, path, handle) => stubs.set(`${method} ${path}`, handle) })
     expect(unhandled).toEqual([])
   },
 })
@@ -218,4 +226,20 @@ export async function signIn(page: Page) {
   await page.getByLabel("Password", { exact: true }).fill("synthetic-ui-password")
   await page.getByRole("button", { name: "Sign in" }).click()
   await expect(page.getByRole("heading", { name: "Overview" })).toBeVisible()
+}
+
+export async function visit(page: Page, name: string) {
+  await signIn(page)
+  await page.getByRole("link", { name, exact: true }).click()
+  await expect(page.getByRole("heading", { name, exact: true })).toBeVisible()
+}
+
+export async function choose(page: Page, control: Locator, label: string) {
+  await expect(control).toBeVisible()
+  if (await control.evaluate((element) => element.tagName === "SELECT")) {
+    await control.selectOption({ label })
+  } else {
+    await control.click()
+    await page.getByRole("option", { name: label, exact: true }).click()
+  }
 }

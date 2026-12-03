@@ -1,0 +1,151 @@
+import { choose, expect, findings, run, source, stages, test, visit } from "./workbench-fixture"
+
+const newSourceCases = [
+  { kind: "telegram_channel", option: "Telegram channel", field: "Channel", value: "@synthetic_channel",
+    config: { channel: "@synthetic_channel" } },
+  { kind: "web_bs4", option: "Web HTML", field: "Target URL", value: "https://synthetic.example.invalid/source",
+    config: { base_url: "https://synthetic.example.invalid/source", item_selector: ".record", fields: { lines: "pre" } } },
+]
+
+for (const { kind, option, field, value, config } of newSourceCases) {
+  test(`New source sends the ${kind} configuration and refreshes the list`, async ({ page, api }) => {
+    const name = `Synthetic ${kind} source`
+    const created = { ...source, id: "30000000-0000-4000-8000-000000000002", kind, name, config }
+    api.stub("POST", "/sources", () => {
+      api.stub("GET", "/sources", () => ({ json: [source, created] }))
+      return { status: 201, json: created }
+    })
+
+    await visit(page, "Sources")
+    const open = page.getByRole("button", { name: "New source", exact: true })
+    await expect(open, "Sources should offer source creation").toBeVisible()
+    await open.click()
+    const dialog = page.getByRole("dialog", { name: "New source" })
+    await dialog.getByLabel("Name", { exact: true }).fill(name)
+    await choose(page, dialog.getByLabel("Source kind"), option)
+    await dialog.getByLabel(field, { exact: true }).fill(value)
+    await expect(dialog.getByLabel(field === "Channel" ? "Target URL" : "Channel", { exact: true })).toHaveCount(0)
+    if (kind === "web_bs4") {
+      await dialog.getByLabel("Item selector").fill(".record")
+      await dialog.getByLabel("Lines selector").fill("pre")
+    }
+    await dialog.getByLabel("Schedule (cron)").fill("15 6 * * *")
+    await dialog.getByRole("button", { name: "Create source" }).click()
+    await expect(dialog).toHaveCount(0)
+    await expect(page.getByRole("row", { name: new RegExp(name) })).toBeVisible()
+    expect(api.requests.filter(({ method, path }) => method === "POST" && path === "/sources").map(({ body }) => body))
+      .toEqual([expect.objectContaining({ kind, name, cron_expr: "15 6 * * *", config: expect.objectContaining(config) })])
+  })
+}
+
+test("source editor previews the next five cron runs in UTC", async ({ page, api }) => {
+  // Start between scheduled runs so the first expected occurrence is unambiguous.
+  await page.clock.setFixedTime(new Date("2030-01-01T12:00:00Z"))
+  await visit(page, "Sources")
+  await page.getByRole("button", { name: "Edit Synthetic source" }).click()
+  await page.getByLabel("Schedule (cron)").fill("30 6 * * *")
+  const preview = page.getByRole("region", { name: "Next 5 runs" })
+  await expect(preview, "Source editor should preview the schedule before saving").toBeVisible()
+  await expect(preview.locator("time")).toHaveCount(5)
+  const dates = await preview.locator("time").evaluateAll((nodes) =>
+    nodes.map((node) => new Date((node as HTMLTimeElement).dateTime).toISOString()),
+  )
+  expect(dates).toEqual([2, 3, 4, 5, 6].map((day) => `2030-01-0${day}T06:30:00.000Z`))
+  expect(api.requests.some(({ method, path }) => method === "PATCH" && path.startsWith("/sources/"))).toBe(false)
+})
+
+test("source dry-run displays structured stages and redacted samples without saving", async ({ page, api }) => {
+  api.stub("POST", `/sources/${source.id}/test`, () => ({
+    json: {
+      ...run, trigger: "dry_run",
+      metrics: { fetched: 1, new_rows: 0, sample: [{
+        domain: findings[0].domain, username: findings[0].username, password_masked: findings[0].password_masked,
+      }] },
+    },
+  }))
+  api.stub("GET", `/runs/${run.id}/stages`, () => ({ json: stages }))
+
+  await visit(page, "Sources")
+  await page.getByRole("button", { name: "Edit Synthetic source" }).click()
+  await page.getByRole("button", { name: "Dry run" }).click()
+  const preview = page.getByRole("region", { name: "Dry-run preview" })
+  await expect(preview, "Dry run should render stage and sample results").toBeVisible()
+  const stageTable = preview.getByRole("table", { name: "Dry-run stages" })
+  await expect(stageTable.getByRole("row").filter({ hasText: /succeeded/i }))
+    .toHaveText([/fetch/i, /process/i, /ingest/i, /output/i])
+  const sample = preview.getByRole("table", { name: "Redacted samples" })
+  await expect(sample).toContainText(findings[0].username)
+  await expect(sample).toContainText(findings[0].password_masked)
+  expect(api.requests.filter(({ method, path }) =>
+    (method === "PATCH" && path.startsWith("/sources/")) || path.endsWith("/reveal"),
+  )).toHaveLength(0)
+})
+
+test("new API key is displayed once, can be copied, and stays out of the key listing", async ({ page, api, context }) => {
+  const keyName = "Synthetic export reader"
+  const issued = "dwmon_synthetic_copy_only"
+  const key = { id: "80000000-0000-4000-8000-000000000001", name: keyName, scopes: ["exports:read"] }
+  await context.grantPermissions(["clipboard-read", "clipboard-write"])
+  api.stub("POST", "/auth/api-keys", () => {
+    api.stub("GET", "/auth/api-keys", () => ({ json: [{ ...key, created_at: "2030-01-01T10:00:00Z" }] }))
+    return { status: 201, json: { ...key, api_key: issued } }
+  })
+
+  await visit(page, "Settings")
+  const open = page.getByRole("button", { name: "New API key", exact: true })
+  await expect(open, "Settings should offer API key creation").toBeVisible()
+  await open.click()
+  const dialog = page.getByRole("dialog", { name: "New API key" })
+  await dialog.getByLabel("Name", { exact: true }).fill(keyName)
+  await dialog.getByRole("checkbox", { name: "exports:read", exact: true }).check()
+  const scopeDefault = dialog.getByRole("checkbox", { name: "findings:read", exact: true })
+  if (await scopeDefault.isChecked()) await scopeDefault.uncheck()
+  await dialog.getByRole("button", { name: "Create key" }).click()
+  await expect(dialog).toContainText(issued)
+  await dialog.getByRole("button", { name: "Copy key" }).click()
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(issued)
+  await dialog.getByRole("button", { name: "Done" }).click()
+  await expect(dialog).toHaveCount(0)
+  await expect(page.getByRole("row", { name: new RegExp(keyName) })).toBeVisible()
+  await page.reload()
+  await expect(page.getByRole("row", { name: new RegExp(keyName) })).toBeVisible()
+  await expect(page.getByText(issued, { exact: true })).toHaveCount(0)
+  expect(api.requests.filter(({ method, path }) => method === "POST" && path === "/auth/api-keys").map(({ body }) => body))
+    .toEqual([{ name: keyName, scopes: ["exports:read"] }])
+})
+
+test("settings saves webhook configuration and keeps the selected SIEM schema on reload", async ({ page, api }) => {
+  const webhookUrl = "https://siem.example.invalid/events"
+  let settings = {
+    company_domains: ["monitored.example"], exclusion_patterns: [],
+    artifact_retention_max_mb: 1, artifact_retention_ttl_days: 7, updated_at: "2030-01-01T10:00:00Z",
+    output_settings: { redis_streams_enabled: false, webhook_enabled: false, webhook_url: "", event_schema: "dwmon" },
+  }
+  api.stub("GET", "/settings", () => ({ json: settings }))
+  api.stub("PATCH", "/settings", ({ body }) => {
+    settings = { ...settings, ...(body as Partial<typeof settings>) }
+    return { json: settings }
+  })
+
+  await visit(page, "Settings")
+  const enable = page.getByLabel("Enable SIEM webhook")
+  await expect(enable, "Settings should expose the webhook toggle").toBeVisible()
+  await enable.check()
+  await page.getByLabel("Webhook URL").fill(webhookUrl)
+  const schema = page.getByLabel("Event schema")
+  for (const label of ["dwmon", "ECS", "OCSF"]) await choose(page, schema, label)
+  await page.getByRole("button", { name: "Save settings" }).click()
+  await expect(page.getByRole("status")).toContainText(/saved/i)
+  expect(api.requests.find(({ method, path }) => method === "PATCH" && path === "/settings")?.body)
+    .toMatchObject({ output_settings: {
+      redis_streams_enabled: false, webhook_enabled: true, webhook_url: webhookUrl, event_schema: "ocsf",
+    } })
+  await page.reload()
+  await expect(enable).toBeChecked()
+  await expect(page.getByLabel("Webhook URL")).toHaveValue(webhookUrl)
+  if (await schema.evaluate((element) => element.tagName === "SELECT")) {
+    await expect(schema).toHaveValue("ocsf")
+  } else {
+    await expect(schema).toHaveValue("OCSF")
+  }
+})

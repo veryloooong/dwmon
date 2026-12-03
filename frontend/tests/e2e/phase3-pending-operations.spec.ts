@@ -1,0 +1,159 @@
+import type { Page } from "@playwright/test"
+import { readFile } from "node:fs/promises"
+
+import { choose, expect, findings, notification, paginated, run, signIn, source, stages, test, visit } from "./workbench-fixture"
+
+const secondSource = { ...source, id: "30000000-0000-4000-8000-000000000002", name: "Second synthetic source" }
+const secondRun = { ...run, id: "40000000-0000-4000-8000-000000000002", source_id: secondSource.id }
+
+test("Overview uses full-dataset statistics even when the findings page is smaller", async ({ page, api }) => {
+  api.stub("GET", "/findings", ({ params }) => ({ json: { ...paginated(findings, params), total: 12_345 } }))
+  api.stub("GET", "/overview/stats", () => ({
+    json: {
+      findings_total: 12_345, new_findings_24h: 19, new_findings_7d: 74, quota_alerts: 2, running_jobs: 0,
+      findings_by_source: [{ source_label: "Synthetic source", count: 12_345 }],
+      findings_by_day: [{ date: "2030-01-01", count: 11 }, { date: "2030-01-02", count: 19 }],
+    },
+  }))
+
+  await signIn(page)
+  const expected = [
+    ["Total findings", "12,345"], ["New findings in 24 hours", "19"],
+    ["New findings in 7 days", "74"], ["Quota alerts", "2"],
+  ]
+  for (const [name, value] of expected) {
+    const metric = page.getByRole("region", { name, exact: true })
+    await expect(metric, `Overview should render the ${name} metric`).toContainText(value)
+  }
+  // A data table accompanying the chart exposes date/count pairs to the same users as the chart.
+  const series = page.getByRole("region", { name: "Findings by day" })
+  await expect(series.getByRole("row", { name: /2030-01-01.*11/ })).toBeVisible()
+  await expect(series.getByRole("row", { name: /2030-01-02.*19/ })).toBeVisible()
+  const bySource = page.getByRole("region", { name: "Findings by source" })
+  await expect(bySource.getByRole("row", { name: /Synthetic source.*12,345/ })).toBeVisible()
+  expect(api.requests.some(({ path }) => path === "/overview/stats")).toBe(true)
+})
+
+test("Runs applies the selected source ID on the server", async ({ page, api }) => {
+  api.stub("GET", "/sources", () => ({ json: [source, secondSource] }))
+  api.stub("GET", "/runs", ({ params }) => ({
+    json: paginated(params.get("source_id") === secondSource.id ? [secondRun] : [run, secondRun], params),
+  }))
+
+  await visit(page, "Runs")
+  await choose(page, page.getByLabel("Source", { exact: true }), secondSource.name)
+  const table = page.getByRole("table")
+  await expect(table.getByRole("link", { name: secondSource.name, exact: true })).toBeVisible()
+  await expect(table.getByRole("link", { name: source.name, exact: true })).toHaveCount(0)
+  expect(api.requests.some(({ path, params }) => path === "/runs" && params.get("source_id") === secondSource.id)).toBe(true)
+})
+
+test("Re-run invokes the original source and navigates to the new run", async ({ page, api }) => {
+  const restarted = { ...run, id: secondRun.id, trigger: "manual" }
+  const triggerPath = `/sources/${source.id}/run`
+  api.stub("POST", triggerPath, () => ({ json: restarted }))
+  api.stub("GET", `/runs/${restarted.id}/stages`, () => ({
+    json: stages.map((stage) => ({ ...stage, run_id: restarted.id })),
+  }))
+
+  await visit(page, "Runs")
+  await page.getByRole("link", { name: source.name, exact: true }).click()
+  const rerun = page.getByRole("button", { name: "Re-run" })
+  await expect(rerun, "Run detail should offer a manual rerun").toBeEnabled()
+  await rerun.click()
+  await expect(page).toHaveURL(new RegExp(`/runs/${restarted.id}$`))
+  expect(api.requests.filter(({ method, path }) => method === "POST" && path === triggerPath)).toHaveLength(1)
+})
+
+const logLines = [
+  "[fetch] status=succeeded INFO Synthetic archive ready",
+  "[ingest] status=succeeded INFO Synthetic row processed",
+  "[output] status=failed ERROR Synthetic archive rejected",
+]
+
+async function openLogs(page: Page) {
+  await visit(page, "Runs")
+  await page.getByRole("link", { name: source.name, exact: true }).click()
+  await page.getByRole("tab", { name: "Logs" }).click()
+  const log = page.getByRole("log")
+  await expect(log).toContainText(logLines.at(-1)!)
+  return log
+}
+
+test("run log search and level filter compose", async ({ page, api }) => {
+  api.stub("GET", `/runs/${run.id}/logs`, () => ({
+    contentType: "text/event-stream", body: logLines.map((line) => `data: ${line}\n\n`).join(""),
+  }))
+  const log = await openLogs(page)
+  const search = page.getByRole("searchbox", { name: "Search logs" })
+  await expect(search, "Run detail should offer log search").toBeVisible()
+  await search.fill("archive")
+  await expect(log).toContainText(logLines[0])
+  await expect(log).toContainText(logLines[2])
+  await expect(log).not.toContainText(logLines[1])
+  await choose(page, page.getByLabel("Log level"), "Error")
+  await expect(log).toContainText(logLines[2])
+  await expect(log).not.toContainText(logLines[0])
+})
+
+for (const action of ["Copy", "Download"] as const) {
+  test(`Run detail can ${action.toLowerCase()} the streamed logs`, async ({ page, api, context }) => {
+    api.stub("GET", `/runs/${run.id}/logs`, () => ({
+      contentType: "text/event-stream", body: logLines.map((line) => `data: ${line}\n\n`).join(""),
+    }))
+    await openLogs(page)
+    const button = page.getByRole("button", { name: `${action} logs` })
+    await expect(button, `Run detail should offer ${action.toLowerCase()} for completed logs`).toBeEnabled()
+    const expected = logLines.join("\n")
+    if (action === "Copy") {
+      await context.grantPermissions(["clipboard-read", "clipboard-write"])
+      await button.click()
+      await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(expected)
+    } else {
+      const downloadEvent = page.waitForEvent("download")
+      await button.click()
+      const download = await downloadEvent
+      expect(download.suggestedFilename()).toMatch(/\.txt$/)
+      expect((await readFile(await download.path(), "utf8")).trimEnd()).toBe(expected)
+    }
+  })
+}
+
+test("the top bar reports running jobs and refreshes when they finish", async ({ page, api }) => {
+  let active = 1
+  api.stub("GET", "/overview/stats", () => ({
+    json: { findings_total: 3, new_findings_24h: 0, new_findings_7d: 0, quota_alerts: 0,
+      findings_by_source: [], findings_by_day: [], running_jobs: active },
+  }))
+  api.stub("GET", "/runs", ({ params }) => ({
+    json: paginated([{ ...run, status: active ? "running" : "succeeded", finished_at: active ? null : run.finished_at }], params),
+  }))
+  await page.clock.install()
+  await signIn(page)
+  const jobs = page.getByRole("banner").getByRole("status", { name: "Running jobs" })
+  await expect(jobs, "Top bar should report the active job").toContainText("1")
+  active = 0
+  // Advance the polling clock without a wall-clock delay or a page reload.
+  await page.clock.fastForward(60_000)
+  await expect(jobs).toContainText("0")
+})
+
+test("the notification bell opens an unread popover and marks a notice read in place", async ({ page, api }) => {
+  let current = { ...notification }
+  api.stub("GET", "/notifications", ({ params }) => ({
+    json: paginated(params.get("unread_only") === "true" && current.read ? [] : [current], params),
+  }))
+  const markPath = `/notifications/${notification.id}/read`
+  api.stub("PATCH", markPath, () => {
+    current = { ...current, read: true }
+    return { json: current }
+  })
+  await signIn(page)
+  await page.getByRole("button", { name: "Notification bell" }).click()
+  const popover = page.getByRole("dialog", { name: "Unread notifications" })
+  await expect(popover, "The notification bell should open a popover").toContainText(notification.title)
+  await popover.getByRole("button", { name: "Mark as read" }).click()
+  await expect(popover).not.toContainText(notification.title)
+  await expect(page.getByRole("heading", { name: "Overview" })).toBeVisible()
+  expect(api.requests.filter(({ method, path }) => method === "PATCH" && path === markPath)).toHaveLength(1)
+})

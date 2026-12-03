@@ -221,6 +221,27 @@ async def test_dry_run_preserves_source_checkpoint_and_skips_side_effects(api_cl
     assert not redis.streams
 
 
+@pytest.mark.phase3_pending
+async def test_source_dry_run_exposes_a_redacted_sample_with_stage_records(api_client, pipeline_source):
+    source_id, headers, _, _, _ = pipeline_source
+    dry = await api_client.post(f"/api/v1/sources/{source_id}/test", headers=headers)
+    assert dry.status_code == 200
+    run = dry.json()
+
+    stages = await api_client.get(f"/api/v1/runs/{run['id']}/stages", headers=headers)
+    assert stages.status_code == 200
+    assert [stage["stage"] for stage in stages.json()] == ["fetch", "process", "ingest", "output"]
+    assert run["metrics"]["new_rows"] == 0
+    assert "SyntheticPipeline99!" not in dry.text + stages.text
+    assert run["metrics"].get("sample") == [
+        {
+            "domain": "identity.monitored.example",
+            "username": "pipeline-fixture@monitored.example",
+            "password_masked": "Syn*****************",
+        },
+    ]
+
+
 async def test_repeated_ingest_deduplicates_finding_and_enrichment(api_client, pipeline_source):
     source_id, headers, _, redis, enrichment_requests = pipeline_source
     # The fixture deliberately returns the same observation after the checkpoint advances.
