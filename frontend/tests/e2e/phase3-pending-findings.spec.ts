@@ -160,6 +160,37 @@ for (const action of ["status", "delete"] as const) {
   })
 }
 
+test("bulk status reports a rejected row and refreshes the successful update", async ({ page, api }) => {
+  const [first, second] = findings
+  let updated = first
+  api.stub("GET", "/findings", ({ params }) => ({ json: paginated([updated, second], params) }))
+  api.stub("PATCH", `/findings/${first.id}`, () => {
+    updated = { ...first, verification_status: "remediated" }
+    return { json: updated }
+  })
+  // The other request has already persisted independently when one update fails.
+  api.stub("PATCH", `/findings/${second.id}`, () => ({
+    status: 409, json: { detail: "Synthetic update rejected" },
+  }))
+
+  await visit(page, "Findings")
+  for (const finding of [first, second]) {
+    await page.getByRole("checkbox", { name: `Select ${finding.username}` }).check()
+  }
+  await page.getByRole("button", { name: "Bulk update status" }).click()
+  const dialog = page.getByRole("dialog", { name: "Bulk update status" })
+  await choose(page, dialog.getByLabel("Verification status"), "Remediated")
+  await dialog.getByRole("button", { name: "Apply" }).click()
+
+  await expect.poll(() => api.requests.filter(({ method }) => method === "PATCH").map(({ path }) => path).sort())
+    .toEqual([first, second].map(({ id }) => `/findings/${id}`))
+  // Check the feedback and refreshed rows independently when only part of a batch succeeds.
+  await expect.soft(page.getByRole("alert")).toContainText("Synthetic update rejected")
+  await page.keyboard.press("Escape")
+  await expect.soft(page.getByRole("row").filter({ hasText: first.username })).toContainText("remediated")
+  await expect(page.getByRole("row").filter({ hasText: second.username })).toContainText("unverified")
+})
+
 test("drawer shows finding provenance and links to the account without revealing the password", async ({ page, api }) => {
   const withProvenance = {
     ...findings[0], victim_hash: "synthetic-victim-hash", external_record_id: "synthetic-record-17",

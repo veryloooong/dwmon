@@ -1,3 +1,4 @@
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -164,18 +165,21 @@ async def pipeline_source(api_app, api_client, login_as, monkeypatch, tmp_path):
         kind = "telegram_channel"
         unavailable = False
 
+        def __init__(self):
+            self.observations = [
+                RawObservation(
+                    domain="identity.monitored.example",
+                    username="pipeline-fixture@monitored.example",
+                    password="SyntheticPipeline99!",
+                    source_label="Synthetic pipeline fixture",
+                ),
+            ]
+
         async def collect(self, config, checkpoint, dry_run=False):
             if self.unavailable:
                 raise RuntimeError("Synthetic source outage")
             return CollectorResult(
-                observations=[
-                    RawObservation(
-                        domain="identity.monitored.example",
-                        username="pipeline-fixture@monitored.example",
-                        password="SyntheticPipeline99!",
-                        source_label="Synthetic pipeline fixture",
-                    )
-                ],
+                observations=self.observations,
                 artifacts=[FetchArtifact(filename="fixture.txt", content=b"synthetic artifact")],
                 updated_checkpoint={"cursor": "fixture-message-1"},
                 logs=["Fixture fetched"],
@@ -240,6 +244,27 @@ async def test_source_dry_run_exposes_a_redacted_sample_with_stage_records(api_c
             "password_masked": "Syn*****************",
         },
     ]
+
+
+async def test_dry_run_sample_caps_accepted_records_and_excludes_rejected_records(api_client, pipeline_source):
+    source_id, headers, collector, _, _ = pipeline_source
+    template, = collector.observations
+    # Put the rejected record first to catch a cap applied before filtering.
+    collector.observations = [
+        replace(template, domain="falsematch1.example", username="excluded@falsematch1.example"),
+        *(replace(template, username=f"sample-{index}@monitored.example") for index in range(25)),
+    ]
+
+    response = await api_client.post(f"/api/v1/sources/{source_id}/test", headers=headers)
+    assert response.status_code == 200
+    metrics = response.json()["metrics"]
+    assert (metrics["fetched"], metrics["rejected"], metrics["new_rows"]) == (26, 1, 0)
+    sample = metrics["sample"]
+    assert len(sample) == 20
+    assert "excluded@falsematch1.example" not in response.text
+    assert "SyntheticPipeline99!" not in response.text
+    assert all(set(row) == {"domain", "username", "password_masked"} for row in sample)
+    assert all(row["password_masked"] == "Syn*****************" for row in sample)
 
 
 async def test_repeated_ingest_deduplicates_finding_and_enrichment(api_client, pipeline_source):
