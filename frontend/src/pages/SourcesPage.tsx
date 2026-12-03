@@ -656,11 +656,23 @@ export function SourcesPage() {
             )}
 
             {showSchemaRef && (
-              <Box component="section" aria-label="Config schema reference" className="dw-panel" p="xs">
+              <Box
+                component="section"
+                aria-label="Config schema reference"
+                className="dw-panel"
+                p="xs"
+                style={{ overflowX: "auto" }}
+              >
                 <Text size="xs" fw={600} mb={6}>
                   Config schema ({SOURCE_KIND_LABELS[editing.kind] ?? editing.kind})
                 </Text>
-                <table className="dw-table">
+                <table className="dw-table" style={{ tableLayout: "fixed", width: "100%" }}>
+                  <colgroup>
+                    <col style={{ width: "30%" }} />
+                    <col style={{ width: "14%" }} />
+                    <col style={{ width: "16%" }} />
+                    <col style={{ width: "40%" }} />
+                  </colgroup>
                   <thead>
                     <tr>
                       <th>Key</th>
@@ -670,14 +682,31 @@ export function SourcesPage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {(SCHEMA_REFERENCE_BY_KIND[editing.kind] ?? DEFAULT_SCHEMA_REFERENCE).map((row) => (
-                      <tr key={row.key}>
-                        <td className="dw-mono">{row.key}</td>
-                        <td className="dw-mono">{row.type}</td>
-                        <td className="dw-mono">{row.def}</td>
-                        <td>{row.desc}</td>
-                      </tr>
-                    ))}
+                    {(SCHEMA_REFERENCE_BY_KIND[editing.kind] ?? DEFAULT_SCHEMA_REFERENCE).map((row) => {
+                      const wrapCell = {
+                        whiteSpace: "normal" as const,
+                        height: "auto",
+                        padding: "6px 8px",
+                        verticalAlign: "top" as const,
+                        overflowWrap: "anywhere" as const,
+                        maxWidth: "none",
+                        lineHeight: 1.35,
+                      }
+                      return (
+                        <tr key={row.key} style={{ height: "auto" }}>
+                          <td className="dw-mono" style={wrapCell}>
+                            {row.key}
+                          </td>
+                          <td className="dw-mono" style={wrapCell}>
+                            {row.type}
+                          </td>
+                          <td className="dw-mono" style={wrapCell}>
+                            {row.def}
+                          </td>
+                          <td style={wrapCell}>{row.desc}</td>
+                        </tr>
+                      )
+                    })}
                   </tbody>
                 </table>
               </Box>
