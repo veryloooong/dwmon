@@ -229,3 +229,40 @@ test("marking the last unread notification on a later page returns to a valid pa
   await expect(page.getByText(last.title, { exact: true })).toHaveCount(0)
   await expect(page.getByText("Showing 1–50 of 50", { exact: true })).toBeVisible({ timeout: 2000 })
 })
+
+test("sources table shows Edit action and telegram form exposes max_gb, keyword filters, and schema reference", async ({ page, api }) => {
+  const tgSource = {
+    id: "00000000-0000-0000-0000-000000000777",
+    name: "telegram-example-archive-channel",
+    kind: "telegram_channel",
+    queue: "heavy",
+    enabled: true,
+    cron_expr: "5 9 * * *",
+    catch_up: true,
+    config: { channel: "1000000003", max_gb: 4 },
+  }
+  api.stub("GET", "/sources", () => ({ json: [tgSource] }))
+  api.stub("PATCH", `/sources/${tgSource.id}`, ({ body }) => {
+    Object.assign(tgSource, body as Record<string, unknown>)
+    return { json: tgSource }
+  })
+
+  await visit(page, "Sources")
+  const editBtn = page.getByRole("button", { name: "Edit telegram-example-archive-channel" })
+  await expect(editBtn).toHaveText("Edit")
+  await editBtn.click()
+
+  const dialog = page.getByRole("dialog", { name: "Edit telegram-example-archive-channel" })
+  await dialog.getByRole("button", { name: "Schema reference" }).click()
+  await expect(dialog.getByRole("region", { name: "Config schema reference" })).toContainText("exclude_filename_keywords")
+
+  await dialog.getByLabel("Max file size (GB)").fill("2")
+  await dialog.getByLabel("Exclude filename keywords").fill("cookies, token, cards")
+  await dialog.getByRole("button", { name: "Save" }).click()
+
+  await expect.poll(() =>
+    api.requests.find(({ method, path }) => method === "PATCH" && path === `/sources/${tgSource.id}`)?.body,
+  ).toMatchObject({
+    config: { channel: "1000000003", max_gb: 2, exclude_filename_keywords: ["cookies", "token", "cards"] },
+  })
+})

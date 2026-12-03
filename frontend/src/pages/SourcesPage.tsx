@@ -48,6 +48,38 @@ const SOURCE_KIND_LABELS: Record<string, string> = {
   manual_upload: "Manual upload",
 }
 
+const SCHEMA_REFERENCE_BY_KIND: Record<string, Array<{ key: string; type: string; def: string; desc: string }>> = {
+  telegram_channel: [
+    { key: "channel", type: "string", def: "@example_channel_1", desc: "Channel @username or numeric chat ID" },
+    { key: "hours", type: "number", def: "24", desc: "Default lookback window in hours" },
+    { key: "catch_up", type: "boolean", def: "true", desc: "Resume from checkpoint.last_run with 2h overlap" },
+    { key: "max_catchup_days", type: "number", def: "14", desc: "Max catch-up lookback days" },
+    { key: "max_gb", type: "number", def: "4", desc: "Skip attachments larger than this size (GB)" },
+    { key: "exclude_filename_keywords", type: "string[]", def: "[]", desc: "Case-insensitive filename substrings to skip before download" },
+    { key: "rg_pattern", type: "string", def: "example.com|...", desc: "ripgrep regex applied inside extracted archives" },
+  ],
+  telegram_bot: [
+    { key: "channel", type: "string", def: "-", desc: "Bot handle or chat identifier" },
+    { key: "max_gb", type: "number", def: "4", desc: "Skip attachments larger than this size (GB)" },
+    { key: "exclude_filename_keywords", type: "string[]", def: "[]", desc: "Case-insensitive filename substrings to skip" },
+  ],
+  web_bs4: [
+    { key: "url", type: "string", def: "-", desc: "Target HTTP(S) page URL" },
+    { key: "item_selector", type: "string", def: "-", desc: "CSS selector for each record container" },
+    { key: "lines_selector", type: "string", def: "-", desc: "CSS selector for credential lines inside item" },
+    { key: "source_label", type: "string", def: "source name", desc: "Override emitted finding source_label" },
+  ],
+  rest_api: [
+    { key: "base_url", type: "string", def: "-", desc: "Upstream API base URL" },
+    { key: "url", type: "string", def: "-", desc: "Target endpoint URL" },
+  ],
+}
+
+const DEFAULT_SCHEMA_REFERENCE = [
+  { key: "url", type: "string", def: "-", desc: "Target endpoint URL" },
+  { key: "base_url", type: "string", def: "-", desc: "Upstream service base URL" },
+]
+
 export function SourcesPage() {
   const { isAdmin, canTriage } = useAuth()
   const queryClient = useQueryClient()
@@ -80,6 +112,8 @@ export function SourcesPage() {
   const [jsonError, setJsonError] = useState<string | null>(null)
   const [editorTab, setEditorTab] = useState<string | null>("form")
   const [statusMsg, setStatusMsg] = useState<string | null>(null)
+  const [excludeKeywordsText, setExcludeKeywordsText] = useState("")
+  const [showSchemaRef, setShowSchemaRef] = useState(false)
   const [dryRunStages, setDryRunStages] = useState<RunStageOut[]>([])
   const [dryRunSamples, setDryRunSamples] = useState<SampleRow[]>([])
   const [showDryRunPreview, setShowDryRunPreview] = useState(false)
@@ -100,6 +134,9 @@ export function SourcesPage() {
     setJsonError(null)
     setEditorTab("form")
     setStatusMsg(null)
+    const rawKeywords = src.config?.exclude_filename_keywords
+    setExcludeKeywordsText(Array.isArray(rawKeywords) ? rawKeywords.map(String).join(", ") : "")
+    setShowSchemaRef(false)
     setDryRunStages([])
     setDryRunSamples([])
     setShowDryRunPreview(false)
@@ -122,16 +159,22 @@ export function SourcesPage() {
         setJsonError("JSON root must be an object")
         return
       }
+      const nextConfig =
+        parsed.config && typeof parsed.config === "object" && !Array.isArray(parsed.config)
+          ? (parsed.config as Record<string, unknown>)
+          : draft.config
       setDraft({
         queue: typeof parsed.queue === "string" ? parsed.queue : draft.queue,
         enabled: typeof parsed.enabled === "boolean" ? parsed.enabled : draft.enabled,
         cron_expr: typeof parsed.cron_expr === "string" ? parsed.cron_expr : draft.cron_expr,
         catch_up: typeof parsed.catch_up === "boolean" ? parsed.catch_up : draft.catch_up,
-        config:
-          parsed.config && typeof parsed.config === "object" && !Array.isArray(parsed.config)
-            ? (parsed.config as Record<string, unknown>)
-            : draft.config,
+        config: nextConfig,
       })
+      if (Array.isArray(nextConfig.exclude_filename_keywords)) {
+        setExcludeKeywordsText(nextConfig.exclude_filename_keywords.map(String).join(", "))
+      } else {
+        setExcludeKeywordsText("")
+      }
       setJsonError(null)
     } catch {
       setJsonError("Invalid JSON syntax")
@@ -282,8 +325,13 @@ export function SourcesPage() {
                   <Group gap="xs" wrap="nowrap">
                     {isAdmin && (
                       <>
-                        <Button size="compact-xs" variant="default" onClick={() => openEditor(src)}>
-                          Edit {src.name}
+                        <Button
+                          size="compact-xs"
+                          variant="default"
+                          aria-label={`Edit ${src.name}`}
+                          onClick={() => openEditor(src)}
+                        >
+                          Edit
                         </Button>
                         <Button
                           size="compact-xs"
@@ -445,14 +493,73 @@ export function SourcesPage() {
                       data={["fast", "heavy"]}
                       onChange={(val) => updateDraft({ queue: val ?? "fast" })}
                     />
-                    <TextInput
-                      label="Target URL"
-                      value={typeof draft.config.url === "string" ? draft.config.url : ""}
-                      onChange={(e) =>
-                        updateDraft({ config: { ...draft.config, url: e.currentTarget.value } })
-                      }
-                    />
+                    {editing.kind === "telegram_channel" || editing.kind === "telegram_bot" ? (
+                      <TextInput
+                        label="Channel"
+                        className="dw-mono"
+                        value={typeof draft.config.channel === "string" ? draft.config.channel : ""}
+                        onChange={(e) =>
+                          updateDraft({ config: { ...draft.config, channel: e.currentTarget.value } })
+                        }
+                      />
+                    ) : (
+                      <TextInput
+                        label="Target URL"
+                        value={typeof draft.config.url === "string" ? draft.config.url : ""}
+                        onChange={(e) =>
+                          updateDraft({ config: { ...draft.config, url: e.currentTarget.value } })
+                        }
+                      />
+                    )}
                   </Group>
+                  {(editing.kind === "telegram_channel" || editing.kind === "telegram_bot") && (
+                    <Group grow>
+                      <TextInput
+                        label="Max file size (GB)"
+                        type="number"
+                        min={0.1}
+                        step="0.5"
+                        value={
+                          draft.config.max_gb !== undefined && draft.config.max_gb !== null
+                            ? String(draft.config.max_gb)
+                            : ""
+                        }
+                        onChange={(e) => {
+                          const raw = e.currentTarget.value.trim()
+                          const nextConfig = { ...draft.config }
+                          if (!raw) {
+                            delete nextConfig.max_gb
+                          } else {
+                            const num = Number(raw)
+                            if (Number.isFinite(num) && num > 0) {
+                              nextConfig.max_gb = num
+                            }
+                          }
+                          updateDraft({ config: nextConfig })
+                        }}
+                      />
+                      <TextInput
+                        label="Exclude filename keywords"
+                        placeholder="cookies, token, cards"
+                        value={excludeKeywordsText}
+                        onChange={(e) => {
+                          const raw = e.currentTarget.value
+                          setExcludeKeywordsText(raw)
+                          const keywords = raw
+                            .split(",")
+                            .map((s) => s.trim())
+                            .filter(Boolean)
+                          const nextConfig = { ...draft.config }
+                          if (keywords.length > 0) {
+                            nextConfig.exclude_filename_keywords = keywords
+                          } else {
+                            delete nextConfig.exclude_filename_keywords
+                          }
+                          updateDraft({ config: nextConfig })
+                        }}
+                      />
+                    </Group>
+                  )}
                   <Group>
                     <Switch
                       label="Enabled"
@@ -548,10 +655,43 @@ export function SourcesPage() {
               </Box>
             )}
 
+            {showSchemaRef && (
+              <Box component="section" aria-label="Config schema reference" className="dw-panel" p="xs">
+                <Text size="xs" fw={600} mb={6}>
+                  Config schema ({SOURCE_KIND_LABELS[editing.kind] ?? editing.kind})
+                </Text>
+                <table className="dw-table">
+                  <thead>
+                    <tr>
+                      <th>Key</th>
+                      <th>Type</th>
+                      <th>Default</th>
+                      <th>Description</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(SCHEMA_REFERENCE_BY_KIND[editing.kind] ?? DEFAULT_SCHEMA_REFERENCE).map((row) => (
+                      <tr key={row.key}>
+                        <td className="dw-mono">{row.key}</td>
+                        <td className="dw-mono">{row.type}</td>
+                        <td className="dw-mono">{row.def}</td>
+                        <td>{row.desc}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </Box>
+            )}
+
             <Group justify="space-between">
-              <Button variant="default" onClick={() => void handleDryRun()} loading={testing}>
-                Dry run
-              </Button>
+              <Group gap="xs">
+                <Button variant="default" onClick={() => void handleDryRun()} loading={testing}>
+                  Dry run
+                </Button>
+                <Button variant="subtle" onClick={() => setShowSchemaRef((v) => !v)}>
+                  Schema reference
+                </Button>
+              </Group>
               <Group gap="xs">
                 <Button variant="subtle" onClick={() => setEditing(null)}>
                   Close
