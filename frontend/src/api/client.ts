@@ -20,6 +20,29 @@ export class ApiError extends Error {
   }
 }
 
+function formatDetail(detail: unknown, fallback: string): string {
+  if (typeof detail === "string" && detail.trim()) return detail
+  if (Array.isArray(detail)) {
+    const msgs = detail
+      .map((item) => {
+        if (typeof item === "string") return item
+        if (item && typeof item === "object") {
+          const rec = item as { loc?: unknown[]; msg?: unknown }
+          const loc = Array.isArray(rec.loc) ? rec.loc.filter((p) => p !== "body").join(".") : ""
+          const msg = typeof rec.msg === "string" ? rec.msg : JSON.stringify(item)
+          return loc ? `${loc}: ${msg}` : msg
+        }
+        return String(item)
+      })
+      .filter(Boolean)
+    if (msgs.length > 0) return msgs.join("; ")
+  }
+  if (detail && typeof detail === "object") {
+    return JSON.stringify(detail)
+  }
+  return fallback
+}
+
 export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
   const token = getStoredToken()
   const headers = new Headers(init.headers)
@@ -33,8 +56,8 @@ export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise
   if (!resp.ok) {
     let detail = `HTTP ${resp.status}`
     try {
-      const payload = (await resp.json()) as { detail?: string }
-      if (payload?.detail) detail = payload.detail
+      const payload = (await resp.json()) as { detail?: unknown }
+      if (payload?.detail !== undefined) detail = formatDetail(payload.detail, detail)
     } catch {
       // keep default detail
     }

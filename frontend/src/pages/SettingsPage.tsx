@@ -39,6 +39,16 @@ export function SettingsPage() {
   }, [settings])
 
   const handleSave = async () => {
+    const parsedMaxMb = Number(maxMb.trim())
+    const parsedTtlDays = Number(ttlDays.trim())
+    if (!Number.isInteger(parsedMaxMb) || parsedMaxMb < 1 || parsedMaxMb > 2048) {
+      setStatusMsg("Save failed: Artifact retention max MB must be an integer between 1 and 2048")
+      return
+    }
+    if (!Number.isInteger(parsedTtlDays) || parsedTtlDays < 1 || parsedTtlDays > 3650) {
+      setStatusMsg("Save failed: Artifact retention days must be an integer between 1 and 3650")
+      return
+    }
     setSaving(true)
     setStatusMsg(null)
     try {
@@ -47,8 +57,8 @@ export function SettingsPage() {
         body: JSON.stringify({
           company_domains: domainsText.split("\n").map((s) => s.trim()).filter(Boolean),
           exclusion_patterns: exclusionsText.split("\n").map((s) => s.trim()).filter(Boolean),
-          artifact_retention_max_mb: Number(maxMb) || 1,
-          artifact_retention_ttl_days: Number(ttlDays) || 7,
+          artifact_retention_max_mb: parsedMaxMb,
+          artifact_retention_ttl_days: parsedTtlDays,
           output_settings: { ...(settings?.output_settings ?? {}), redis_streams_enabled: redisStreams },
         }),
       })
@@ -102,12 +112,14 @@ export function SettingsPage() {
           <Group grow>
             <TextInput
               label="Artifact retention max MB"
+              description="Allowed: 1–2048 MB"
               value={maxMb}
               onChange={(e) => setMaxMb(e.currentTarget.value)}
               disabled={!isAdmin}
             />
             <TextInput
               label="Artifact retention days"
+              description="Allowed: 1–3650 days"
               value={ttlDays}
               onChange={(e) => setTtlDays(e.currentTarget.value)}
               disabled={!isAdmin}

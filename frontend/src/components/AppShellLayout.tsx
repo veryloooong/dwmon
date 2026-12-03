@@ -2,7 +2,6 @@ import { useQuery } from "@tanstack/react-query"
 import {
   ActionIcon,
   AppShell,
-  Badge,
   Box,
   Button,
   Group,
@@ -111,12 +110,16 @@ export function AppShellLayout({ children }: { children: ReactNode }) {
               <ActionIcon variant="subtle" onClick={toggle} aria-label="Toggle navigation">
                 <MenuIcon size={16} />
               </ActionIcon>
-              <Text fw={700} size="sm" className="dw-mono" style={{ letterSpacing: "0.06em" }}>
+              <Text
+                component={Link}
+                to="/"
+                fw={700}
+                size="sm"
+                className="dw-mono"
+                style={{ letterSpacing: "0.06em", color: "inherit", textDecoration: "none" }}
+              >
                 DWMON
               </Text>
-              <Badge size="xs" variant="outline" color="cyan">
-                TLP:AMBER
-              </Badge>
             </Group>
 
             <Group gap="xs" wrap="nowrap">

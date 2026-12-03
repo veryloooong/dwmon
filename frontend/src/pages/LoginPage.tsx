@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react"
-import { Alert, Badge, Button, Center, Group, PasswordInput, Stack, Text, TextInput, Title } from "@mantine/core"
+import { Alert, Button, Center, PasswordInput, Stack, Text, TextInput, Title } from "@mantine/core"
 import { useNavigate } from "react-router-dom"
 
 import { useAuth } from "../auth/AuthContext"
@@ -34,14 +34,9 @@ export function LoginPage() {
         style={{ width: "100%", maxWidth: 380, padding: 24 }}
       >
         <Stack gap="md">
-          <Group justify="space-between">
-            <Title order={3} className="dw-mono" style={{ letterSpacing: "0.05em" }}>
-              DWMON
-            </Title>
-            <Badge size="xs" variant="outline" color="cyan">
-              TLP:AMBER
-            </Badge>
-          </Group>
+          <Title order={3} className="dw-mono" style={{ letterSpacing: "0.05em" }}>
+            DWMON
+          </Title>
           <Text size="xs" c="dimmed">
             Authorized passive monitoring workbench · Never test leaked credentials against live systems.
           </Text>
