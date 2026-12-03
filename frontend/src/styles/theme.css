@@ -1,0 +1,200 @@
+:root,
+[data-mantine-color-scheme="dark"] {
+  --dw-bg: #111217;
+  --dw-surface: #181b1f;
+  --dw-surface-elevated: #22252b;
+  --dw-border: #2b2f38;
+  --dw-text: #e6e9ef;
+  --dw-text-muted: #8b949e;
+  --dw-accent: #22b8cf;
+  --dw-accent-hover: #15aabf;
+  --dw-accent-subtle: rgba(34, 184, 207, 0.14);
+  --dw-row-hover: rgba(34, 184, 207, 0.08);
+  --dw-sev-p1-confirmed: #ff6b6b;
+  --dw-sev-p1-candidate: #ff922b;
+  --dw-sev-p2: #fcc419;
+  --dw-sev-p3: #22b8cf;
+  --dw-sev-info: #8b949e;
+  --dw-danger: #fa5252;
+  --dw-success: #40c057;
+}
+
+[data-mantine-color-scheme="light"] {
+  --dw-bg: #f6f8fa;
+  --dw-surface: #ffffff;
+  --dw-surface-elevated: #f0f3f6;
+  --dw-border: #d0d7de;
+  --dw-text: #1f2328;
+  --dw-text-muted: #59636e;
+  --dw-accent: #0c8599;
+  --dw-accent-hover: #0b7285;
+  --dw-accent-subtle: rgba(12, 133, 153, 0.1);
+  --dw-row-hover: rgba(12, 133, 153, 0.06);
+  --dw-sev-p1-confirmed: #c92a2a;
+  --dw-sev-p1-candidate: #d9480f;
+  --dw-sev-p2: #b07400;
+  --dw-sev-p3: #0c8599;
+  --dw-sev-info: #59636e;
+  --dw-danger: #c92a2a;
+  --dw-success: #2b8a3e;
+}
+
+body {
+  background-color: var(--dw-bg);
+  color: var(--dw-text);
+  font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.dw-mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+}
+
+.dw-panel {
+  background-color: var(--dw-surface);
+  border: 1px solid var(--dw-border);
+  border-radius: 6px;
+}
+
+.dw-table-wrap {
+  background-color: var(--dw-surface);
+  border: 1px solid var(--dw-border);
+  border-radius: 6px;
+  overflow-x: auto;
+}
+
+.dw-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+
+.dw-table thead th {
+  text-align: left;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--dw-text-muted);
+  background-color: var(--dw-surface-elevated);
+  border-bottom: 1px solid var(--dw-border);
+  padding: 0 10px;
+  height: 32px;
+  white-space: nowrap;
+}
+
+.dw-table tbody tr {
+  height: 34px;
+  border-bottom: 1px solid var(--dw-border);
+  transition: background-color 80ms ease;
+}
+
+.dw-table tbody tr:last-child {
+  border-bottom: none;
+}
+
+.dw-table tbody tr:hover {
+  background-color: var(--dw-row-hover);
+}
+
+.dw-table tbody td {
+  padding: 0 10px;
+  height: 34px;
+  white-space: nowrap;
+  max-width: 280px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dw-drawer {
+  position: fixed;
+  top: 48px;
+  right: 0;
+  bottom: 0;
+  width: min(460px, 100vw);
+  background-color: var(--dw-surface);
+  color: var(--dw-text);
+  border-left: 1px solid var(--dw-border);
+  box-shadow: -8px 0 24px rgba(0, 0, 0, 0.35);
+  z-index: 200;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.dw-drawer-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--dw-border);
+  background-color: var(--dw-surface-elevated);
+}
+
+.dw-drawer-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.dw-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  border: 1px solid var(--dw-border);
+  background-color: var(--dw-surface-elevated);
+}
+
+.dw-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 11px;
+  border-radius: 5px;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  border: 1px solid var(--dw-border);
+  background-color: var(--dw-surface-elevated);
+  color: var(--dw-text);
+}
+
+.dw-btn:hover:not(:disabled) {
+  border-color: var(--dw-accent);
+}
+
+.dw-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.dw-btn-accent {
+  background-color: var(--dw-accent-subtle);
+  border-color: var(--dw-accent);
+  color: var(--dw-accent);
+}
+
+.dw-btn-danger {
+  border-color: var(--dw-danger);
+  color: var(--dw-danger);
+}
+
+.dw-log-box {
+  background-color: var(--dw-bg);
+  border: 1px solid var(--dw-border);
+  border-radius: 6px;
+  padding: 12px;
+  min-height: 220px;
+  max-height: 520px;
+  overflow-y: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  white-space: pre-wrap;
+}

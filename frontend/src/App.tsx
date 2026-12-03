@@ -1,0 +1,112 @@
+import type { ReactNode } from "react"
+import { Navigate, Route, Routes } from "react-router-dom"
+
+import { useAuth } from "./auth/AuthContext"
+import { AppShellLayout } from "./components/AppShellLayout"
+import { AccountDetailPage } from "./pages/AccountDetailPage"
+import { AccountsPage } from "./pages/AccountsPage"
+import { AuditLogPage } from "./pages/AuditLogPage"
+import { FindingsPage } from "./pages/FindingsPage"
+import { LoginPage } from "./pages/LoginPage"
+import { NotificationsPage } from "./pages/NotificationsPage"
+import { OverviewPage } from "./pages/OverviewPage"
+import { RunDetailPage } from "./pages/RunDetailPage"
+import { RunsPage } from "./pages/RunsPage"
+import { SettingsPage } from "./pages/SettingsPage"
+import { SourcesPage } from "./pages/SourcesPage"
+
+function ProtectedRoute({ children }: { children: ReactNode }) {
+  const { user, isLoading } = useAuth()
+  if (isLoading) return null
+  if (!user) return <Navigate to="/login" replace />
+  return <AppShellLayout>{children}</AppShellLayout>
+}
+
+export function App() {
+  return (
+    <Routes>
+      <Route path="/login" element={<LoginPage />} />
+      <Route
+        path="/"
+        element={
+          <ProtectedRoute>
+            <OverviewPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/findings"
+        element={
+          <ProtectedRoute>
+            <FindingsPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/accounts"
+        element={
+          <ProtectedRoute>
+            <AccountsPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/accounts/:accountId"
+        element={
+          <ProtectedRoute>
+            <AccountDetailPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/runs"
+        element={
+          <ProtectedRoute>
+            <RunsPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/runs/:runId"
+        element={
+          <ProtectedRoute>
+            <RunDetailPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/notifications"
+        element={
+          <ProtectedRoute>
+            <NotificationsPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/sources"
+        element={
+          <ProtectedRoute>
+            <SourcesPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/settings"
+        element={
+          <ProtectedRoute>
+            <SettingsPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/audit"
+        element={
+          <ProtectedRoute>
+            <AuditLogPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route path="*" element={<Navigate to="/" replace />} />
+    </Routes>
+  )
+}

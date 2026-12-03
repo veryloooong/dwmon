@@ -3,9 +3,27 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "dev": "vite --host 127.0.0.1 --port 5173",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview --host 127.0.0.1 --port 4173",
+    "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:e2e": "playwright test",
     "test:types": "tsc -p tsconfig.tests.json"
+  },
+  "dependencies": {
+    "@mantine/charts": "7.17.8",
+    "@mantine/core": "7.17.8",
+    "@mantine/hooks": "7.17.8",
+    "@mantine/spotlight": "7.17.8",
+    "@tanstack/react-query": "5.75.0",
+    "@tanstack/react-table": "8.21.3",
+    "lucide-react": "0.511.0",
+    "openapi-fetch": "0.13.8",
+    "react": "19.1.1",
+    "react-dom": "19.1.1",
+    "react-router-dom": "7.6.0",
+    "recharts": "2.15.3"
   },
   "devDependencies": {
     "@playwright/test": "1.56.1",
@@ -14,10 +32,14 @@
     "@types/node": "22.15.30",
     "@types/react": "19.1.16",
     "@types/react-dom": "19.1.9",
+    "@vitejs/plugin-react": "4.5.0",
     "jsdom": "26.1.0",
-    "react": "19.1.1",
-    "react-dom": "19.1.1",
+    "openapi-typescript": "7.8.0",
+    "postcss": "8.5.3",
+    "postcss-preset-mantine": "1.18.0",
+    "postcss-simple-vars": "7.0.1",
     "typescript": "5.9.3",
+    "vite": "6.3.5",
     "vitest": "3.2.6"
   }
 }
