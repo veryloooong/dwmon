@@ -1,25 +1,32 @@
+function parseStrictInt(token: string): number | null {
+  return /^\d+$/.test(token) ? Number(token) : null
+}
+
 function parseField(field: string, min: number, max: number): Set<number> | null {
   const out = new Set<number>()
   for (const part of field.split(",")) {
     const trimmed = part.trim()
     if (!trimmed) return null
-    const [rangePart, stepPart] = trimmed.split("/")
-    const step = stepPart ? Number.parseInt(stepPart, 10) : 1
-    if (!Number.isInteger(step) || step < 1) return null
+    const slashParts = trimmed.split("/")
+    if (slashParts.length > 2) return null
+    const [rangePart, stepPart] = slashParts
+    const step = slashParts.length === 2 ? parseStrictInt(stepPart) : 1
+    if (step === null || step < 1) return null
 
-    let start = min
-    let end = max
+    let start: number | null = min
+    let end: number | null = max
     if (rangePart !== "*") {
       if (rangePart.includes("-")) {
-        const [aStr, bStr] = rangePart.split("-")
-        start = Number.parseInt(aStr, 10)
-        end = Number.parseInt(bStr, 10)
+        const rangeParts = rangePart.split("-")
+        if (rangeParts.length !== 2) return null
+        start = parseStrictInt(rangeParts[0])
+        end = parseStrictInt(rangeParts[1])
       } else {
-        start = Number.parseInt(rangePart, 10)
-        end = stepPart ? max : start
+        start = parseStrictInt(rangePart)
+        end = slashParts.length === 2 ? max : start
       }
     }
-    if (!Number.isInteger(start) || !Number.isInteger(end) || start < min || end > max || start > end) {
+    if (start === null || end === null || start < min || end > max || start > end) {
       return null
     }
     for (let v = start; v <= end; v += step) {

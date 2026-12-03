@@ -106,6 +106,7 @@ export function FindingsPage() {
   const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false)
   const [bulkDeleteReason, setBulkDeleteReason] = useState("")
   const [bulkSaving, setBulkSaving] = useState(false)
+  const [bulkError, setBulkError] = useState<string | null>(null)
 
   const severityCombobox = useCombobox({
     onDropdownClose: () => severityCombobox.resetSelectedOption(),
@@ -274,46 +275,65 @@ export function FindingsPage() {
     getCoreRowModel: getCoreRowModel(),
   })
 
-  const applyBulkStatus = async () => {
+  const runBulkOperation = async (
+    requestForId: (id: string) => Promise<unknown>,
+    onAllSucceeded: () => void,
+  ) => {
     if (selectedIds.length === 0) return
     setBulkSaving(true)
+    setBulkError(null)
     try {
-      await Promise.all(
-        selectedIds.map((id) =>
-          apiFetch(`/findings/${id}`, {
-            method: "PATCH",
-            body: JSON.stringify({ verification_status: bulkStatusValue }),
-          }),
-        ),
-      )
-      setSelectedIds([])
-      setBulkStatusOpen(false)
-      await queryClient.invalidateQueries({ queryKey: ["findings"] })
+      const results = await Promise.allSettled(selectedIds.map((id) => requestForId(id)))
+      const failedIds: string[] = []
+      const errorMessages: string[] = []
+      let succeededCount = 0
+      results.forEach((result, idx) => {
+        if (result.status === "fulfilled") {
+          succeededCount += 1
+        } else {
+          failedIds.push(selectedIds[idx])
+          errorMessages.push(result.reason instanceof Error ? result.reason.message : String(result.reason))
+        }
+      })
+      if (succeededCount > 0) {
+        await queryClient.invalidateQueries({ queryKey: ["findings"] })
+      }
+      if (failedIds.length > 0) {
+        setSelectedIds(failedIds)
+        setBulkError(errorMessages.join("; "))
+      } else {
+        setSelectedIds([])
+        onAllSucceeded()
+      }
     } finally {
       setBulkSaving(false)
     }
   }
 
-  const applyBulkDelete = async () => {
+  const applyBulkStatus = () =>
+    runBulkOperation(
+      (id) =>
+        apiFetch(`/findings/${id}`, {
+          method: "PATCH",
+          body: JSON.stringify({ verification_status: bulkStatusValue }),
+        }),
+      () => setBulkStatusOpen(false),
+    )
+
+  const applyBulkDelete = () => {
     const trimmed = bulkDeleteReason.trim()
-    if (selectedIds.length === 0 || !trimmed) return
-    setBulkSaving(true)
-    try {
-      await Promise.all(
-        selectedIds.map((id) =>
-          apiFetch(`/findings/${id}`, {
-            method: "DELETE",
-            body: JSON.stringify({ reason: trimmed }),
-          }),
-        ),
-      )
-      setSelectedIds([])
-      setBulkDeleteReason("")
-      setBulkDeleteOpen(false)
-      await queryClient.invalidateQueries({ queryKey: ["findings"] })
-    } finally {
-      setBulkSaving(false)
-    }
+    if (!trimmed) return Promise.resolve()
+    return runBulkOperation(
+      (id) =>
+        apiFetch(`/findings/${id}`, {
+          method: "DELETE",
+          body: JSON.stringify({ reason: trimmed }),
+        }),
+      () => {
+        setBulkDeleteReason("")
+        setBulkDeleteOpen(false)
+      },
+    )
   }
 
   return (
@@ -457,10 +477,26 @@ export function FindingsPage() {
             {selectedIds.length} selected
           </Text>
           <Group gap="xs">
-            <Button size="compact-xs" variant="light" color="cyan" onClick={() => setBulkStatusOpen(true)}>
+            <Button
+              size="compact-xs"
+              variant="light"
+              color="cyan"
+              onClick={() => {
+                setBulkError(null)
+                setBulkStatusOpen(true)
+              }}
+            >
               Bulk update status
             </Button>
-            <Button size="compact-xs" variant="light" color="red" onClick={() => setBulkDeleteOpen(true)}>
+            <Button
+              size="compact-xs"
+              variant="light"
+              color="red"
+              onClick={() => {
+                setBulkError(null)
+                setBulkDeleteOpen(true)
+              }}
+            >
               Bulk soft-delete
             </Button>
           </Group>
@@ -541,7 +577,15 @@ export function FindingsPage() {
         />
       )}
 
-      <Modal opened={bulkStatusOpen} onClose={() => setBulkStatusOpen(false)} title="Bulk update status" size="sm">
+      <Modal
+        opened={bulkStatusOpen}
+        onClose={() => {
+          setBulkError(null)
+          setBulkStatusOpen(false)
+        }}
+        title="Bulk update status"
+        size="sm"
+      >
         <Stack gap="md">
           <NativeSelect
             label="Verification status"
@@ -549,8 +593,19 @@ export function FindingsPage() {
             data={VERIFICATION_STATUSES.map((v) => ({ value: v, label: VERIFICATION_LABELS[v] ?? v }))}
             onChange={(e) => setBulkStatusValue(e.currentTarget.value)}
           />
+          {bulkError && (
+            <Text role="alert" size="xs" c="red">
+              {bulkError}
+            </Text>
+          )}
           <Group justify="flex-end">
-            <Button variant="default" onClick={() => setBulkStatusOpen(false)}>
+            <Button
+              variant="default"
+              onClick={() => {
+                setBulkError(null)
+                setBulkStatusOpen(false)
+              }}
+            >
               Cancel
             </Button>
             <Button color="cyan" loading={bulkSaving} onClick={() => void applyBulkStatus()}>
@@ -560,7 +615,15 @@ export function FindingsPage() {
         </Stack>
       </Modal>
 
-      <Modal opened={bulkDeleteOpen} onClose={() => setBulkDeleteOpen(false)} title="Bulk soft-delete" size="sm">
+      <Modal
+        opened={bulkDeleteOpen}
+        onClose={() => {
+          setBulkError(null)
+          setBulkDeleteOpen(false)
+        }}
+        title="Bulk soft-delete"
+        size="sm"
+      >
         <Stack gap="md">
           <TextInput
             label="Reason"
@@ -568,8 +631,19 @@ export function FindingsPage() {
             value={bulkDeleteReason}
             onChange={(e) => setBulkDeleteReason(e.currentTarget.value)}
           />
+          {bulkError && (
+            <Text role="alert" size="xs" c="red">
+              {bulkError}
+            </Text>
+          )}
           <Group justify="flex-end">
-            <Button variant="default" onClick={() => setBulkDeleteOpen(false)}>
+            <Button
+              variant="default"
+              onClick={() => {
+                setBulkError(null)
+                setBulkDeleteOpen(false)
+              }}
+            >
               Cancel
             </Button>
             <Button
