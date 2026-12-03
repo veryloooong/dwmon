@@ -1,8 +1,94 @@
 from datetime import UTC, datetime, timedelta
+from uuid import UUID
 
+import pytest
 from sqlalchemy import select
 
-from app.db.models import Account, Finding
+from app.db.models import Account, Finding, User
+
+
+@pytest.mark.parametrize("role", ["analyst", "viewer"])
+async def test_non_admin_cannot_create_or_update_users(api_client, login_as, role):
+    headers = await login_as(role)
+    current_user = (await api_client.get("/api/v1/auth/me", headers=headers)).json()
+
+    # Use valid payloads so request validation cannot mask a missing role guard.
+    created = await api_client.post(
+        "/api/v1/users",
+        headers=headers,
+        json={"username": "synthetic-user", "password": "SyntheticInitial123!", "role": "admin"},
+    )
+    updated = await api_client.patch(
+        f"/api/v1/users/{current_user['id']}", headers=headers, json={"role": "admin"}
+    )
+
+    assert created.status_code == 403
+    assert updated.status_code == 403
+
+
+async def test_admin_user_management_requires_admin_api_key_scope(api_client, login_as):
+    response = await api_client.post(
+        "/api/v1/auth/api-keys",
+        headers=await login_as("admin"),
+        json={"name": "synthetic-read-key", "scopes": ["findings:read"]},
+    )
+    assert response.status_code == 201
+    headers = {"Authorization": f"Bearer {response.json()['api_key']}"}
+
+    # The key authenticates as an admin, but its scope cannot manage users.
+    assert (await api_client.get("/api/v1/auth/me", headers=headers)).status_code == 200
+    denied = await api_client.get("/api/v1/users", headers=headers)
+    assert denied.status_code == 403
+    assert denied.json()["detail"] == "Insufficient API key scope"
+
+
+async def test_password_reset_persists_and_audits_only_metadata(api_app, api_client, login_as):
+    headers = await login_as("admin")
+    initial = "SyntheticInitial123!"
+    replacement = "SyntheticReplacement123!"
+    created = await api_client.post(
+        "/api/v1/users",
+        headers=headers,
+        json={"username": "  synthetic-reset  ", "password": initial},
+    )
+    assert created.status_code == 201
+    user_id = created.json()["id"]
+    assert created.json() == {"id": user_id, "username": "synthetic-reset", "role": "analyst", "active": True}
+
+    reset = await api_client.patch(f"/api/v1/users/{user_id}", headers=headers, json={"password": replacement})
+    assert reset.status_code == 200
+    assert reset.json() == created.json()
+
+    # Verify the reset through a fresh login and inspect the persisted audit payload.
+    for password, expected in [(initial, 401), (replacement, 200)]:
+        login = await api_client.post(
+            "/api/v1/auth/login", json={"username": "synthetic-reset", "password": password}
+        )
+        assert login.status_code == expected
+
+    async with api_app.state.session_factory() as session:
+        user = await session.get(User, UUID(user_id))
+        assert user is not None
+        assert user.password_hash not in (initial, replacement)
+
+    audit = await api_client.get("/api/v1/audit", headers=headers)
+    assert audit.status_code == 200
+    events = [event for event in audit.json()["items"] if event["target_id"] == user_id]
+    assert len(events) == 2
+    assert all(event["actor"] == "admin" and event["target_type"] == "user" for event in events)
+    assert {event["action"]: event["diff"] for event in events} == {
+        "user.created": {"username": "synthetic-reset", "role": "analyst"},
+        "user.updated": {"password_reset": True},
+    }
+
+
+@pytest.mark.parametrize("route", ["findings", "accounts"])
+@pytest.mark.parametrize("params", [{"sort_by": "unknown"}, {"sort_dir": "up"}])
+async def test_list_endpoints_reject_unsupported_sort_parameters(api_client, login_as, route, params):
+    response = await api_client.get(f"/api/v1/{route}", headers=await login_as("viewer"), params=params)
+
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["loc"] == ["query", next(iter(params))]
 
 
 async def test_user_management_requires_admin_and_supports_crud(api_client, login_as):
@@ -143,3 +229,21 @@ async def test_findings_and_accounts_support_server_sorting(api_app, api_client,
     assert a_cnt.status_code == 200
     counts = [item["finding_count"] for item in a_cnt.json()["items"]]
     assert counts == sorted(counts, reverse=True)
+
+    # Equal primary sort keys should keep username order across page boundaries.
+    for route, filter_params, sort_by, username_key in [
+        ("findings", {"domain": "host.monitored.example"}, "verification_status", "username"),
+        ("accounts", {"search": "@monitored.example"}, "email_domain", "display_username"),
+    ]:
+        expected = ["alpha@monitored.example", "zulu@monitored.example"]
+        if route == "accounts":
+            expected.insert(0, "alice@monitored.example")
+        for offset, username in enumerate(expected):
+            response = await api_client.get(
+                f"/api/v1/{route}",
+                headers=headers,
+                params={**filter_params, "sort_by": sort_by, "sort_dir": "desc", "limit": 1, "offset": offset},
+            )
+            assert response.status_code == 200
+            assert response.json()["total"] == len(expected)
+            assert [item[username_key] for item in response.json()["items"]] == [username]

@@ -1,4 +1,4 @@
-import { account, expect, findings, signIn, test, visit } from "./workbench-fixture"
+import { account, expect, findings, notification, paginated, signIn, test, visit } from "./workbench-fixture"
 
 test("admin user management tab creates and disables users", async ({ page, api }) => {
   const users = [
@@ -91,4 +91,141 @@ test("notifications are paginated and highlight error/critical tags in danger co
   await expect(page.getByRole("button", { name: "Next page" })).toBeEnabled()
   await page.getByRole("button", { name: "Next page" }).click()
   await expect.poll(() => api.requests.at(-1)?.params.get("offset")).toBe("50")
+})
+
+test.describe("read-only workbench", () => {
+  test.use({ role: "read_only" })
+
+  test("direct Users URL does not load user data", async ({ page, api }) => {
+    await signIn(page)
+    await expect(page.getByRole("link", { name: "Users", exact: true })).toHaveCount(0)
+
+    // A bookmarked URL must enforce the same role restriction as the sidebar.
+    await page.goto("/users")
+    await expect(page.getByText("Admin access required.")).toBeVisible()
+    expect(api.requests.some(({ path }) => path === "/users")).toBe(false)
+  })
+
+  test("account finding deep link supports keyboard navigation without exposing analyst controls", async ({ page, api }) => {
+    const [first, second] = findings
+    api.stub("GET", `/accounts/${account.id}`, () => ({ json: { account, findings: [first, second] } }))
+    await signIn(page)
+    await page.goto(`/accounts/${account.id}?finding=${second.id}`)
+
+    const drawer = page.getByRole("dialog", { name: "Finding details" })
+    await expect(drawer).toContainText(second.username)
+    await expect(drawer).toContainText(second.password_masked)
+    await expect(drawer.getByRole("button", { name: "Reveal password" })).toHaveCount(0)
+    await expect(drawer.getByText("Analyst Triage")).toHaveCount(0)
+
+    // Keyboard navigation changes the linked finding and stays inside the account.
+    await page.keyboard.press("k")
+    await expect(drawer).toContainText(first.username)
+    await expect(page).toHaveURL(new RegExp(`finding=${first.id}$`))
+    await page.keyboard.press("j")
+    await expect(drawer).toContainText(second.username)
+    await page.keyboard.press("Escape")
+    await expect(drawer).toHaveCount(0)
+    await expect(page).toHaveURL(new RegExp(`/accounts/${account.id}$`))
+  })
+})
+
+test("findings select-all shows mixed state and only clears the current page", async ({ page, api }) => {
+  const [first, second, third] = findings
+  // Two rows per page lets the test distinguish mixed selection from off-page selection.
+  api.stub("GET", "/findings", ({ params }) => ({
+    json: paginated([first, second, third], new URLSearchParams({
+      offset: params.get("offset") ?? "0",
+      limit: "2",
+    })),
+  }))
+  await visit(page, "Findings")
+  const selectAll = page.getByRole("checkbox", { name: "Select all findings" })
+  const firstRow = page.getByRole("checkbox", { name: `Select ${first.username}` })
+  await firstRow.check()
+  await expect(selectAll).toHaveJSProperty("indeterminate", true)
+  await selectAll.check()
+  await expect(page.getByRole("checkbox", { name: `Select ${second.username}` })).toBeChecked()
+
+  await page.getByRole("button", { name: "Next page" }).click()
+  const thirdRow = page.getByRole("checkbox", { name: `Select ${third.username}` })
+  await expect(thirdRow).not.toBeChecked()
+  await selectAll.check()
+  await expect(page.getByText("3 selected", { exact: true })).toBeVisible()
+  await selectAll.uncheck()
+  await expect(thirdRow).not.toBeChecked()
+
+  await page.getByRole("button", { name: "Previous page" }).click()
+  await expect(firstRow).toBeChecked()
+  await expect(selectAll).toBeChecked()
+})
+
+test("findings header sorting resets the page and preserves the URL filter", async ({ page, api }) => {
+  const [first, second, third] = findings
+  api.stub("GET", "/findings", ({ params }) => {
+    const rows = params.get("sort_dir") === "asc" ? [first, second, third] : [third, second, first]
+    const offset = Number(params.get("offset") ?? "0")
+    return { json: { items: rows.slice(offset, offset + 1), total: rows.length, limit: 1, offset } }
+  })
+  await signIn(page)
+  await page.goto("/findings?domain=monitored.example&offset=1")
+  await expect(page.getByRole("cell", { name: second.username, exact: true })).toBeVisible()
+
+  // The browser URL and displayed server page should agree after both clicks.
+  const usernameHeader = page.getByRole("button", { name: /^Username/ })
+  await usernameHeader.click()
+  await expect(page.getByRole("cell", { name: first.username, exact: true })).toBeVisible()
+  await expect(page).toHaveURL(({ searchParams }) =>
+    searchParams.get("domain") === "monitored.example" && searchParams.get("sort_by") === "username"
+    && searchParams.get("sort_dir") === "asc" && !searchParams.has("offset"),
+  )
+  await usernameHeader.click()
+  await expect(page.getByRole("cell", { name: third.username, exact: true })).toBeVisible()
+  await expect(page).toHaveURL(({ searchParams }) =>
+    searchParams.get("domain") === "monitored.example" && searchParams.get("sort_by") === "username"
+    && (searchParams.get("sort_dir") ?? "desc") === "desc" && !searchParams.has("offset"),
+  )
+})
+
+test("failed password reset keeps the dialog open for retry", async ({ page, api }) => {
+  const user = {
+    id: "00000000-0000-0000-0000-000000000997", username: "synthetic-reset-target", role: "analyst", active: true,
+  }
+  api.stub("GET", "/users", () => ({ json: [user] }))
+  api.stub("PATCH", `/users/${user.id}`, () => ({ status: 409, json: { detail: "Synthetic reset rejected" } }))
+
+  await visit(page, "Users")
+  await page.getByRole("button", { name: "Reset password" }).click()
+  const dialog = page.getByRole("dialog", { name: `Reset password: ${user.username}` })
+  await dialog.getByLabel("New password").fill("SyntheticReplacement123!")
+  await dialog.getByRole("button", { name: "Save password" }).click()
+
+  // A rejected mutation must give the admin feedback and a route to retry in place.
+  await expect(page.getByText("Synthetic reset rejected", { exact: false })).toBeVisible()
+  await expect(dialog.getByRole("button", { name: "Save password" })).toBeVisible({ timeout: 2000 })
+})
+
+test("marking the last unread notification on a later page returns to a valid page", async ({ page, api }) => {
+  const notices = Array.from({ length: 51 }, (_, index) => ({
+    ...notification, id: `${notification.id.slice(0, -3)}${String(index).padStart(3, "0")}`,
+    title: `Synthetic notice ${index + 1}`,
+  }))
+  const last = notices[50]
+  api.stub("GET", "/notifications", ({ params }) => ({
+    json: paginated(params.get("unread_only") === "true" ? notices.filter(({ read }) => !read) : notices, params),
+  }))
+  api.stub("PATCH", `/notifications/${last.id}/read`, () => {
+    last.read = true
+    return { json: last }
+  })
+
+  await visit(page, "Notifications")
+  await page.getByRole("checkbox", { name: "Unread only" }).check()
+  await page.getByRole("button", { name: "Next page" }).click()
+  await expect(page.getByText(last.title, { exact: true })).toBeVisible()
+  await page.getByRole("button", { name: "Mark as read" }).click()
+
+  // The unread count drops to exactly one page, so the old offset is out of range.
+  await expect(page.getByText(last.title, { exact: true })).toHaveCount(0)
+  await expect(page.getByText("Showing 1–50 of 50", { exact: true })).toBeVisible({ timeout: 2000 })
 })
