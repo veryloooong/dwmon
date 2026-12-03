@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react"
 import { Check, ChevronDown, ChevronUp, Copy, Eye, EyeOff, RotateCcw, Trash2, X } from "lucide-react"
 
+import { SEVERITIES, VERIFICATION_STATUSES } from "../api/enums.generated"
 import { SeverityPill, StatusPill } from "./SeverityPill"
 
 export interface DrawerFinding {
@@ -47,6 +48,14 @@ export interface FindingDrawerProps {
 }
 
 const REVEAL_TIMEOUT_MS = 30_000
+
+const SEVERITY_LABELS: Record<string, string> = {
+  p1_confirmed: "P1 Confirmed",
+  p1_candidate: "P1 Candidate",
+  p2: "P2",
+  p3: "P3",
+  info: "Info",
+}
 
 export function FindingDrawer({
   finding,
@@ -298,11 +307,11 @@ export function FindingDrawer({
                   padding: "6px 8px",
                 }}
               >
-                <option value="p1_confirmed">P1 Confirmed</option>
-                <option value="p1_candidate">P1 Candidate</option>
-                <option value="p2">P2</option>
-                <option value="p3">P3</option>
-                <option value="info">Info</option>
+                {SEVERITIES.map((sev) => (
+                  <option key={sev} value={sev}>
+                    {SEVERITY_LABELS[sev] ?? sev}
+                  </option>
+                ))}
               </select>
             </label>
             <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
@@ -318,10 +327,11 @@ export function FindingDrawer({
                   padding: "6px 8px",
                 }}
               >
-                <option value="unverified">unverified</option>
-                <option value="active_confirmed">active_confirmed</option>
-                <option value="remediated">remediated</option>
-                <option value="false_positive">false_positive</option>
+                {VERIFICATION_STATUSES.map((st) => (
+                  <option key={st} value={st}>
+                    {st}
+                  </option>
+                ))}
               </select>
             </label>
             <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>

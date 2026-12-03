@@ -6,6 +6,7 @@ import { ChevronRight, Download, Upload } from "lucide-react"
 import { useNavigate, useSearchParams } from "react-router-dom"
 
 import { apiFetch, downloadExport } from "../api/client"
+import { SEVERITIES } from "../api/enums.generated"
 import type { FindingOut, Paginated, RevealResponse } from "../api/types"
 import { useAuth } from "../auth/AuthContext"
 import { FindingDrawer } from "../components/FindingDrawer"
@@ -14,13 +15,18 @@ import { SeverityPill, StatusPill } from "../components/SeverityPill"
 
 const col = createColumnHelper<FindingOut>()
 
-const SEVERITY_OPTIONS = [
-  { value: "p1_confirmed", label: "P1 Confirmed" },
-  { value: "p1_candidate", label: "P1 Candidate" },
-  { value: "p2", label: "P2" },
-  { value: "p3", label: "P3" },
-  { value: "info", label: "Info" },
-]
+const SEVERITY_LABELS: Record<string, string> = {
+  p1_confirmed: "P1 Confirmed",
+  p1_candidate: "P1 Candidate",
+  p2: "P2",
+  p3: "P3",
+  info: "Info",
+}
+
+const SEVERITY_OPTIONS = SEVERITIES.map((value) => ({
+  value,
+  label: SEVERITY_LABELS[value] ?? value,
+}))
 
 export function FindingsPage() {
   const { canReveal, canTriage } = useAuth()

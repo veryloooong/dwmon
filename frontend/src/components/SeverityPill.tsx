@@ -17,9 +17,9 @@ export function SeverityPill({ severity }: { severity: string }) {
 
 export function StatusPill({ status }: { status: string }) {
   const color =
-    status === "succeeded" || status === "active_confirmed" || status === "remediated"
+    status === "succeeded" || status === "remediated" || status === "verified_invalid" || status === "enabled"
       ? "var(--dw-success)"
-      : status === "failed"
+      : status === "failed" || status === "verified_valid"
         ? "var(--dw-danger)"
         : "var(--dw-text-muted)"
   return (

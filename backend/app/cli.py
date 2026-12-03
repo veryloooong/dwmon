@@ -205,3 +205,20 @@ def import_checkpoints(
         await engine.dispose()
 
     asyncio.run(_run())
+
+
+@app.command("export-openapi")
+def export_openapi(
+    out: Path | None = typer.Option(None, "--out", dir_okay=False, help="Write OpenAPI JSON to file"),
+) -> None:
+    """Export FastAPI OpenAPI schema JSON offline without connecting to DB/Redis."""
+    from app.main import create_app
+
+    spec = create_app().openapi()
+    payload = json.dumps(spec, indent=2, sort_keys=True) + "\n"
+    if out is not None:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(payload, encoding="utf-8")
+        typer.echo(f"Wrote OpenAPI schema to {out}")
+    else:
+        typer.echo(payload)
