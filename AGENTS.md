@@ -61,3 +61,9 @@ Follow **Test-Driven Development (TDD)** and **SOLID** design strictly across ev
 3. **Phase 3 — Admin Web UI:** React + TypeScript + Vite + Mantine UI v7 + TanStack Table UI (Overview, Runs & Logs with SSE, compact paginated Notifications, Findings & Account Detail `FindingDrawer` with `j`/`k` drawer and server-side sorting, Dual-mode Source & Schedule Manager with Telegram form fields, `Schema reference`, and Dry-Run, admin Users management, Settings & Audit Log).
 4. **Phase 4 — BYOK AI Assistant:** Built-in `AsyncOpenAI` client (OpenAI-compatible `base_url` + encrypted key), SSE chat drawer, strictly redacted query tools + `draft_source_config` preview/dry-run flow.
 5. **Phase 5 — MCP Server:** `fastmcp` Streamable HTTP adapter wrapping the redacted service layer for external AI harnesses.
+
+---
+
+## 5. Security Scanning
+
+For when you need to scan the codebase for vulnerabilities, refer to [SAST.md](./SAST.md) for how to conduct a thorough scan. The document explicitly states to use subagents and you should do so. If your instructions include different kinds of subagents, choose one at your own discretion.
