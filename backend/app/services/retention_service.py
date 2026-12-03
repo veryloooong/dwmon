@@ -6,22 +6,26 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import get_settings
 from app.db.models import Artifact
 from app.repositories.protocols import ArtifactRepository
+from app.security.crypto import FernetPasswordCipher
 
 
 class ArtifactRetentionService:
-    """Manage raw artifact retention (keep small files <= max_mb for ttl_days, delete larger immediately)."""
+    """Manage raw artifact retention (encrypt small files <= max_mb for ttl_days, delete larger immediately)."""
 
     def __init__(
         self,
         session: AsyncSession,
         artifacts: ArtifactRepository,
         artifact_dir: Path,
+        cipher: FernetPasswordCipher | None = None,
     ) -> None:
         self._session = session
         self._artifacts = artifacts
         self._dir = artifact_dir
+        self._cipher = cipher or FernetPasswordCipher(get_settings().resolved_encryption_key())
 
     async def retain_if_small(
         self,
@@ -44,8 +48,8 @@ class ArtifactRetentionService:
         if size_bytes <= max_bytes:
             self._dir.mkdir(parents=True, exist_ok=True)
             os.chmod(self._dir, 0o700)
-            target = self._dir / f"{digest[:16]}_{safe_name}"
-            target.write_bytes(content)
+            target = self._dir / f"{digest[:16]}_{safe_name}.enc"
+            target.write_bytes(self._cipher.encrypt_bytes(content))
             os.chmod(target, 0o600)
             storage_path = str(target)
             expires_at = now + timedelta(days=ttl_days)
@@ -63,6 +67,11 @@ class ArtifactRetentionService:
             purged_at=purged_at,
         )
         return await self._artifacts.add(artifact)
+
+    def read_retained(self, artifact: Artifact) -> bytes:
+        if not artifact.storage_path:
+            raise FileNotFoundError("Artifact has no retained storage path")
+        return self._cipher.decrypt_bytes(Path(artifact.storage_path).read_bytes())
 
     async def purge_expired(self, now: datetime | None = None) -> int:
         ts = now or datetime.now(UTC)

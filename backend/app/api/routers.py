@@ -70,7 +70,7 @@ async def me(user: User = Depends(get_current_user)) -> User:
 
 @router.get("/auth/api-keys", response_model=list[ApiKeyOut])
 async def list_api_keys(
-    user: User = Depends(require_roles(Role.ADMIN)),
+    user: User = Depends(require_roles(Role.ADMIN, scope="admin")),
     session: AsyncSession = Depends(get_session),
 ) -> list:
     return await SqlAlchemyApiKeyRepository(session).list_for_user(user.id)
@@ -79,7 +79,7 @@ async def list_api_keys(
 @router.post("/auth/api-keys", response_model=ApiKeyCreatedOut, status_code=status.HTTP_201_CREATED)
 async def create_api_key(
     body: CreateApiKeyRequest,
-    user: User = Depends(require_roles(Role.ADMIN)),
+    user: User = Depends(require_roles(Role.ADMIN, scope="admin")),
     session: AsyncSession = Depends(get_session),
     auth_svc: AuthService = Depends(get_auth_service),
 ) -> ApiKeyCreatedOut:
@@ -139,7 +139,7 @@ async def get_finding(
 @router.post("/findings/{finding_id}/reveal", response_model=RevealResponse)
 async def reveal_finding_password(
     finding_id: UUID,
-    user: User = Depends(require_roles(Role.ADMIN, Role.ANALYST)),
+    user: User = Depends(require_roles(Role.ADMIN, Role.ANALYST, scope="findings:reveal")),
     session: AsyncSession = Depends(get_session),
     cipher: FernetPasswordCipher = Depends(get_cipher),
 ) -> RevealResponse:
@@ -161,7 +161,7 @@ async def reveal_finding_password(
 async def update_finding(
     finding_id: UUID,
     body: FindingUpdateRequest,
-    user: User = Depends(require_roles(Role.ADMIN, Role.ANALYST)),
+    user: User = Depends(require_roles(Role.ADMIN, Role.ANALYST, scope="findings:write")),
     session: AsyncSession = Depends(get_session),
     cipher: FernetPasswordCipher = Depends(get_cipher),
 ) -> FindingOut:
@@ -189,7 +189,7 @@ async def update_finding(
 async def delete_finding(
     finding_id: UUID,
     body: SoftDeleteRequest,
-    user: User = Depends(require_roles(Role.ADMIN, Role.ANALYST)),
+    user: User = Depends(require_roles(Role.ADMIN, Role.ANALYST, scope="findings:write")),
     session: AsyncSession = Depends(get_session),
     cipher: FernetPasswordCipher = Depends(get_cipher),
 ) -> FindingOut:
@@ -212,7 +212,7 @@ async def delete_finding(
 @router.post("/findings/{finding_id}/restore", response_model=FindingOut)
 async def restore_finding(
     finding_id: UUID,
-    user: User = Depends(require_roles(Role.ADMIN, Role.ANALYST)),
+    user: User = Depends(require_roles(Role.ADMIN, Role.ANALYST, scope="findings:write")),
     session: AsyncSession = Depends(get_session),
     cipher: FernetPasswordCipher = Depends(get_cipher),
 ) -> FindingOut:
@@ -276,7 +276,7 @@ async def get_settings_route(
 @router.patch("/settings", response_model=ScopeSettingsOut)
 async def patch_settings_route(
     body: ScopeSettingsUpdateRequest,
-    user: User = Depends(require_roles(Role.ADMIN)),
+    user: User = Depends(require_roles(Role.ADMIN, scope="admin")),
     session: AsyncSession = Depends(get_session),
 ) -> ScopeSettingsOut:
     svc = ReclassifyService(
@@ -300,7 +300,7 @@ async def patch_settings_route(
 
 @router.post("/settings/reclassify", response_model=ReclassifyOut)
 async def reclassify_route(
-    user: User = Depends(require_roles(Role.ADMIN)),
+    user: User = Depends(require_roles(Role.ADMIN, scope="admin")),
     session: AsyncSession = Depends(get_session),
 ) -> ReclassifyOut:
     svc = ReclassifyService(
@@ -319,7 +319,7 @@ async def reclassify_route(
 async def list_audit_events(
     limit: int = Query(default=100, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
-    _user: User = Depends(require_roles(Role.ADMIN)),
+    _user: User = Depends(require_roles(Role.ADMIN, scope="admin")),
     session: AsyncSession = Depends(get_session),
 ) -> PaginatedAuditOut:
     items, total = await SqlAlchemyAuditRepository(session).list_events(limit, offset)
@@ -333,7 +333,7 @@ async def list_audit_events(
 
 @router.get("/exports/csv")
 async def export_csv(
-    _user: User = Depends(require_roles(Role.ADMIN, Role.ANALYST)),
+    _user: User = Depends(require_roles(Role.ADMIN, Role.ANALYST, scope="exports:read")),
     session: AsyncSession = Depends(get_session),
     cipher: FernetPasswordCipher = Depends(get_cipher),
 ) -> Response:
@@ -352,7 +352,7 @@ async def export_csv(
 
 @router.get("/exports/xlsx")
 async def export_xlsx_full(
-    _user: User = Depends(require_roles(Role.ADMIN, Role.ANALYST)),
+    _user: User = Depends(require_roles(Role.ADMIN, Role.ANALYST, scope="exports:read")),
     session: AsyncSession = Depends(get_session),
     cipher: FernetPasswordCipher = Depends(get_cipher),
 ) -> Response:
@@ -371,7 +371,7 @@ async def export_xlsx_full(
 
 @router.get("/exports/xlsx-redacted")
 async def export_xlsx_redacted(
-    _user: User = Depends(require_roles(Role.ADMIN, Role.ANALYST)),
+    _user: User = Depends(require_roles(Role.ADMIN, Role.ANALYST, scope="exports:read")),
     session: AsyncSession = Depends(get_session),
     cipher: FernetPasswordCipher = Depends(get_cipher),
 ) -> Response:

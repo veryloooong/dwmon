@@ -288,9 +288,9 @@ async def test_retention_applies_private_permissions_at_size_limit(db_session, t
     assert artifact.purged_at is None
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="Retained artifacts are written without encryption")
 async def test_retained_artifact_is_encrypted_at_rest(db_session, tmp_path):
-    service = ArtifactRetentionService(db_session, SqlAlchemyArtifactRepository(db_session), tmp_path)
+    cipher = FernetPasswordCipher(Fernet.generate_key().decode())
+    service = ArtifactRetentionService(db_session, SqlAlchemyArtifactRepository(db_session), tmp_path, cipher=cipher)
     content = b"synthetic-artifact-plaintext-marker"
     artifact = await service.retain_if_small(
         run_id=None, filename="fixture.txt", content=content, max_mb=1, ttl_days=1,
@@ -299,6 +299,7 @@ async def test_retained_artifact_is_encrypted_at_rest(db_session, tmp_path):
     stored = Path(artifact.storage_path).read_bytes()
     assert stored
     assert content not in stored
+    assert service.read_retained(artifact) == content
 
 
 # Use a checkpoint after yesterday's slot to isolate whether today's slot is due.

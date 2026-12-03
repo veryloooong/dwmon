@@ -47,6 +47,7 @@ def get_auth_service(
 
 
 async def get_current_user(
+    request: Request,
     creds: HTTPAuthorizationCredentials | None = Depends(_bearer),
     session: AsyncSession = Depends(get_session),
     jwt_provider: JwtTokenProvider = Depends(get_jwt_provider),
@@ -57,11 +58,14 @@ async def get_current_user(
 
     token = creds.credentials
     if token.startswith("dwmon_"):
-        user = await auth_svc.verify_api_key(token)
-        if user is None:
+        resolved = await auth_svc.verify_api_key_with_scopes(token)
+        if resolved is None:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid API key")
+        user, scopes = resolved
+        request.state.api_key_scopes = set(scopes)
         return user
 
+    request.state.api_key_scopes = None
     try:
         claims = jwt_provider.decode_token(token)
         user_id = UUID(claims.sub)
@@ -74,10 +78,14 @@ async def get_current_user(
     return user
 
 
-def require_roles(*allowed: Role) -> Callable:
-    async def _guard(user: User = Depends(get_current_user)) -> User:
+def require_roles(*allowed: Role, scope: str | None = None) -> Callable:
+    async def _guard(request: Request, user: User = Depends(get_current_user)) -> User:
         if Role(user.role) not in allowed:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Insufficient permissions")
+        api_key_scopes = getattr(request.state, "api_key_scopes", None)
+        if api_key_scopes is not None:
+            if "*" not in api_key_scopes and (scope is None or scope not in api_key_scopes):
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Insufficient API key scope")
         return user
 
     return _guard

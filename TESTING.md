@@ -9,12 +9,7 @@ cd backend
 uv run --locked pytest -q
 ```
 
-The default run includes the Phase 1–2 suite. Two strict expected failures record gaps in the current implementation:
-
-- `test_findings_read_key_cannot_reveal_password` expects a key scoped to `findings:read` to receive HTTP 403 from the reveal route.
-- `test_retained_artifact_is_encrypted_at_rest` expects retained files to omit the original plaintext bytes.
-
-Run either with `--runxfail -k <test_name>` to see its underlying failure. After fixing a gap, remove its expected-failure mark.
+The default run covers the Phase 1–2 suite (all passing, including API key scope enforcement on password reveal and Fernet encryption at rest for retained artifacts).
 
 ## Phase 3 and the Phase 4 chat UI
 

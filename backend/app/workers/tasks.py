@@ -68,7 +68,7 @@ async def run_source_job(ctx: dict[str, Any], source_id_str: str, trigger: str =
             findings=SqlAlchemyFindingRepository(session),
             scope_repo=SqlAlchemyScopeRepository(session),
             retention=ArtifactRetentionService(
-                session, SqlAlchemyArtifactRepository(session), Path(cfg.artifact_dir)
+                session, SqlAlchemyArtifactRepository(session), Path(cfg.artifact_dir), cipher=ctx["cipher"]
             ),
             notifications=NotificationService(session, SqlAlchemyNotificationRepository(session)),
             publisher=CompositePublisher(
@@ -87,7 +87,7 @@ async def purge_expired_artifacts_job(ctx: dict[str, Any]) -> int:
     cfg = ctx["settings"]
     async with ctx["session_factory"]() as session:
         svc = ArtifactRetentionService(
-            session, SqlAlchemyArtifactRepository(session), Path(cfg.artifact_dir)
+            session, SqlAlchemyArtifactRepository(session), Path(cfg.artifact_dir), cipher=ctx["cipher"]
         )
         purged = await svc.purge_expired()
         await session.commit()

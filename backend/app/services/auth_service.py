@@ -57,7 +57,7 @@ class AuthService:
         created = await self._api_keys.create(row)
         return raw_key, created
 
-    async def verify_api_key(self, raw_key: str) -> User | None:
+    async def verify_api_key_with_scopes(self, raw_key: str) -> tuple[User, list[str]] | None:
         key_hash = ApiKeyService.hash_key(raw_key)
         row = await self._api_keys.get_by_hash(key_hash)
         if row is None:
@@ -65,4 +65,8 @@ class AuthService:
         user = await self._users.get_by_id(row.user_id)
         if user is None or not user.active:
             return None
-        return user
+        return user, list(row.scopes or [])
+
+    async def verify_api_key(self, raw_key: str) -> User | None:
+        resolved = await self.verify_api_key_with_scopes(raw_key)
+        return resolved[0] if resolved is not None else None

@@ -34,3 +34,12 @@ class FernetPasswordCipher:
             return self._fernet.decrypt(ciphertext).decode("utf-8")
         except InvalidToken as exc:
             raise ValueError("Failed to decrypt password payload") from exc
+
+    def encrypt_bytes(self, plaintext: bytes) -> bytes:
+        return self._fernet.encrypt(plaintext)
+
+    def decrypt_bytes(self, ciphertext: bytes) -> bytes:
+        try:
+            return self._fernet.decrypt(ciphertext)
+        except InvalidToken as exc:
+            raise ValueError("Failed to decrypt payload") from exc

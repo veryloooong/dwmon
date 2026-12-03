@@ -137,7 +137,7 @@ def _build_runner(
         findings=SqlAlchemyFindingRepository(session),
         scope_repo=SqlAlchemyScopeRepository(session),
         retention=ArtifactRetentionService(
-            session, SqlAlchemyArtifactRepository(session), Path(settings.artifact_dir)
+            session, SqlAlchemyArtifactRepository(session), Path(settings.artifact_dir), cipher=cipher
         ),
         notifications=NotificationService(session, SqlAlchemyNotificationRepository(session)),
         publisher=publisher,
@@ -158,7 +158,7 @@ async def list_sources(
 @pipeline_router.post("/sources", response_model=SourceOut, status_code=status.HTTP_201_CREATED)
 async def create_source(
     body: SourceCreateRequest,
-    _user: User = Depends(require_roles(Role.ADMIN)),
+    _user: User = Depends(require_roles(Role.ADMIN, scope="admin")),
     session: AsyncSession = Depends(get_session),
 ) -> SourceOut:
     repo = SqlAlchemySourceRepository(session)
@@ -184,7 +184,7 @@ async def create_source(
 async def update_source(
     source_id: UUID,
     body: SourceUpdateRequest,
-    _user: User = Depends(require_roles(Role.ADMIN)),
+    _user: User = Depends(require_roles(Role.ADMIN, scope="admin")),
     session: AsyncSession = Depends(get_session),
 ) -> SourceOut:
     repo = SqlAlchemySourceRepository(session)
@@ -210,7 +210,7 @@ async def update_source(
 async def dry_run_source(
     source_id: UUID,
     request: Request,
-    _user: User = Depends(require_roles(Role.ADMIN)),
+    _user: User = Depends(require_roles(Role.ADMIN, scope="admin")),
     session: AsyncSession = Depends(get_session),
     settings: Settings = Depends(get_app_settings),
     cipher: FernetPasswordCipher = Depends(get_cipher),
@@ -228,7 +228,7 @@ async def dry_run_source(
 async def trigger_source_run(
     source_id: UUID,
     request: Request,
-    _user: User = Depends(require_roles(Role.ADMIN)),
+    _user: User = Depends(require_roles(Role.ADMIN, scope="admin")),
     session: AsyncSession = Depends(get_session),
     settings: Settings = Depends(get_app_settings),
     cipher: FernetPasswordCipher = Depends(get_cipher),
@@ -326,7 +326,7 @@ async def mark_notification_read(
 async def upload_oathnet_html(
     request: Request,
     file: UploadFile = File(...),
-    _user: User = Depends(require_roles(Role.ADMIN, Role.ANALYST)),
+    _user: User = Depends(require_roles(Role.ADMIN, Role.ANALYST, scope="findings:write")),
     session: AsyncSession = Depends(get_session),
     settings: Settings = Depends(get_app_settings),
     cipher: FernetPasswordCipher = Depends(get_cipher),

@@ -1,7 +1,6 @@
 import io
 
 import openpyxl
-import pytest
 from httpx import AsyncClient
 
 
@@ -175,7 +174,6 @@ async def test_api_key_list_omits_key_and_fingerprint(api_client, login_as):
     assert issued["api_key"] not in listed.text
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="API key authentication ignores scopes on reveal")
 async def test_findings_read_key_cannot_reveal_password(api_client, login_as):
     # Issue the key as an admin so the test isolates what the key's scope permits.
     admin = await login_as("admin")
@@ -190,3 +188,44 @@ async def test_findings_read_key_cannot_reveal_password(api_client, login_as):
 
     rejected = await api_client.post(f"/api/v1/findings/{finding_id}/reveal", headers=reader)
     assert rejected.status_code == 403
+
+
+async def test_findings_reveal_key_can_reveal_password(api_client, api_app, login_as):
+    from app.repositories.sqlalchemy import SqlAlchemyApiKeyRepository, SqlAlchemyUserRepository
+    from app.security.auth import JwtTokenProvider, PasswordHasher
+    from app.services.auth_service import AuthService
+
+    admin = await login_as("admin")
+    created = await api_client.post(
+        "/api/v1/auth/api-keys", headers=admin, json={"name": "fixture-revealer", "scopes": ["findings:reveal"]}
+    )
+    assert created.status_code == 201
+    revealer = {"Authorization": f"Bearer {created.json()['api_key']}"}
+    listed = await api_client.get("/api/v1/findings", headers=revealer)
+    assert listed.status_code == 200
+    finding_id = listed.json()["items"][0]["id"]
+
+    revealed = await api_client.post(f"/api/v1/findings/{finding_id}/reveal", headers=revealer)
+    assert revealed.status_code == 200
+    assert revealed.json()["password"] == "UltraSecret99!"
+
+    # A reveal-scoped key still cannot export or perform admin mutations without matching scope.
+    assert (await api_client.get("/api/v1/exports/csv", headers=revealer)).status_code == 403
+    assert (await api_client.get("/api/v1/audit", headers=revealer)).status_code == 403
+
+    # A read_only viewer user with a reveal-scoped API key is still blocked by RBAC role check.
+    async with api_app.state.session_factory() as session:
+        user_repo = SqlAlchemyUserRepository(session)
+        viewer_user = await user_repo.get_by_username("viewer")
+        assert viewer_user is not None
+        auth = AuthService(
+            users=user_repo,
+            api_keys=SqlAlchemyApiKeyRepository(session),
+            hasher=PasswordHasher(),
+            jwt_provider=JwtTokenProvider(api_app.state.settings.dwmon_jwt_secret),
+        )
+        viewer_key, _ = await auth.create_api_key(viewer_user.id, "viewer-revealer", ["findings:reveal"])
+        await session.commit()
+
+    viewer_headers = {"Authorization": f"Bearer {viewer_key}"}
+    assert (await api_client.post(f"/api/v1/findings/{finding_id}/reveal", headers=viewer_headers)).status_code == 403
