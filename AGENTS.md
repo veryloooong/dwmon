@@ -47,7 +47,8 @@ Follow **Test-Driven Development (TDD)** and **SOLID** design strictly across ev
 ## 3. Pipeline & Operational Model
 
 - **Four observable stages per run:** `fetch` → `process` → `ingest` → `output`, tracked in `run_stages`.
-- **Decoupled workers:** `worker-fast` handles APIs, Secretline, and fast Telegram channels; `worker-heavy` handles multi-GB Telegram archives with disk-backed scratch.
+- **Decoupled workers:** `worker-fast` handles APIs, Secretline, and fast Telegram channels; `worker-heavy` handles multi-GB Telegram archives with disk-backed scratch. Telethon access to `tg.session` is serialized via `fcntl.flock` with `cryptg` MTProto acceleration; stagger heavy Telegram channel crons after fast channels so multi-GB downloads do not block fast channels.
+- **Registered collectors & pre-download filters:** Worker registry wires `web_bs4`, `manual_upload`, `rest_api` (`SecretlineCollector`), and `telegram_channel` (`TelegramChannelCollector`). `telegram_bot` has no registered collector yet and is hidden from source creation/form editing and disabled for `Run` in the UI. Telegram channel configs support `max_gb` and `exclude_filename_keywords` (`list[str]`), enforced as string arrays across the API schema, UI JSON editor, and collector.
 - **Artifact retention:** Large archives scan-and-delete immediately; small raw artifacts (`<= artifact_retention_max_mb`) are retained encrypted/`600` until `artifact_retention_ttl_days` expires.
 - **Enrichment:** Auto-run free HIBP Pwned Passwords k-anonymity check on new plaintexts during `ingest`; metered OSINT enrichers stay quota-gated with `429`/`403` circuit breakers.
 
@@ -57,6 +58,6 @@ Follow **Test-Driven Development (TDD)** and **SOLID** design strictly across ev
 
 1. **Phase 1 — Foundation, Schema, Auth & REST API:** Docker Compose (`postgres`, `redis`, `api`), Alembic schema, TDD domain classifiers, Fernet encryption, multi-user RBAC + API keys, `dwmon migrate-csv` (cleanly normalizing legacy `dark-web-monitoring` CSV rows), REST + CSV/XLSX export endpoints.
 2. **Phase 2 — 4-Stage Pipeline, Collectors, Enrichers & SIEM Outputs:** `scheduler`, `worker-fast`, `worker-heavy`, migrated Telegram/Secretline + declarative `web_bs4` + `manual_upload` plugins, HIBP enricher, artifact retention job, toggleable Redis Streams + HTTP Webhooks (`dwmon` / `ECS` / `OCSF` schemas).
-3. **Phase 3 — Admin Web UI:** React + TypeScript + Vite + Mantine UI v7 + TanStack Table UI (Overview, Runs & Logs with SSE, Notifications, Findings/Account Explorer with `j`/`k` drawer, Dual-mode Source & Schedule Manager with Dry-Run, Settings & Audit Log).
+3. **Phase 3 — Admin Web UI:** React + TypeScript + Vite + Mantine UI v7 + TanStack Table UI (Overview, Runs & Logs with SSE, compact paginated Notifications, Findings & Account Detail `FindingDrawer` with `j`/`k` drawer and server-side sorting, Dual-mode Source & Schedule Manager with Telegram form fields, `Schema reference`, and Dry-Run, admin Users management, Settings & Audit Log).
 4. **Phase 4 — BYOK AI Assistant:** Built-in `AsyncOpenAI` client (OpenAI-compatible `base_url` + encrypted key), SSE chat drawer, strictly redacted query tools + `draft_source_config` preview/dry-run flow.
 5. **Phase 5 — MCP Server:** `fastmcp` Streamable HTTP adapter wrapping the redacted service layer for external AI harnesses.

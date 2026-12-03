@@ -10,31 +10,31 @@
 - [x] Services & repositories (`AuthService`, `TriageService`, `ReclassifyService`, `ExportService`, `MigrationService`) with immutable `audit_events` and strict `admin_notes` / `legacy_metadata` separation
 - [x] Legacy CSV migration (`dwmon migrate-csv`) verified on live Postgres (`N` CSV rows -> `N` findings + `N` accounts, exact 4-sheet partition `redacted`)
 - [x] REST API endpoints (`/health`, `/auth/*`, `/findings*`, `/accounts*`, `/settings*`, `/audit`, `/exports/{csv,xlsx,xlsx-redacted}`) + HTTP `422` deprecation cleanup (`HTTP_422_UNPROCESSABLE_CONTENT`)
-- [x] Phase 1–2 backend unit & integration tests passing (`61 passed`, `0 xfailed`, `ruff` clean)
+- [x] Phase 1–2 backend unit & integration tests passing (`78 passed`, `0 xfailed`, `ruff` clean)
 
 ## Phase 2 — 4-Stage Pipeline, Collectors, Enrichers & SIEM
 
 - [x] 4-stage `PipelineRunner` (`fetch` -> `process` -> `ingest` -> `output`) with `run_stages` tracking and P1/error notifications
-- [x] Collector plugins & registry (`WebBs4Collector`, `ManualUploadCollector`, live `SecretlineCollector`, live async `TelegramChannelCollector` with `fcntl.flock` session lock)
+- [x] Collector plugins & registry (`WebBs4Collector`, `ManualUploadCollector`, live `SecretlineCollector`, live async `TelegramChannelCollector` with `fcntl.flock` session lock, `max_gb` & `exclude_filename_keywords: list[str]` pre-download filters validated across API/UI/collector; `telegram-example-archive-channel` set to `max_gb: 2`, `exclude_filename_keywords: ["cookies", "token", "cards"]`)
 - [x] HIBP Pwned Passwords k-anonymity range enricher (`HibpRangeEnricher`) + `QuotaGuard` circuit breaker
 - [x] Encrypted raw artifact retention (`ArtifactRetentionService`, `*.enc` at `0o600` via Fernet, immediate discard above `max_mb`, TTL purge cron)
 - [x] SIEM event publishers (`DwmonEventMapper`, `EcsEventMapper`, `OcsfEventMapper`, `RedisStreamPublisher`, `WebhookPublisher`, never emitting plaintext passwords)
 - [x] Async workers (`worker-fast` with `3600s` timeout, `worker-heavy` with `21600s` timeout) and cron `scheduler` with deterministic `_job_id` deduplication
 - [x] Live shadow-mode checkpoint import (`dwmon import-checkpoints`: `secretline-free` @ `05:05 UTC` + 5 active Telegram channels @ `09:00`/`09:05 UTC`); `secretline-free` live parity confirmed (`14/14` matched rows)
-- [ ] Verify today's `09:00` / `09:05 UTC` `dwmon` Telegram parity against the legacy host sweep (`dark-web-monitoring.service`)
-- [ ] Cut over after parity sign-off: disable host `dark-web-monitoring.timer` and shift `dwmon` Telegram cron schedules from `09:00`/`09:05 UTC` to `06:00`/`06:05 UTC`
+- [ ] Verify remaining Telegram channel parity (`example_channel_2`, `ultimateXcIoud`, `example-archive-channel`) after resuming stopped workers (`secretline-free` `14/14`, `telegram-example_channel_1` `6/6`, and `telegram-crackedstatusupdate` `0/0` confirmed; `scheduler`, `worker-fast`, and `worker-heavy` currently stopped per user request)
+- [ ] Cut over after parity sign-off: disable host `dark-web-monitoring.timer` and stagger `dwmon` Telegram crons (`06:00 UTC` fast channels, `06:45 UTC` heavy `example-archive-channel`) to avoid `tg.session` lock contention
 
 ## Phase 3 — Admin Web UI
 
 - [x] React + TypeScript + Vite + Mantine UI v7 + TanStack Table + Mantine Charts (`ui` Nginx container on `:3000` proxying `/api` + SSE to `api:8000`)
 - [x] Carbon charcoal dark-first theme + cyan/teal ops accent + persisted light-mode toggle (`data-mantine-color-scheme`)
-- [x] Collapsible left navigation rail (`Overview`, `Findings`, `Accounts`, `Runs`, `Notifications`, `Sources`, `Settings`, `Audit log`) with simplified sidebar user footer & direct `Sign out`
+- [x] Collapsible left navigation rail (`Overview`, `Findings`, `Accounts`, `Runs`, `Notifications`, `Sources`, `Users` [admin-only], `Settings`, `Audit log`) with simplified sidebar user footer & direct `Sign out`
 - [x] Top bar with clickable `DWMON` home link, `Cmd+K` Spotlight quick jump, notification bell, and theme toggle
 - [x] Offline FastAPI OpenAPI 3.1 -> TypeScript type & runtime enum codegen (`dwmon export-openapi` + `npm run gen:api`) keeping `VerificationStatus`, `Severity`, `Role`, and `SourceKind` synced to backend
 - [x] Overview dashboard (4 KPI cards, Findings-by-Source bar chart, Recent Runs table)
 - [x] Findings explorer (`34px` rows, URL-synced `Severity`/`Username`/`Domain` filters, `Upload OathNet HTML` modal, `CSV`/`XLSX`/`Redacted XLSX` export menu, `j`/`k`/`Esc` drawer navigation, masked-first `FindingDrawer` with audited single-click Reveal + Copy + 30s auto-remask + analyst triage)
 - [x] Accounts & Account Detail pages, Runs & Run Detail pages (`Stages` table + authenticated SSE `Logs` tab), Notifications (`Unread only` + `Mark as read`), Dual-mode Source Editor (`Form`/`JSON` + non-mutating `Dry run`), Settings (domain/exclusion/retention/Redis Streams + `Reclassify findings` + API keys list), Audit Log
-- [x] Vitest component suite (`6/6`) + Phase 3 Playwright E2E and typed-client suites (`42/42` across `workbench`, `session`, `triage`, `phase3-pending-*`) passing
+- [x] Vitest component suite (`10/10`) + Phase 3 Playwright E2E and typed-client suites passing (`workbench`, `session`, `triage`, `phase3-pending-*`, and `13/13` in `phase3-extras.spec.ts`)
 - [x] Add server-backed pagination controls (`limit`/`offset`) on Findings, Accounts, Runs, and Audit Log tables
 - [x] Add remaining Findings filters (`identity_class`, `password_status`, `verification_status`, `source_label`, `include_deleted`) + soft-deleted restore view and bulk triage actions (bulk status update / soft-delete)
 - [x] Add Overview stats endpoint (`GET /api/v1/overview/stats`) / full-dataset counts + time-series chart by day + 24h/7d new findings & quota alert metrics
@@ -43,6 +43,9 @@
 - [x] Add `New API key` modal (`POST /api/v1/auth/api-keys` with one-time copy) and SIEM webhook (`webhook_enabled`, `webhook_url`, `event_schema`: `dwmon`/`ecs`/`ocsf`) controls in Settings
 - [x] Add Runs `source_id` filter, Run Detail `Re-run` button + log search/level filter/copy/download, top-bar live running-jobs pill, and Notification bell popover
 - [x] Export strict typed `openapi-fetch` `apiClient` bound to `paths` in `schema.generated.d.ts` (type-tested alongside `apiFetch` helpers)
+- [x] Admin `Users` management (`/users`, `GET`/`POST`/`PATCH /api/v1/users`, self-disable/self-demote guard, audit logging)
+- [x] Right-side `FindingDrawer` on `AccountDetailPage` (`?finding=`, `j`/`k`/`Esc`), Findings select-all (`indeterminate`), server-side sorting (`sort_by`/`sort_dir`) on Findings and Accounts, and compact paginated Notifications with coloured severity/level pills
+- [x] Streamlined Sources actions (`Edit`/`Run`), Telegram form fields (`Channel`, `Max file size (GB)`, `Exclude filename keywords`), wrapping `Schema reference` panel, JSON array validation for `exclude_filename_keywords`, and hiding unsupported `telegram_bot` from Create/Form UI
 
 ## Phase 4 — BYOK AI Assistant
 
