@@ -1,0 +1,59 @@
+# dwmon Implementation Checklist
+
+## Phase 1 — Foundation, Schema, Auth & REST API
+
+- [x] Docker Compose foundation (`postgres:16-alpine`, `redis:7-alpine`, `api`) and `.env` / `.gitignore` TLP:AMBER isolation
+- [x] Pure domain layer (`app/domain/`: `enums.py`, `classifiers.py`, `legacy_parser.py`) matching canonical CSV & 4-sheet classification (`COMPANY_DOMAINS`, exclusions, `matches_scope_target`)
+- [x] Alembic initial schema (`0001_initial_schema`: `users`, `api_keys`, `scope_rules`, `accounts`, `findings`, `sources`, `pipeline_runs`, `run_stages`, `artifacts`, `notifications`, `audit_events`)
+- [x] Security layer (`app/security/`: Fernet password & byte encryption, Argon2id password hashing, HS256 JWT tokens, SHA-256 `dwmon_` API keys)
+- [x] Enforced API key scopes across `require_roles(..., scope=...)` (`findings:read`, `findings:reveal`, `findings:write`, `exports:read`, `admin`)
+- [x] Services & repositories (`AuthService`, `TriageService`, `ReclassifyService`, `ExportService`, `MigrationService`) with immutable `audit_events` and strict `admin_notes` / `legacy_metadata` separation
+- [x] Legacy CSV migration (`dwmon migrate-csv`) verified on live Postgres (`N` CSV rows -> `N` findings + `N` accounts, exact 4-sheet partition `redacted`)
+- [x] REST API endpoints (`/health`, `/auth/*`, `/findings*`, `/accounts*`, `/settings*`, `/audit`, `/exports/{csv,xlsx,xlsx-redacted}`) + HTTP `422` deprecation cleanup (`HTTP_422_UNPROCESSABLE_CONTENT`)
+- [x] Phase 1–2 backend unit & integration tests passing (`61 passed`, `0 xfailed`, `ruff` clean)
+
+## Phase 2 — 4-Stage Pipeline, Collectors, Enrichers & SIEM
+
+- [x] 4-stage `PipelineRunner` (`fetch` -> `process` -> `ingest` -> `output`) with `run_stages` tracking and P1/error notifications
+- [x] Collector plugins & registry (`WebBs4Collector`, `ManualUploadCollector`, live `SecretlineCollector`, live async `TelegramChannelCollector` with `fcntl.flock` session lock)
+- [x] HIBP Pwned Passwords k-anonymity range enricher (`HibpRangeEnricher`) + `QuotaGuard` circuit breaker
+- [x] Encrypted raw artifact retention (`ArtifactRetentionService`, `*.enc` at `0o600` via Fernet, immediate discard above `max_mb`, TTL purge cron)
+- [x] SIEM event publishers (`DwmonEventMapper`, `EcsEventMapper`, `OcsfEventMapper`, `RedisStreamPublisher`, `WebhookPublisher`, never emitting plaintext passwords)
+- [x] Async workers (`worker-fast` with `3600s` timeout, `worker-heavy` with `21600s` timeout) and cron `scheduler` with deterministic `_job_id` deduplication
+- [x] Live shadow-mode checkpoint import (`dwmon import-checkpoints`: `secretline-free` @ `05:05 UTC` + 5 active Telegram channels @ `09:00`/`09:05 UTC`); `secretline-free` live parity confirmed (`14/14` matched rows)
+- [ ] Verify today's `09:00` / `09:05 UTC` `dwmon` Telegram parity against the legacy host sweep (`dark-web-monitoring.service`)
+- [ ] Cut over after parity sign-off: disable host `dark-web-monitoring.timer` and shift `dwmon` Telegram cron schedules from `09:00`/`09:05 UTC` to `06:00`/`06:05 UTC`
+
+## Phase 3 — Admin Web UI
+
+- [x] React + TypeScript + Vite + Mantine UI v7 + TanStack Table + Mantine Charts (`ui` Nginx container on `:3000` proxying `/api` + SSE to `api:8000`)
+- [x] Carbon charcoal dark-first theme + cyan/teal ops accent + persisted light-mode toggle (`data-mantine-color-scheme`)
+- [x] Collapsible left navigation rail (`Overview`, `Findings`, `Accounts`, `Runs`, `Notifications`, `Sources`, `Settings`, `Audit log`) with simplified sidebar user footer & direct `Sign out`
+- [x] Top bar with clickable `DWMON` home link, `Cmd+K` Spotlight quick jump, notification bell, and theme toggle
+- [x] Offline FastAPI OpenAPI 3.1 -> TypeScript type & runtime enum codegen (`dwmon export-openapi` + `npm run gen:api`) keeping `VerificationStatus`, `Severity`, `Role`, and `SourceKind` synced to backend
+- [x] Overview dashboard (4 KPI cards, Findings-by-Source bar chart, Recent Runs table)
+- [x] Findings explorer (`34px` rows, URL-synced `Severity`/`Username`/`Domain` filters, `Upload OathNet HTML` modal, `CSV`/`XLSX`/`Redacted XLSX` export menu, `j`/`k`/`Esc` drawer navigation, masked-first `FindingDrawer` with audited single-click Reveal + Copy + 30s auto-remask + analyst triage)
+- [x] Accounts & Account Detail pages, Runs & Run Detail pages (`Stages` table + authenticated SSE `Logs` tab), Notifications (`Unread only` + `Mark as read`), Dual-mode Source Editor (`Form`/`JSON` + non-mutating `Dry run`), Settings (domain/exclusion/retention/Redis Streams + `Reclassify findings` + API keys list), Audit Log
+- [x] Vitest component suite (`6/6`) + Phase 3 Playwright E2E suites (`15/15` across `workbench.spec.ts`, `session.spec.ts`, `triage.spec.ts`) passing
+- [ ] Add server-backed pagination controls (`limit`/`offset`) on Findings, Accounts, Runs, and Audit Log tables
+- [ ] Add remaining Findings filters (`identity_class`, `password_status`, `verification_status`, `source_label`, `include_deleted`) + soft-deleted restore view and bulk triage actions (bulk status update / soft-delete)
+- [ ] Add Overview stats endpoint / accurate full-dataset counts + time-series chart by day + 24h/7d new findings & quota alert metrics
+- [ ] Enrich `FindingDrawer` with Account detail link and `victim_hash` / `external_record_id` / `legacy_metadata` provenance
+- [ ] Add `New source` creation modal (`POST /api/v1/sources`), source-kind-specific form fields (`telegram_channel`, `web_bs4`), cron next-5-runs preview, and structured Dry-Run stage/sample preview
+- [ ] Add `New API key` modal (`POST /api/v1/auth/api-keys` with one-time copy) and SIEM webhook (`webhook_enabled`, `webhook_url`, `event_schema`: `dwmon`/`ECS`/`OCSF`) controls in Settings
+- [ ] Add Runs `source_id` filter, Run Detail `Re-run` button + log search/level filter/copy/download, top-bar live running-jobs pill, and Notification bell popover
+- [ ] Migrate raw `apiFetch` calls to strict typed `openapi-fetch` client bound to `paths` in `schema.generated.d.ts`
+
+## Phase 4 — BYOK AI Assistant
+
+- [ ] Backend DB/settings & encryption support for OpenAI-compatible BYOK provider (`base_url`, `model`, encrypted `api_key`)
+- [ ] Backend `AsyncOpenAI` assistant service & redacted read-only tools (`get_system_summary`, `query_findings`, `get_source_runs`, `get_quota_status`, `draft_source_config` — never returning plaintext passwords)
+- [ ] Backend `/api/v1/assistant/settings`, `/api/v1/assistant/chat` (SSE streaming `delta` / `source_draft` / `done`), and `/api/v1/assistant/drafts/dry-run` endpoints
+- [ ] Frontend top-bar AI assistant trigger + SSE chat drawer and `Open in source editor` / draft dry-run workflow
+- [ ] Pass `pytest -m phase4` (`backend/tests/integration/test_phase4_assistant.py`) and `npx playwright test tests/e2e/assistant.spec.ts`
+
+## Phase 5 — MCP Server
+
+- [ ] Implement `fastmcp` Streamable HTTP adapter (`/mcp`) wrapping the strictly redacted service layer with scoped API-key auth (`findings:read`, blocking `reveal_password`, `include_deleted`, and invalid limits)
+- [ ] Wire `mcp` mount/service cleanly in FastAPI / Docker Compose and regenerate OpenAPI if needed
+- [ ] Pass `pytest -m phase5` (`backend/tests/integration/test_phase5_mcp.py`) and MCP client smoke checks
