@@ -90,7 +90,7 @@ async def test_retention_service_stores_small_and_purges_expired(db_session, tmp
     assert small.storage_path is not None and Path(small.storage_path).exists()
     assert large.storage_path is None and large.purged_at is not None
 
-    # Simulate expiry
+    # Backdate the expiry so the purge runs without waiting for the retention period.
     small.expires_at = datetime.now(UTC) - timedelta(minutes=1)
     await db_session.flush()
     purged = await svc.purge_expired()
@@ -177,7 +177,7 @@ async def test_pipeline_runner_4_stages_exclusions_hibp_and_siem_output(db_sessi
     assert total_n == 1
     assert "p1" in notifs[0].title.lower()
 
-    # Failing collector records failed stage and error notification
+    # A fetch exception should leave a failed run with an error summary.
     src_fail = Source(name="failing", kind="fake_fail", queue="fast", enabled=True, config={}, checkpoint={})
     await SqlAlchemySourceRepository(db_session).create(src_fail)
     fail_col = _FakeCollector([], should_fail=True)
@@ -209,6 +209,7 @@ async def test_scheduler_tick_skips_manual_upload_and_uses_deterministic_job_id(
 
     async with factory() as session:
         repo = SqlAlchemySourceRepository(session)
+        # Manual uploads are excluded even when their empty checkpoint would make them due.
         await repo.create(
             Source(
                 name="manual-upload",
@@ -221,6 +222,7 @@ async def test_scheduler_tick_skips_manual_upload_and_uses_deterministic_job_id(
                 checkpoint={},
             )
         )
+        # A malformed schedule must leave the valid source eligible for the same tick.
         await repo.create(
             Source(
                 name="bad-cron",
@@ -249,6 +251,7 @@ async def test_scheduler_tick_skips_manual_upload_and_uses_deterministic_job_id(
 
     pool = _FakeArqPool()
     assert isinstance(factory, async_sessionmaker)
+    # With the checkpoint unchanged, both ticks should submit the same deduplication ID.
     enqueued_1 = await tick_once(factory, pool)
     enqueued_2 = await tick_once(factory, pool)
     await engine.dispose()
@@ -262,3 +265,54 @@ async def test_scheduler_tick_skips_manual_upload_and_uses_deterministic_job_id(
     job_id_2 = pool.calls[1]["kwargs"].get("_job_id")
     assert job_id_1 is not None and job_id_1.startswith(f"sched:{due_src.id}:")
     assert job_id_1 == job_id_2
+
+
+async def test_retention_applies_private_permissions_at_size_limit(db_session, tmp_path):
+    from stat import S_IMODE
+
+    artifact_dir = tmp_path / "retained"
+    service = ArtifactRetentionService(db_session, SqlAlchemyArtifactRepository(db_session), artifact_dir)
+    artifact = await service.retain_if_small(
+        run_id=None,
+        filename="../Synthetic fixture.html",
+        content=b"x" * (1024 * 1024),
+        max_mb=1,
+        ttl_days=1,
+    )
+    assert artifact.storage_path is not None
+    path = Path(artifact.storage_path)
+    assert path.parent == artifact_dir
+    assert S_IMODE(path.stat().st_mode) == 0o600
+    assert S_IMODE(artifact_dir.stat().st_mode) == 0o700
+    assert artifact.expires_at is not None
+    assert artifact.purged_at is None
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="Retained artifacts are written without encryption")
+async def test_retained_artifact_is_encrypted_at_rest(db_session, tmp_path):
+    service = ArtifactRetentionService(db_session, SqlAlchemyArtifactRepository(db_session), tmp_path)
+    content = b"synthetic-artifact-plaintext-marker"
+    artifact = await service.retain_if_small(
+        run_id=None, filename="fixture.txt", content=content, max_mb=1, ttl_days=1,
+    )
+    assert artifact.storage_path is not None
+    stored = Path(artifact.storage_path).read_bytes()
+    assert stored
+    assert content not in stored
+
+
+# Use a checkpoint after yesterday's slot to isolate whether today's slot is due.
+@pytest.mark.parametrize(
+    "now, catch_up, expected",
+    [
+        (datetime(2030, 1, 2, 5, 0, 30, tzinfo=UTC), False, True),
+        (datetime(2030, 1, 2, 5, 2, 1, tzinfo=UTC), False, False),
+        (datetime(2030, 1, 2, 5, 2, 1, tzinfo=UTC), True, True),
+        (datetime(2030, 1, 2, 4, 59, 59, tzinfo=UTC), True, False),
+    ],
+    ids=["recent-slot", "expired-slot", "catch-up", "not-yet-due"],
+)
+def test_scheduler_respects_catch_up_window(now, catch_up, expected):
+    from app.workers.scheduler import is_source_due
+
+    assert is_source_due("0 5 * * *", {"last_run": "2030-01-01 05:03:00"}, now, catch_up) is expected

@@ -18,6 +18,7 @@ def test_parse_ulp_line() -> None:
         "alice@monitored.example",
         "Pass123!",
     )
+    # The parser must separate the host's port and preserve the colon inside the password.
     assert parse_ulp_line("portal.portal-a.test:443/login:bob@gmail.com:Sec:ret1") == (
         "portal.portal-a.test",
         "bob@gmail.com",
@@ -106,6 +107,7 @@ def test_secretline_helpers_and_tg_catchup() -> None:
     assert ans == "9"
 
     now = datetime(2026, 12, 2, 12, 0, tzinfo=UTC)
+    # Catch-up scans two hours before the last run to cover late arrivals.
     assert channel_cutoff({"last_run": "2026-11-30 05:00:00"}, now, 24, True, 14) == datetime(
         2026, 11, 30, 3, 0, tzinfo=UTC
     )
@@ -128,6 +130,7 @@ def test_secretline_extract_mirrors_and_parse_hit_lines() -> None:
         "mega": "https://mega.nz/file/foo#bar",
     }
 
+    # Include a password-only match and a lookalike domain to exercise both scope exclusions.
     lines = [
         "https://identity.monitored.example/adfs/ls:alice@monitored.example:StrongPass1",
         "https://unrelated.example.com/login:bob@gmail.com:monitored_in_password",
@@ -192,6 +195,7 @@ async def test_secretline_collect_dry_run_skips_vip_and_seen(tmp_path: Path) -> 
 
 
 def test_telegram_extract_and_scan_filters_scope_and_cleans_up(tmp_path: Path) -> None:
+    # The second line mentions the company only in the password field.
     target = tmp_path / "drop.txt"
     target.write_text(
         "https://identity.monitored.example/adfs/ls:alice@monitored.example:StrongPass9\n"
@@ -243,8 +247,10 @@ class _FakeTelethonClient:
 
 async def test_telegram_collect_dry_run_with_mock_client(tmp_path: Path) -> None:
     sess = tmp_path / "tg.session"
+    # A placeholder satisfies the file check. The fake client handles the session.
     sess.write_bytes(b"sqlite")
     now = datetime.now(UTC)
+    # The four messages represent seen, eligible, oversized, and expired attachments.
     msgs = [
         SimpleNamespace(
             id=100,

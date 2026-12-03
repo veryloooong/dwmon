@@ -1,0 +1,127 @@
+import { expect, findings, signIn, test } from "./workbench-fixture"
+
+test("overview shows fixture counts and provides navigation to findings", async ({ page, api }) => {
+  await signIn(page)
+  await expect(page.getByRole("region", { name: "Findings summary" })).toContainText("3")
+  await page.getByRole("link", { name: "Findings" }).click()
+  await expect(page.getByRole("table")).toContainText(findings[0].username)
+  expect(api.requests.some(({ path }) => path === "/findings")).toBe(true)
+})
+
+test("changing severity updates the URL and survives reload", async ({ page, api }) => {
+  await signIn(page)
+  await page.getByRole("link", { name: "Findings" }).click()
+  await page.getByLabel("Severity", { exact: true }).click()
+  await page.getByRole("option", { name: "P3", exact: true }).click()
+  await expect(page).toHaveURL(/[?&]severity=p3(?:&|$)/)
+  await expect(page.getByRole("row", { name: /carol@monitored.example/ })).toBeVisible()
+  await expect(page.getByRole("row", { name: /alice@monitored.example/ })).toHaveCount(0)
+  await page.reload()
+  await expect(page.getByRole("row", { name: /carol@monitored.example/ })).toBeVisible()
+  expect(api.requests.some(({ path, params }) => path === "/findings" && params.get("severity") === "p3")).toBe(true)
+})
+
+test("keyboard navigation follows visible findings and passwords start masked", async ({ page, api }) => {
+  await signIn(page)
+  await page.getByRole("link", { name: "Findings" }).click()
+  await page.getByRole("button", { name: /open finding.*alice@monitored.example/i }).click()
+  const drawer = page.getByRole("dialog", { name: "Finding details" })
+  await expect(drawer).toContainText(findings[0].username)
+  await expect(drawer).toContainText("Syn*****")
+  await expect(drawer).not.toContainText("SyntheticRevealMarker")
+  await page.keyboard.press("j")
+  await expect(drawer).toContainText(findings[1].username)
+  await page.keyboard.press("k")
+  await expect(drawer).toContainText(findings[0].username)
+  expect(api.requests.filter(({ path }) => path.endsWith("/reveal"))).toHaveLength(0)
+})
+
+test("account explorer opens the linked findings", async ({ page, api }) => {
+  await signIn(page)
+  await page.getByRole("link", { name: "Accounts" }).click()
+  await page.getByRole("link", { name: findings[0].username }).click()
+  await expect(page.getByRole("heading", { name: findings[0].username })).toBeVisible()
+  await expect(page.getByRole("table")).toContainText("identity.monitored.example")
+  expect(api.requests.some(({ path }) => path === `/accounts/${findings[0].account_id}`)).toBe(true)
+})
+
+test("run details show all four stages and authenticated SSE logs", async ({ page, api }) => {
+  await signIn(page)
+  await page.getByRole("link", { name: "Runs" }).click()
+  await page.getByRole("link", { name: /synthetic source/i }).click()
+  const rows = page.getByRole("region", { name: "Run stages" }).getByRole("row").filter({ hasText: /succeeded/i })
+  await expect(rows).toHaveText([/fetch/i, /process/i, /ingest/i, /output/i])
+  await page.getByRole("tab", { name: "Logs" }).click()
+  await expect(page.getByRole("log")).toContainText("Synthetic output stage")
+  expect(api.requests.some(({ path }) => /\/runs\/.+\/logs$/.test(path))).toBe(true)
+})
+
+test("marking a notification as read removes it from the unread view", async ({ page, api }) => {
+  await signIn(page)
+  await page.getByRole("link", { name: "Notifications" }).click()
+  await page.getByRole("checkbox", { name: "Unread only" }).check()
+  await expect(page.getByText("Synthetic ingestion completed")).toBeVisible()
+  await page.getByRole("button", { name: "Mark as read" }).click()
+  await expect(page.getByText("Synthetic ingestion completed")).toHaveCount(0)
+  expect(api.requests.some(({ method, path }) => method === "PATCH" && /\/notifications\/.+\/read$/.test(path))).toBe(true)
+})
+
+test("source form and JSON modes share values and dry-run leaves the schedule unsaved", async ({ page, api }) => {
+  await signIn(page)
+  await page.getByRole("link", { name: "Sources" }).click()
+  await page.getByRole("button", { name: "Edit Synthetic source" }).click()
+  await page.getByLabel("Schedule (cron)").fill("30 6 * * *")
+  await page.getByRole("tab", { name: "JSON" }).click()
+  const editor = page.getByRole("textbox", { name: "Source JSON" })
+  await expect(editor).toHaveValue(/"cron_expr"\s*:\s*"30 6 \* \* \*"/)
+  await editor.fill("{broken")
+  await expect(page.getByRole("button", { name: "Save" })).toBeDisabled()
+  await editor.fill(JSON.stringify({ cron_expr: "30 6 * * *", config: { url: "https://synthetic.example.invalid" } }))
+  await page.getByRole("tab", { name: "Form" }).click()
+  await expect(page.getByLabel("Schedule (cron)")).toHaveValue("30 6 * * *")
+  await page.getByRole("button", { name: "Dry run" }).click()
+  await expect(page.getByRole("status")).toContainText(/succeeded/i)
+  // The test endpoint runs the saved source. The schedule in the editor stays local until Save.
+  expect(api.requests.some(({ path }) => /\/sources\/.+\/test$/.test(path))).toBe(true)
+  expect(api.requests.filter(({ method, path }) => method === "PATCH" && path.startsWith("/sources/"))).toHaveLength(0)
+  await page.getByRole("button", { name: "Save" }).click()
+  await expect.poll(() => api.requests.find(({ method, path }) => method === "PATCH" && path.startsWith("/sources/"))?.body)
+    .toMatchObject({ cron_expr: "30 6 * * *" })
+})
+
+test("settings save persists and the audit view shows the change", async ({ page, api }) => {
+  await signIn(page)
+  await page.getByRole("link", { name: "Settings" }).click()
+  await page.getByLabel("Artifact retention days").fill("14")
+  await page.getByRole("button", { name: "Save settings" }).click()
+  await expect(page.getByRole("status")).toContainText(/saved/i)
+  await page.reload()
+  await expect(page.getByLabel("Artifact retention days")).toHaveValue("14")
+  await page.getByRole("link", { name: "Audit log" }).click()
+  await expect(page.getByRole("row", { name: /fixture-user.*edit.settings/i })).toBeVisible()
+  expect(api.requests.some(({ method, path }) => method === "PATCH" && path === "/settings")).toBe(true)
+})
+
+test.describe("read-only access", () => {
+  test.use({ role: "read_only" })
+
+  test("finding drawer has no reveal or triage controls", async ({ page, api }) => {
+    await signIn(page)
+    await page.getByRole("link", { name: "Findings" }).click()
+    await page.getByRole("button", { name: /open finding.*alice@monitored.example/i }).click()
+    const drawer = page.getByRole("dialog", { name: "Finding details" })
+    await expect(drawer).toContainText("Syn*****")
+    await expect(drawer.getByRole("button", { name: /reveal password|delete finding|save changes/i })).toHaveCount(0)
+    expect(api.requests.filter(({ path }) => path.endsWith("/reveal"))).toHaveLength(0)
+  })
+})
+
+test("color scheme defaults to dark and retains the light choice on reload", async ({ page, api }) => {
+  await signIn(page)
+  await expect(page.locator("html")).toHaveAttribute("data-mantine-color-scheme", "dark")
+  await page.getByRole("button", { name: "Switch to light mode" }).click()
+  await expect(page.locator("html")).toHaveAttribute("data-mantine-color-scheme", "light")
+  await page.reload()
+  await expect(page.locator("html")).toHaveAttribute("data-mantine-color-scheme", "light")
+  expect(api.requests.some(({ path }) => path === "/auth/login")).toBe(true)
+})

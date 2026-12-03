@@ -19,6 +19,7 @@ def test_parse_oathnet_note() -> None:
     assert parsed.hibp_pwned_count == 13516
     assert parsed.discovered_at == datetime(2026, 10, 9, tzinfo=UTC)
     assert parsed.occurred_date_hint == date(2024, 2, 10)
+    # The fixture contains scraper provenance only. Analyst notes should stay empty.
     assert parsed.admin_notes is None
 
 
@@ -60,6 +61,7 @@ def test_parse_secretline_and_telegram_notes() -> None:
     assert parsed_sl.login_host == "viecoi.vn"
     assert parsed_sl.retrieved_at == datetime(2026, 11, 25, tzinfo=UTC)
 
+    # The Telegram export stores its source filename as a bare token in the note.
     tg_note = (
         "Telegram channel drop 1000000003 1000000003_2026-11-26_4207; "
         "host www.monitored-services.example; email domain none; "

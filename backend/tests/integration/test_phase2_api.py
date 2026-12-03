@@ -3,13 +3,14 @@ from types import SimpleNamespace
 
 import pytest
 from cryptography.fernet import Fernet
-from httpx import ASGITransport, AsyncClient
+from httpx import ASGITransport, AsyncClient, MockTransport, Response
 
 from app.collectors.telegram_channel import TelegramChannelCollector
 from app.config import Settings
 from app.db.models import Base
 from app.db.session import create_engine_and_sessionmaker
 from app.domain.enums import Role
+from app.enrichers.hibp import HibpRangeEnricher
 from app.main import create_app
 from app.repositories.sqlalchemy import SqlAlchemyApiKeyRepository, SqlAlchemyUserRepository
 from app.security.auth import JwtTokenProvider, PasswordHasher
@@ -26,7 +27,7 @@ class _FakeRedis:
 
 
 @pytest.fixture
-async def phase2_client(tmp_path: Path):
+async def phase2_client(tmp_path: Path, monkeypatch):
     engine, factory = create_engine_and_sessionmaker("sqlite+aiosqlite:///:memory:")
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
@@ -76,10 +77,15 @@ async def phase2_client(tmp_path: Path):
         await auth.create_user("admin", "AdminPass123!", Role.ADMIN)
         await session.commit()
 
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        yield client, fake_redis
-
-    await engine.dispose()
+    try:
+        async with (
+            AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client,
+            AsyncClient(transport=MockTransport(lambda request: Response(200, text=""))) as hibp_client,
+        ):
+            monkeypatch.setattr("app.api.pipeline_routers.HibpRangeEnricher", lambda: HibpRangeEnricher(hibp_client))
+            yield client, fake_redis
+    finally:
+        await engine.dispose()
 
 
 async def test_sources_runs_notifications_and_oathnet_upload(phase2_client) -> None:
@@ -87,7 +93,7 @@ async def test_sources_runs_notifications_and_oathnet_upload(phase2_client) -> N
     login = await client.post("/api/v1/auth/login", json={"username": "admin", "password": "AdminPass123!"})
     headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
 
-    # Create a declarative web_bs4 source
+    # Register a Telegram source that uses the fixture's fake client.
     created = await client.post(
         "/api/v1/sources",
         json={
@@ -148,3 +154,121 @@ async def test_sources_runs_notifications_and_oathnet_upload(phase2_client) -> N
     # Ensure Redis Streams got redacted payload only
     assert len(fake_redis.streams) >= 2
     assert "OathNetSecret99!" not in str(fake_redis.streams)
+
+
+@pytest.fixture
+async def pipeline_source(api_app, api_client, login_as, monkeypatch, tmp_path):
+    from app.collectors.base import CollectorResult, FetchArtifact, RawObservation
+
+    class FixtureSource:
+        kind = "telegram_channel"
+        unavailable = False
+
+        async def collect(self, config, checkpoint, dry_run=False):
+            if self.unavailable:
+                raise RuntimeError("Synthetic source outage")
+            return CollectorResult(
+                observations=[
+                    RawObservation(
+                        domain="identity.monitored.example",
+                        username="pipeline-fixture@monitored.example",
+                        password="SyntheticPipeline99!",
+                        source_label="Synthetic pipeline fixture",
+                    )
+                ],
+                artifacts=[FetchArtifact(filename="fixture.txt", content=b"synthetic artifact")],
+                updated_checkpoint={"cursor": "fixture-message-1"},
+                logs=["Fixture fetched"],
+            )
+
+    collector = FixtureSource()
+    api_app.state.collector_registry.register(collector)
+    api_app.state.redis_client = redis = _FakeRedis()
+    api_app.state.settings.artifact_dir = str(tmp_path / "artifacts")
+    enrichment_requests = []
+
+    def hibp_response(request):
+        enrichment_requests.append(request)
+        return Response(200, text="")
+
+    async with AsyncClient(transport=MockTransport(hibp_response)) as hibp_client:
+        monkeypatch.setattr("app.api.pipeline_routers.HibpRangeEnricher", lambda: HibpRangeEnricher(hibp_client))
+        headers = await login_as("admin")
+        response = await api_client.post(
+            "/api/v1/sources", headers=headers,
+            json={"name": "pipeline-fixture", "kind": "telegram_channel"},
+        )
+        assert response.status_code == 201
+        yield response.json()["id"], headers, collector, redis, enrichment_requests
+
+
+async def test_dry_run_preserves_source_checkpoint_and_skips_side_effects(api_client, pipeline_source, tmp_path):
+    source_id, headers, _, redis, enrichment_requests = pipeline_source
+    dry = await api_client.post(f"/api/v1/sources/{source_id}/test", headers=headers)
+    assert dry.status_code == 200
+    assert dry.json()["status"] == "succeeded"
+    # Confirm the collector returned data before checking that the dry run left no side effects.
+    assert dry.json()["metrics"]["fetched"] == 1
+
+    sources = await api_client.get("/api/v1/sources", headers=headers)
+    assert sources.json()[0]["checkpoint"] == {}
+    findings = await api_client.get("/api/v1/findings?username=pipeline-fixture", headers=headers)
+    assert findings.json()["total"] == 0
+    notifications = await api_client.get("/api/v1/notifications", headers=headers)
+    assert notifications.json()["total"] == 0
+    assert not (tmp_path / "artifacts").exists()
+    assert not enrichment_requests
+    assert not redis.streams
+
+
+async def test_repeated_ingest_deduplicates_finding_and_enrichment(api_client, pipeline_source):
+    source_id, headers, _, redis, enrichment_requests = pipeline_source
+    # The fixture deliberately returns the same observation after the checkpoint advances.
+    for new_rows, dupes in [(1, 0), (0, 1)]:
+        run = await api_client.post(f"/api/v1/sources/{source_id}/run", headers=headers)
+        assert run.status_code == 200
+        assert run.json()["status"] == "succeeded"
+        metrics = run.json()["metrics"]
+        assert (metrics["new_rows"], metrics["dupes"]) == (new_rows, dupes)
+
+    sources = await api_client.get("/api/v1/sources", headers=headers)
+    assert sources.json()[0]["checkpoint"] == {"cursor": "fixture-message-1"}
+    findings = await api_client.get("/api/v1/findings?username=pipeline-fixture", headers=headers)
+    assert findings.json()["total"] == 1
+    account = await api_client.get(f"/api/v1/accounts/{findings.json()['items'][0]['account_id']}", headers=headers)
+    assert account.json()["account"]["finding_count"] == 1
+    notifications = await api_client.get("/api/v1/notifications", headers=headers)
+    assert notifications.json()["total"] == 1
+    assert len(enrichment_requests) == 1
+    assert [stream for stream, _ in redis.streams].count("dwmon:events:findings") == 1
+
+    for serialized in (findings.text, notifications.text, str(redis.streams)):
+        assert "SyntheticPipeline99!" not in serialized
+
+
+async def test_fetch_failure_is_visible_in_stages_logs_and_notifications(api_client, pipeline_source):
+    source_id, headers, collector, _, _ = pipeline_source
+    collector.unavailable = True
+    failed = await api_client.post(f"/api/v1/sources/{source_id}/run", headers=headers)
+    assert failed.status_code == 200
+    assert failed.json()["status"] == "failed"
+    run_id = failed.json()["id"]
+
+    url = f"/api/v1/runs/{run_id}"
+    response = await api_client.get(f"{url}/stages", headers=headers)
+    assert [(stage["stage"], stage["status"]) for stage in response.json()] == [
+        ("fetch", "failed"),
+        ("process", "skipped"),
+        ("ingest", "skipped"),
+        ("output", "skipped"),
+    ]
+    assert (await api_client.get(f"{url}/logs")).status_code == 401
+    logs = await api_client.get(f"{url}/logs", headers=headers)
+    assert logs.headers["content-type"].startswith("text/event-stream")
+    events = logs.text.strip().split("\n\n")
+    assert len(events) == 4
+    assert events[0].startswith("data: [fetch] status=failed")
+    assert "Synthetic source outage" in events[0]
+    notifications = await api_client.get("/api/v1/notifications?unread_only=true", headers=headers)
+    notice, = notifications.json()["items"]
+    assert (notice["level"], notice["run_id"]) == ("error", run_id)

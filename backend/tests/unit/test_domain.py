@@ -49,6 +49,7 @@ def test_is_hash_or_cipher(value: str, expected: bool) -> None:
 def test_password_status_rules() -> None:
     assert password_status("") == PasswordStatus.NONE
     assert password_status("?") == PasswordStatus.NONE
+    # Five and six characters straddle the minimum length for a plaintext candidate.
     assert password_status("12345") == PasswordStatus.NONE
     assert password_status("123456") == PasswordStatus.LEAKED
     assert password_status("pa**word") == PasswordStatus.PARTIAL
@@ -76,6 +77,7 @@ def test_normalize_domain_and_url() -> None:
     assert dom == "viecoi.vn"
     assert url == "https://VieCoi.vn/dang-ky-nha-tuyen-dung.html"
 
+    # An explicitly supplied source URL takes precedence over one inferred from the domain field.
     dom2, url2 = normalize_domain_and_url(
         "https://identity.monitored.example:443/adfs/ls",
         "https://identity.monitored.example/adfs/ls",
@@ -130,6 +132,7 @@ def test_classify_severity() -> None:
 
 
 def test_build_dedupe_key() -> None:
+    # Username casing is normalized. Password casing distinguishes findings.
     k1 = build_dedupe_key("Alice@Monitored.example", "Secret123", "monitored.example", date(2026, 1, 1), "Secretline: ulp dump")
     k2 = build_dedupe_key("alice@monitored.example", "Secret123", "monitored.example", date(2026, 1, 1), "Secretline: ulp dump")
     k3 = build_dedupe_key("alice@monitored.example", "secret123", "monitored.example", date(2026, 1, 1), "Secretline: ulp dump")

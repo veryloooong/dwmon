@@ -10,6 +10,7 @@ def test_fernet_cipher_roundtrip_and_empty() -> None:
     key = Fernet.generate_key().decode()
     cipher = FernetPasswordCipher(key)
 
+    # The storage convention for an empty password is a null ciphertext.
     assert cipher.encrypt("") is None
     assert cipher.decrypt(None) == ""
 

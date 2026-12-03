@@ -132,6 +132,7 @@ async def test_migration_triage_reclassify_and_exports(db_session, tmp_path: Pat
         cipher=cipher,
     )
 
+    # The preview reports projected insertions. The subsequent import still inserts all four rows.
     dry = await migrator.migrate_csv(csv_path, dry_run=True)
     assert dry.rows_read == 4
     assert dry.inserted == 4
@@ -154,6 +155,7 @@ async def test_migration_triage_reclassify_and_exports(db_session, tmp_path: Pat
         })()
     )
     assert total == 4
+    # Imported provenance must leave the analyst-only notes field empty.
     assert all(f.admin_notes is None for f in all_findings)
 
     alice_path_row = next(f for f in all_findings if f.domain == "viecoi.vn")
@@ -206,7 +208,7 @@ async def test_migration_triage_reclassify_and_exports(db_session, tmp_path: Pat
     partner_row = next(f for f in all_findings if f.username == "partner@vendor.test")
     assert partner_row.identity_class == IdentityClass.COMPANY_EMAIL.value
 
-    # Exports
+    # Inspect workbook cells so plaintext in any redacted sheet fails the test.
     exporter = ExportService(findings=findings, scope_repo=scope_repo, cipher=cipher)
     redacted_bytes = await exporter.export_xlsx_redacted()
     wb_red = openpyxl.load_workbook(io.BytesIO(redacted_bytes), read_only=True)

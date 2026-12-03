@@ -2,85 +2,7 @@ import io
 
 import openpyxl
 import pytest
-from cryptography.fernet import Fernet
-from httpx import ASGITransport, AsyncClient
-
-from app.config import Settings
-from app.db.models import Account, Base, Finding
-from app.db.session import create_engine_and_sessionmaker
-from app.domain.classifiers import build_dedupe_key, mask_password, password_sha256_prefix
-from app.domain.enums import IdentityClass, PasswordStatus, Role, Severity, VerificationStatus
-from app.main import create_app
-from app.repositories.sqlalchemy import SqlAlchemyApiKeyRepository, SqlAlchemyUserRepository
-from app.security.auth import JwtTokenProvider, PasswordHasher
-from app.security.crypto import FernetPasswordCipher
-from app.services.auth_service import AuthService
-
-
-@pytest.fixture
-async def api_client():
-    engine, factory = create_engine_and_sessionmaker("sqlite+aiosqlite:///:memory:")
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
-
-    fernet_key = Fernet.generate_key().decode()
-    settings = Settings(
-        database_url="sqlite+aiosqlite:///:memory:",
-        dwmon_encryption_key=fernet_key,
-        dwmon_jwt_secret="integration-test-jwt-secret-key-32b!",
-    )
-    app = create_app(settings=settings, session_factory=factory)
-
-    async with factory() as session:
-        auth = AuthService(
-            users=SqlAlchemyUserRepository(session),
-            api_keys=SqlAlchemyApiKeyRepository(session),
-            hasher=PasswordHasher(),
-            jwt_provider=JwtTokenProvider(settings.dwmon_jwt_secret),
-        )
-        await auth.create_user("admin", "AdminPass123!", Role.ADMIN)
-        await auth.create_user("viewer", "ViewerPass123!", Role.READ_ONLY)
-
-        cipher = FernetPasswordCipher(fernet_key)
-        acc = Account(
-            username_lower="alice@monitored.example",
-            display_username="alice@monitored.example",
-            email_domain="monitored.example",
-            identity_class=IdentityClass.COMPANY_EMAIL.value,
-            finding_count=1,
-            highest_severity=Severity.P1_CANDIDATE.value,
-        )
-        session.add(acc)
-        await session.flush()
-
-        finding = Finding(
-            dedupe_key=build_dedupe_key("alice@monitored.example", "UltraSecret99!", "identity.monitored.example", None, "OathNet: stealer log"),
-            account_id=acc.id,
-            domain="identity.monitored.example",
-            login_host="identity.monitored.example",
-            source_url="https://identity.monitored.example/adfs/ls",
-            username="alice@monitored.example",
-            username_lower="alice@monitored.example",
-            email_domain="monitored.example",
-            identity_class=IdentityClass.COMPANY_EMAIL.value,
-            password_status=PasswordStatus.LEAKED.value,
-            password_length=14,
-            password_masked=mask_password("UltraSecret99!"),
-            password_encrypted=cipher.encrypt("UltraSecret99!"),
-            password_sha256_prefix=password_sha256_prefix("UltraSecret99!"),
-            source_label="OathNet: stealer log",
-            verification_status=VerificationStatus.UNVERIFIED.value,
-            severity=Severity.P1_CANDIDATE.value,
-            admin_notes=None,
-        )
-        session.add(finding)
-        await session.commit()
-
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
-        yield client
-
-    await engine.dispose()
+from httpx import AsyncClient
 
 
 async def test_health_and_auth_rbac_redaction_and_triage(api_client: AsyncClient) -> None:
@@ -174,3 +96,97 @@ async def test_health_and_auth_rbac_redaction_and_triage(api_client: AsyncClient
     assert key_resp.status_code == 201
     api_key = key_resp.json()["api_key"]
     assert (await api_client.get("/api/v1/findings", headers={"Authorization": f"Bearer {api_key}"})).status_code == 200
+
+
+async def test_filtered_findings_keep_total_when_offset_is_past_last_row(api_client, login_as):
+    headers = await login_as("viewer")
+    params = {"username": "ALICE@MONITORED.EXAMPLE", "severity": "p1_candidate", "limit": 1}
+    first = await api_client.get("/api/v1/findings", params=params, headers=headers)
+    assert first.status_code == 200
+    assert first.json()["total"] == 1
+    assert [row["username"] for row in first.json()["items"]] == ["alice@monitored.example"]
+
+    # Pagination metadata still describes the full filtered result when the page is empty.
+    empty = await api_client.get("/api/v1/findings", params={**params, "offset": 1}, headers=headers)
+    assert empty.json() == {"items": [], "total": 1, "limit": 1, "offset": 1}
+
+    other = await api_client.get("/api/v1/findings", params={**params, "severity": "p3"}, headers=headers)
+    assert other.json()["total"] == 0
+
+
+async def test_deleted_finding_preserves_original_reason_and_audit(api_client, login_as):
+    headers = await login_as("admin")
+    findings = await api_client.get("/api/v1/findings", headers=headers)
+    finding_id = findings.json()["items"][0]["id"]
+    url = f"/api/v1/findings/{finding_id}"
+
+    invalid = await api_client.request("DELETE", url, headers=headers, json={"reason": "   "})
+    assert invalid.status_code == 422
+    assert (await api_client.get("/api/v1/findings", headers=headers)).json()["total"] == 1
+
+    # A retried delete must preserve the original triage reason and audit entry.
+    for reason in ("  Synthetic triage reason  ", "Replacement reason"):
+        deleted = await api_client.request("DELETE", url, headers=headers, json={"reason": reason})
+        assert deleted.status_code == 200
+        assert deleted.json()["deleted_at"] is not None
+        assert deleted.json()["delete_reason"] == "Synthetic triage reason"
+
+    listed = await api_client.get("/api/v1/findings?include_deleted=true", headers=headers)
+    assert [row["id"] for row in listed.json()["items"]] == [finding_id]
+    audit = await api_client.get("/api/v1/audit", headers=headers)
+    deletes = [event for event in audit.json()["items"] if event["action"] == "soft_delete"]
+    assert [(event["actor"], event["target_id"], event["diff"]) for event in deletes] == [
+        ("admin", finding_id, {"reason": "Synthetic triage reason"}),
+    ]
+
+
+async def test_analyst_reveal_is_audited_without_password_in_diff(api_client, login_as):
+    analyst = await login_as("analyst")
+    admin = await login_as("admin")
+    findings = (await api_client.get("/api/v1/findings", headers=analyst)).json()["items"]
+    finding_id = findings[0]["id"]
+
+    reveal = await api_client.post(f"/api/v1/findings/{finding_id}/reveal", headers=analyst)
+    assert reveal.status_code == 200
+    assert reveal.json()["password"] == "UltraSecret99!"
+
+    audit = await api_client.get("/api/v1/audit", headers=admin)
+    events = audit.json()["items"]
+    assert [(event["actor"], event["action"], event["target_id"]) for event in events] == [
+        ("analyst", "reveal_password", finding_id),
+    ]
+    assert "UltraSecret99!" not in audit.text
+
+
+async def test_api_key_list_omits_key_and_fingerprint(api_client, login_as):
+    headers = await login_as("admin")
+    created = await api_client.post(
+        "/api/v1/auth/api-keys", headers=headers, json={"name": "fixture-reader", "scopes": ["findings:read"]}
+    )
+    assert created.status_code == 201
+    issued = created.json()
+    listed = await api_client.get("/api/v1/auth/api-keys", headers=headers)
+    assert listed.status_code == 200
+    key, = listed.json()
+    assert key["id"] == issued["id"]
+    assert key["scopes"] == ["findings:read"]
+    assert "api_key" not in key
+    assert "key_hash" not in key
+    assert issued["api_key"] not in listed.text
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="API key authentication ignores scopes on reveal")
+async def test_findings_read_key_cannot_reveal_password(api_client, login_as):
+    # Issue the key as an admin so the test isolates what the key's scope permits.
+    admin = await login_as("admin")
+    created = await api_client.post(
+        "/api/v1/auth/api-keys", headers=admin, json={"name": "fixture-reader", "scopes": ["findings:read"]}
+    )
+    assert created.status_code == 201
+    reader = {"Authorization": f"Bearer {created.json()['api_key']}"}
+    listed = await api_client.get("/api/v1/findings", headers=reader)
+    assert listed.status_code == 200
+    finding_id = listed.json()["items"][0]["id"]
+
+    rejected = await api_client.post(f"/api/v1/findings/{finding_id}/reveal", headers=reader)
+    assert rejected.status_code == 403

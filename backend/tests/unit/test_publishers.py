@@ -3,6 +3,7 @@ from datetime import UTC, date, datetime
 from uuid import uuid4
 
 import httpx
+import pytest
 
 from app.publishers.mappers import DwmonEventMapper, EcsEventMapper, OcsfEventMapper
 from app.publishers.sinks import (
@@ -100,6 +101,7 @@ async def test_composite_publisher_respects_output_toggles() -> None:
             "event_schema": "ecs",
         },
     )
+    # Leave the webhook URL configured so the disabled toggle alone suppresses delivery.
     await pub.publish_run(
         run_dto,
         {
@@ -116,3 +118,18 @@ async def test_composite_publisher_respects_output_toggles() -> None:
     assert redis.calls[1][0] == "dwmon:events:runs"
     assert len(webhook_requests) == 1
     assert webhook_requests[0]["ecs"]["version"] == "8.11"
+
+
+async def test_webhook_surfaces_failed_delivery() -> None:
+    def receive(request: httpx.Request) -> httpx.Response:
+        assert request.method == "POST"
+        assert request.url == "https://siem.example.invalid/events"
+        assert json.loads(request.content) == {"event_type": "synthetic.delivery"}
+        return httpx.Response(503)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(receive)) as client:
+        with pytest.raises(httpx.HTTPStatusError) as failure:
+            await WebhookPublisher(client).publish(
+                "https://siem.example.invalid/events", {"event_type": "synthetic.delivery"}
+            )
+    assert failure.value.response.status_code == 503
