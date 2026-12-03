@@ -113,6 +113,7 @@ _ACTIVE_TG_CHANNELS: dict[str, dict[str, object]] = {
         "channel": "1000000003",
         "queue": "heavy",
         "cron_expr": "5 9 * * *",
+        "max_gb": 2,
         "exclude_filename_keywords": ["cookies", "token", "cards"],
     },
 }
@@ -175,7 +176,7 @@ def import_checkpoints(
                     cron_expr = str(spec["cron_expr"])
                     src_cfg = {
                         "channel": str(spec["channel"]),
-                        "max_gb": 4,
+                        "max_gb": spec.get("max_gb", 4),
                         "catch_up": True,
                         "skip_links": True,
                     }
