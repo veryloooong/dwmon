@@ -129,7 +129,7 @@ export function AppShellLayout({ children }: { children: ReactNode }) {
                 onClick={() => spotlight.open()}
                 style={{ borderColor: "var(--dw-border)", backgroundColor: "var(--dw-surface-elevated)" }}
               >
-                Quick jump (⌘K)
+                Quick jump (Ctrl+K)
               </Button>
 
               <Tooltip label="Notification bell">
