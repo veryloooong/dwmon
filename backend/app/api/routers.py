@@ -1,6 +1,8 @@
+from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import (
@@ -17,9 +19,11 @@ from app.api.schemas import (
     ApiKeyOut,
     AuditEventOut,
     CreateApiKeyRequest,
+    DayCountOut,
     FindingOut,
     FindingUpdateRequest,
     LoginRequest,
+    OverviewStatsOut,
     PaginatedAccountsOut,
     PaginatedAuditOut,
     PaginatedFindingsOut,
@@ -28,10 +32,11 @@ from app.api.schemas import (
     ScopeSettingsOut,
     ScopeSettingsUpdateRequest,
     SoftDeleteRequest,
+    SourceCountOut,
     TokenResponse,
     UserOut,
 )
-from app.db.models import User
+from app.db.models import Finding, PipelineRun, Source, User
 from app.domain.enums import Role
 from app.repositories.protocols import FindingFilter
 from app.repositories.sqlalchemy import (
@@ -53,6 +58,96 @@ router = APIRouter(prefix="/api/v1")
 @router.get("/health")
 async def health() -> dict[str, str]:
     return {"status": "ok"}
+
+
+@router.get("/overview/stats", response_model=OverviewStatsOut)
+async def get_overview_stats(
+    _user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+) -> OverviewStatsOut:
+    now = datetime.now(UTC)
+    active_filter = Finding.deleted_at.is_(None)
+    findings_total = int(
+        (await session.scalar(select(func.count(Finding.id)).where(active_filter))) or 0
+    )
+    new_24h = int(
+        (
+            await session.scalar(
+                select(func.count(Finding.id)).where(
+                    active_filter, Finding.retrieved_at >= now - timedelta(hours=24)
+                )
+            )
+        )
+        or 0
+    )
+    new_7d = int(
+        (
+            await session.scalar(
+                select(func.count(Finding.id)).where(
+                    active_filter, Finding.retrieved_at >= now - timedelta(days=7)
+                )
+            )
+        )
+        or 0
+    )
+    running_jobs = int(
+        (
+            await session.scalar(
+                select(func.count(PipelineRun.id)).where(PipelineRun.status == "running")
+            )
+        )
+        or 0
+    )
+
+    enabled_sources = (
+        await session.execute(select(Source).where(Source.enabled.is_(True)))
+    ).scalars().all()
+    quota_alerts = 0
+    for src in enabled_sources:
+        raw_until = (src.quota_state or {}).get("circuit_open_until")
+        if raw_until:
+            try:
+                until = datetime.fromisoformat(str(raw_until).replace("Z", "+00:00"))
+                if until.tzinfo is None:
+                    until = until.replace(tzinfo=UTC)
+                if until > now:
+                    quota_alerts += 1
+            except ValueError:
+                pass
+
+    by_source_rows = (
+        await session.execute(
+            select(Finding.source_label, func.count(Finding.id))
+            .where(active_filter)
+            .group_by(Finding.source_label)
+            .order_by(func.count(Finding.id).desc())
+        )
+    ).all()
+    by_day_rows = (
+        await session.execute(
+            select(func.date(Finding.retrieved_at), func.count(Finding.id))
+            .where(active_filter)
+            .group_by(func.date(Finding.retrieved_at))
+            .order_by(func.date(Finding.retrieved_at).asc())
+        )
+    ).all()
+
+    return OverviewStatsOut(
+        findings_total=findings_total,
+        new_findings_24h=new_24h,
+        new_findings_7d=new_7d,
+        quota_alerts=quota_alerts,
+        running_jobs=running_jobs,
+        findings_by_source=[
+            SourceCountOut(source_label=str(label), count=int(cnt))
+            for label, cnt in by_source_rows
+        ],
+        findings_by_day=[
+            DayCountOut(date=str(day_val)[:10], count=int(cnt))
+            for day_val, cnt in by_day_rows
+            if day_val is not None
+        ],
+    )
 
 
 @router.post("/auth/login", response_model=TokenResponse)

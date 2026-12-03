@@ -232,6 +232,24 @@
         "title": "CreateApiKeyRequest",
         "type": "object"
       },
+      "DayCountOut": {
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "date": {
+            "title": "Date",
+            "type": "string"
+          }
+        },
+        "required": [
+          "date",
+          "count"
+        ],
+        "title": "DayCountOut",
+        "type": "object"
+      },
       "FindingOut": {
         "description": "Redacted finding representation \u2014 never includes plaintext or ciphertext.",
         "properties": {
@@ -594,6 +612,55 @@
           "created_at"
         ],
         "title": "NotificationOut",
+        "type": "object"
+      },
+      "OverviewStatsOut": {
+        "properties": {
+          "findings_by_day": {
+            "items": {
+              "$ref": "#/components/schemas/DayCountOut"
+            },
+            "title": "Findings By Day",
+            "type": "array"
+          },
+          "findings_by_source": {
+            "items": {
+              "$ref": "#/components/schemas/SourceCountOut"
+            },
+            "title": "Findings By Source",
+            "type": "array"
+          },
+          "findings_total": {
+            "title": "Findings Total",
+            "type": "integer"
+          },
+          "new_findings_24h": {
+            "title": "New Findings 24H",
+            "type": "integer"
+          },
+          "new_findings_7d": {
+            "title": "New Findings 7D",
+            "type": "integer"
+          },
+          "quota_alerts": {
+            "title": "Quota Alerts",
+            "type": "integer"
+          },
+          "running_jobs": {
+            "title": "Running Jobs",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "findings_total",
+          "new_findings_24h",
+          "new_findings_7d",
+          "quota_alerts",
+          "running_jobs",
+          "findings_by_source",
+          "findings_by_day"
+        ],
+        "title": "OverviewStatsOut",
         "type": "object"
       },
       "PaginatedAccountsOut": {
@@ -1074,6 +1141,24 @@
           "reason"
         ],
         "title": "SoftDeleteRequest",
+        "type": "object"
+      },
+      "SourceCountOut": {
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "source_label": {
+            "title": "Source Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_label",
+          "count"
+        ],
+        "title": "SourceCountOut",
         "type": "object"
       },
       "SourceCreateRequest": {
@@ -2297,6 +2382,29 @@
           }
         ],
         "summary": "Mark Notification Read"
+      }
+    },
+    "/api/v1/overview/stats": {
+      "get": {
+        "operationId": "get_overview_stats_api_v1_overview_stats_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OverviewStatsOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Overview Stats"
       }
     },
     "/api/v1/runs": {

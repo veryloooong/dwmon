@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from "react"
-import { Check, ChevronDown, ChevronUp, Copy, Eye, EyeOff, RotateCcw, Trash2, X } from "lucide-react"
+import { Check, ChevronDown, ChevronUp, Copy, ExternalLink, Eye, EyeOff, RotateCcw, Trash2, X } from "lucide-react"
+import { Link } from "react-router-dom"
 
 import { SEVERITIES, VERIFICATION_STATUSES } from "../api/enums.generated"
 import { SeverityPill, StatusPill } from "./SeverityPill"
 
 export interface DrawerFinding {
   id: string
+  account_id?: string
   username: string
   password_masked: string
   domain?: string
@@ -198,6 +200,8 @@ export function FindingDrawer({
     }
   }
 
+  const hasLegacyMeta = finding.legacy_metadata && Object.keys(finding.legacy_metadata).length > 0
+
   return (
     <aside className="dw-drawer" role="dialog" aria-label="Finding details">
       <div className="dw-drawer-header">
@@ -208,6 +212,22 @@ export function FindingDrawer({
           <div className="dw-mono" style={{ fontWeight: 600, fontSize: 14 }}>
             {finding.username}
           </div>
+          {finding.account_id && (
+            <Link
+              to={`/accounts/${finding.account_id}`}
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 4,
+                fontSize: 11.5,
+                color: "var(--dw-accent)",
+                textDecoration: "none",
+                marginTop: 2,
+              }}
+            >
+              View account <ExternalLink size={11} />
+            </Link>
+          )}
         </div>
         <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
           {onPrev && (
@@ -274,7 +294,7 @@ export function FindingDrawer({
           )}
         </div>
 
-        <div className="dw-panel" style={{ padding: 12, display: "grid", gridTemplateColumns: "110px 1fr", gap: "6px 10px", fontSize: 12 }}>
+        <div className="dw-panel" style={{ padding: 12, display: "grid", gridTemplateColumns: "115px 1fr", gap: "6px 10px", fontSize: 12 }}>
           <span style={{ color: "var(--dw-text-muted)" }}>Domain</span>
           <span className="dw-mono">{finding.domain ?? "-"}</span>
           <span style={{ color: "var(--dw-text-muted)" }}>Login host</span>
@@ -285,10 +305,28 @@ export function FindingDrawer({
           <span>{finding.source_label ?? "-"}</span>
           <span style={{ color: "var(--dw-text-muted)" }}>Dump / File</span>
           <span className="dw-mono">{finding.raw_source_file ?? finding.breach_name ?? "-"}</span>
+          <span style={{ color: "var(--dw-text-muted)" }}>Victim hash</span>
+          <span className="dw-mono" style={{ wordBreak: "break-all" }}>{finding.victim_hash ?? "-"}</span>
+          <span style={{ color: "var(--dw-text-muted)" }}>Record ID</span>
+          <span className="dw-mono" style={{ wordBreak: "break-all" }}>{finding.external_record_id ?? "-"}</span>
           <span style={{ color: "var(--dw-text-muted)" }}>Occurred</span>
           <span className="dw-mono">{finding.occurred_date ?? "-"}</span>
           <span style={{ color: "var(--dw-text-muted)" }}>Retrieved</span>
           <span className="dw-mono">{finding.retrieved_at ? finding.retrieved_at.slice(0, 19).replace("T", " ") : "-"}</span>
+          {hasLegacyMeta && (
+            <>
+              <span style={{ color: "var(--dw-text-muted)" }}>Metadata</span>
+              <span className="dw-mono" style={{ wordBreak: "break-all" }}>
+                {JSON.stringify(finding.legacy_metadata)}
+              </span>
+            </>
+          )}
+          {finding.deleted_at && (
+            <>
+              <span style={{ color: "var(--dw-danger)" }}>Delete reason</span>
+              <span style={{ color: "var(--dw-danger)" }}>{finding.delete_reason ?? "-"}</span>
+            </>
+          )}
         </div>
 
         {canTriage && (

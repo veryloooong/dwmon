@@ -1,10 +1,11 @@
-import { useState } from "react"
+import { useMemo, useState } from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   Box,
   Button,
   Group,
   Modal,
+  NativeSelect,
   Select,
   Stack,
   Switch,
@@ -14,14 +15,16 @@ import {
   TextInput,
   Title,
 } from "@mantine/core"
-import { Play, Upload } from "lucide-react"
+import { Play, Plus, Upload } from "lucide-react"
 import { useNavigate } from "react-router-dom"
 
 import { apiFetch } from "../api/client"
-import type { PipelineRunOut, SourceOut } from "../api/types"
+import { SOURCE_KINDS } from "../api/enums.generated"
+import type { PipelineRunOut, RunStageOut, SourceOut } from "../api/types"
 import { useAuth } from "../auth/AuthContext"
 import { OathnetUploadModal } from "../components/OathnetUploadModal"
 import { StatusPill } from "../components/SeverityPill"
+import { getNextCronRuns } from "../utils/cron"
 
 interface SourceDraft {
   queue: string
@@ -29,6 +32,20 @@ interface SourceDraft {
   cron_expr: string
   catch_up: boolean
   config: Record<string, unknown>
+}
+
+interface SampleRow {
+  domain: string
+  username: string
+  password_masked: string
+}
+
+const SOURCE_KIND_LABELS: Record<string, string> = {
+  telegram_channel: "Telegram channel",
+  telegram_bot: "Telegram bot",
+  web_bs4: "Web HTML",
+  rest_api: "REST API",
+  manual_upload: "Manual upload",
 }
 
 export function SourcesPage() {
@@ -42,12 +59,30 @@ export function SourcesPage() {
   })
 
   const [uploadOpen, setUploadOpen] = useState(false)
+
+  // New source modal state
+  const [createOpen, setCreateOpen] = useState(false)
+  const [newName, setNewName] = useState("")
+  const [newKind, setNewKind] = useState("telegram_channel")
+  const [newQueue, setNewQueue] = useState("fast")
+  const [newCron, setNewCron] = useState("0 5 * * *")
+  const [newChannel, setNewChannel] = useState("")
+  const [newBaseUrl, setNewBaseUrl] = useState("")
+  const [newItemSelector, setNewItemSelector] = useState("")
+  const [newLinesSelector, setNewLinesSelector] = useState("")
+  const [createError, setCreateError] = useState<string | null>(null)
+  const [creating, setCreating] = useState(false)
+
+  // Edit modal state
   const [editing, setEditing] = useState<SourceOut | null>(null)
   const [draft, setDraft] = useState<SourceDraft | null>(null)
   const [jsonText, setJsonText] = useState("")
   const [jsonError, setJsonError] = useState<string | null>(null)
   const [editorTab, setEditorTab] = useState<string | null>("form")
   const [statusMsg, setStatusMsg] = useState<string | null>(null)
+  const [dryRunStages, setDryRunStages] = useState<RunStageOut[]>([])
+  const [dryRunSamples, setDryRunSamples] = useState<SampleRow[]>([])
+  const [showDryRunPreview, setShowDryRunPreview] = useState(false)
   const [saving, setSaving] = useState(false)
   const [testing, setTesting] = useState(false)
 
@@ -65,6 +100,9 @@ export function SourcesPage() {
     setJsonError(null)
     setEditorTab("form")
     setStatusMsg(null)
+    setDryRunStages([])
+    setDryRunSamples([])
+    setShowDryRunPreview(false)
   }
 
   const updateDraft = (patch: Partial<SourceDraft>) => {
@@ -100,12 +138,70 @@ export function SourcesPage() {
     }
   }
 
+  const nextCronRuns = useMemo(
+    () => (draft ? getNextCronRuns(draft.cron_expr, 5, new Date()) : []),
+    [draft],
+  )
+
+  const handleCreateSource = async () => {
+    setCreating(true)
+    setCreateError(null)
+    try {
+      let config: Record<string, unknown> = {}
+      if (newKind === "telegram_channel" || newKind === "telegram_bot") {
+        config = { channel: newChannel.trim(), max_gb: 4, catch_up: true }
+      } else if (newKind === "web_bs4") {
+        config = {
+          base_url: newBaseUrl.trim(),
+          item_selector: newItemSelector.trim(),
+          fields: { lines: newLinesSelector.trim() },
+        }
+      } else if (newKind === "rest_api") {
+        config = { base_url: newBaseUrl.trim() }
+      }
+      await apiFetch<SourceOut>("/sources", {
+        method: "POST",
+        body: JSON.stringify({
+          name: newName.trim(),
+          kind: newKind,
+          queue: newQueue,
+          enabled: true,
+          cron_expr: newCron.trim(),
+          catch_up: true,
+          config,
+        }),
+      })
+      await queryClient.invalidateQueries({ queryKey: ["sources"] })
+      setCreateOpen(false)
+      setNewName("")
+      setNewChannel("")
+      setNewBaseUrl("")
+      setNewItemSelector("")
+      setNewLinesSelector("")
+    } catch (err) {
+      setCreateError(err instanceof Error ? err.message : "Failed to create source")
+    } finally {
+      setCreating(false)
+    }
+  }
+
   const handleDryRun = async () => {
     if (!editing) return
     setTesting(true)
     setStatusMsg(null)
     try {
       const res = await apiFetch<PipelineRunOut>(`/sources/${editing.id}/test`, { method: "POST" })
+      let stages: RunStageOut[] = []
+      try {
+        stages = await apiFetch<RunStageOut[]>(`/runs/${res.id}/stages`)
+      } catch {
+        stages = []
+      }
+      const rawSample = res.metrics?.sample
+      const samples = Array.isArray(rawSample) ? (rawSample as SampleRow[]) : []
+      setDryRunStages(stages)
+      setDryRunSamples(samples)
+      setShowDryRunPreview(true)
       setStatusMsg(`Dry run ${res.status} (${JSON.stringify(res.metrics ?? {})})`)
     } catch (err) {
       setStatusMsg(`Dry run failed: ${err instanceof Error ? err.message : "error"}`)
@@ -144,11 +240,18 @@ export function SourcesPage() {
         <Title order={2} style={{ fontSize: 18 }}>
           Sources
         </Title>
-        {canTriage && (
-          <Button size="xs" variant="default" leftSection={<Upload size={13} />} onClick={() => setUploadOpen(true)}>
-            Upload OathNet HTML
-          </Button>
-        )}
+        <Group gap="xs">
+          {canTriage && (
+            <Button size="xs" variant="default" leftSection={<Upload size={13} />} onClick={() => setUploadOpen(true)}>
+              Upload OathNet HTML
+            </Button>
+          )}
+          {isAdmin && (
+            <Button size="xs" color="cyan" leftSection={<Plus size={13} />} onClick={() => setCreateOpen(true)}>
+              New source
+            </Button>
+          )}
+        </Group>
       </Group>
 
       <div className="dw-table-wrap">
@@ -207,6 +310,94 @@ export function SourcesPage() {
         </table>
       </div>
 
+      <Modal opened={createOpen} onClose={() => setCreateOpen(false)} title="New source" size="md">
+        <Stack gap="sm">
+          <TextInput label="Name" value={newName} onChange={(e) => setNewName(e.currentTarget.value)} />
+          <Group grow>
+            <NativeSelect
+              label="Source kind"
+              value={newKind}
+              data={SOURCE_KINDS.filter((k) => k !== "manual_upload").map((k) => ({
+                value: k,
+                label: SOURCE_KIND_LABELS[k] ?? k,
+              }))}
+              onChange={(e) => setNewKind(e.currentTarget.value)}
+            />
+            <NativeSelect
+              label="Queue"
+              value={newQueue}
+              data={["fast", "heavy"]}
+              onChange={(e) => setNewQueue(e.currentTarget.value)}
+            />
+          </Group>
+
+          {(newKind === "telegram_channel" || newKind === "telegram_bot") && (
+            <TextInput
+              label="Channel"
+              placeholder="@channel_or_id"
+              value={newChannel}
+              onChange={(e) => setNewChannel(e.currentTarget.value)}
+            />
+          )}
+
+          {newKind === "web_bs4" && (
+            <>
+              <TextInput
+                label="Target URL"
+                placeholder="https://example.invalid/source"
+                value={newBaseUrl}
+                onChange={(e) => setNewBaseUrl(e.currentTarget.value)}
+              />
+              <Group grow>
+                <TextInput
+                  label="Item selector"
+                  placeholder=".record"
+                  value={newItemSelector}
+                  onChange={(e) => setNewItemSelector(e.currentTarget.value)}
+                />
+                <TextInput
+                  label="Lines selector"
+                  placeholder="pre"
+                  value={newLinesSelector}
+                  onChange={(e) => setNewLinesSelector(e.currentTarget.value)}
+                />
+              </Group>
+            </>
+          )}
+
+          {newKind === "rest_api" && (
+            <TextInput
+              label="Target URL"
+              placeholder="https://api.example.invalid"
+              value={newBaseUrl}
+              onChange={(e) => setNewBaseUrl(e.currentTarget.value)}
+            />
+          )}
+
+          <TextInput
+            label="Schedule (cron)"
+            className="dw-mono"
+            value={newCron}
+            onChange={(e) => setNewCron(e.currentTarget.value)}
+          />
+
+          {createError && (
+            <Text size="xs" c="red" role="alert">
+              {createError}
+            </Text>
+          )}
+
+          <Group justify="flex-end">
+            <Button variant="default" onClick={() => setCreateOpen(false)}>
+              Cancel
+            </Button>
+            <Button color="cyan" loading={creating} disabled={!newName.trim()} onClick={() => void handleCreateSource()}>
+              Create source
+            </Button>
+          </Group>
+        </Stack>
+      </Modal>
+
       <Modal
         opened={Boolean(editing && draft)}
         onClose={() => setEditing(null)}
@@ -229,6 +420,24 @@ export function SourcesPage() {
                     value={draft.cron_expr}
                     onChange={(e) => updateDraft({ cron_expr: e.currentTarget.value })}
                   />
+                  <Box component="section" aria-label="Next 5 runs" className="dw-panel" p="xs">
+                    <Text size="xs" fw={600} mb={4}>
+                      Next 5 runs (UTC)
+                    </Text>
+                    {nextCronRuns.length > 0 ? (
+                      <Stack gap={2}>
+                        {nextCronRuns.map((dt) => (
+                          <time key={dt.toISOString()} dateTime={dt.toISOString()} className="dw-mono" style={{ fontSize: 11.5 }}>
+                            {dt.toISOString()}
+                          </time>
+                        ))}
+                      </Stack>
+                    ) : (
+                      <Text size="xs" c="dimmed">
+                        Invalid cron expression
+                      </Text>
+                    )}
+                  </Box>
                   <Group grow>
                     <Select
                       label="Queue"
@@ -277,6 +486,65 @@ export function SourcesPage() {
                 <Text size="xs" className="dw-mono">
                   {statusMsg}
                 </Text>
+              </Box>
+            )}
+
+            {showDryRunPreview && (
+              <Box component="section" aria-label="Dry-run preview" className="dw-panel" p="xs">
+                <Stack gap="xs">
+                  <Text size="xs" fw={600}>
+                    Dry-run stages
+                  </Text>
+                  <table className="dw-table" aria-label="Dry-run stages">
+                    <thead>
+                      <tr>
+                        <th>Stage</th>
+                        <th>Status</th>
+                        <th>Excerpt</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {dryRunStages.map((st) => (
+                        <tr key={st.id}>
+                          <td className="dw-mono">{st.stage}</td>
+                          <td>
+                            <StatusPill status={st.status} />
+                          </td>
+                          <td className="dw-mono">{st.log_excerpt ?? ""}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+
+                  <Text size="xs" fw={600} mt={4}>
+                    Redacted samples
+                  </Text>
+                  <table className="dw-table" aria-label="Redacted samples">
+                    <thead>
+                      <tr>
+                        <th>Domain</th>
+                        <th>Username</th>
+                        <th>Password (masked)</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {dryRunSamples.map((s, idx) => (
+                        <tr key={`${s.domain}-${s.username}-${idx}`}>
+                          <td className="dw-mono">{s.domain}</td>
+                          <td className="dw-mono">{s.username}</td>
+                          <td className="dw-mono">{s.password_masked}</td>
+                        </tr>
+                      ))}
+                      {dryRunSamples.length === 0 && (
+                        <tr>
+                          <td colSpan={3} style={{ color: "var(--dw-text-muted)" }}>
+                            No sample rows emitted.
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                </Stack>
               </Box>
             )}
 

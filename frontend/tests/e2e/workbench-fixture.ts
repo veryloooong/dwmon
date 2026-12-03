@@ -136,6 +136,18 @@ export const test = base.extend<{
       }
       const stub = stubs.get(`${method} ${path}`)
       if (stub) return route.fulfill({ status: 200, ...stub(recorded) })
+      if (method === "GET" && path === "/overview/stats") {
+        const active = currentFindings.filter((f) => f.deleted_at === null)
+        return respond({
+          findings_total: active.length,
+          new_findings_24h: 0,
+          new_findings_7d: 0,
+          quota_alerts: 0,
+          running_jobs: 0,
+          findings_by_source: [{ source_label: "Synthetic source", count: active.length }],
+          findings_by_day: [],
+        })
+      }
       if (method === "GET" && path === "/findings") {
         return respond(paginated(currentFindings.filter((finding) =>
           (params.get("include_deleted") === "true" || finding.deleted_at === null)

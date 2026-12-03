@@ -1,16 +1,28 @@
-import { useMemo } from "react"
+import { useMemo, useState } from "react"
 import { useQuery } from "@tanstack/react-query"
-import { Group, Stack, Text, Title } from "@mantine/core"
+import { Group, NativeSelect, Stack, Text, Title } from "@mantine/core"
 import { Link } from "react-router-dom"
 
 import { apiFetch } from "../api/client"
 import type { Paginated, PipelineRunOut, SourceOut } from "../api/types"
+import { PaginationBar } from "../components/PaginationBar"
 import { StatusPill } from "../components/SeverityPill"
 
+const PAGE_LIMIT = 50
+
 export function RunsPage() {
+  const [sourceId, setSourceId] = useState("")
+  const [offset, setOffset] = useState(0)
+
+  const p = new URLSearchParams()
+  p.set("limit", String(PAGE_LIMIT))
+  p.set("offset", String(offset))
+  if (sourceId) p.set("source_id", sourceId)
+  const qs = `?${p.toString()}`
+
   const { data: runsData, isLoading } = useQuery({
-    queryKey: ["runs"],
-    queryFn: () => apiFetch<Paginated<PipelineRunOut>>("/runs?limit=50"),
+    queryKey: ["runs", qs],
+    queryFn: () => apiFetch<Paginated<PipelineRunOut>>(`/runs${qs}`),
   })
 
   const { data: sources } = useQuery({
@@ -24,15 +36,36 @@ export function RunsPage() {
     return m
   }, [sources])
 
+  const sourceFilterOptions = useMemo(
+    () => [
+      { value: "", label: "All sources" },
+      ...(sources ?? []).map((s) => ({ value: s.id, label: s.name })),
+    ],
+    [sources],
+  )
+
   return (
     <Stack gap="sm">
-      <Group justify="space-between">
-        <Title order={2} style={{ fontSize: 18 }}>
-          Runs
-        </Title>
-        <Text size="xs" c="dimmed" className="dw-mono">
-          {runsData ? `${runsData.total} runs` : ""}
-        </Text>
+      <Group justify="space-between" wrap="wrap">
+        <Group gap="sm">
+          <Title order={2} style={{ fontSize: 18 }}>
+            Runs
+          </Title>
+          <Text size="xs" c="dimmed" className="dw-mono">
+            {runsData ? `${runsData.total} runs` : ""}
+          </Text>
+        </Group>
+        <NativeSelect
+          label="Source"
+          size="xs"
+          w={220}
+          value={sourceId}
+          data={sourceFilterOptions}
+          onChange={(e) => {
+            setSourceId(e.currentTarget.value)
+            setOffset(0)
+          }}
+        />
       </Group>
 
       <div className="dw-table-wrap">
@@ -78,6 +111,14 @@ export function RunsPage() {
             )}
           </tbody>
         </table>
+        {runsData && (
+          <PaginationBar
+            total={runsData.total}
+            limit={runsData.limit}
+            offset={runsData.offset}
+            onChange={setOffset}
+          />
+        )}
       </div>
     </Stack>
   )

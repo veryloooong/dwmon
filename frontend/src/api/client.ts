@@ -1,3 +1,7 @@
+import createClient from "openapi-fetch"
+
+import type { paths } from "./schema.generated"
+
 const TOKEN_KEY = "dwmon_access_token"
 
 export function getStoredToken(): string | null {
@@ -11,6 +15,18 @@ export function setStoredToken(token: string | null): void {
     localStorage.removeItem(TOKEN_KEY)
   }
 }
+
+export const apiClient = createClient<paths>({ baseUrl: "" })
+
+apiClient.use({
+  onRequest({ request }) {
+    const token = getStoredToken()
+    if (token && !request.headers.has("Authorization")) {
+      request.headers.set("Authorization", `Bearer ${token}`)
+    }
+    return request
+  },
+})
 
 export class ApiError extends Error {
   status: number
@@ -84,7 +100,7 @@ export async function downloadExport(kind: "csv" | "xlsx" | "xlsx-redacted"): Pr
   document.body.appendChild(link)
   link.click()
   link.remove()
-  URL.revokeObjectURL(url)
+  setTimeout(() => URL.revokeObjectURL(url), 5000)
 }
 
 export async function uploadOathnetHtml(file: File): Promise<{ id: string; status: string }> {

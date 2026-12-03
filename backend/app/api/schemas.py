@@ -162,3 +162,23 @@ class PaginatedAuditOut(BaseModel):
     total: int
     limit: int
     offset: int
+
+
+class SourceCountOut(BaseModel):
+    source_label: str
+    count: int
+
+
+class DayCountOut(BaseModel):
+    date: str
+    count: int
+
+
+class OverviewStatsOut(BaseModel):
+    findings_total: int
+    new_findings_24h: int
+    new_findings_7d: int
+    quota_alerts: int
+    running_jobs: int
+    findings_by_source: list[SourceCountOut]
+    findings_by_day: list[DayCountOut]

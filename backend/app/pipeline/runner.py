@@ -264,13 +264,22 @@ class PipelineRunner:
 
         # Stage 4: OUTPUT
         out_stage = await self._start_stage(run.id, StageName.OUTPUT)
-        run_metrics = {
+        run_metrics: dict[str, Any] = {
             "fetched": len(col_res.observations),
             "rejected": rejected,
             "new_rows": len(created_findings),
             "dupes": dupes,
             "p1_candidates": p1_count,
         }
+        if dry_run:
+            run_metrics["sample"] = [
+                {
+                    "domain": norm_dom,
+                    "username": obs.username,
+                    "password_masked": mask_password(obs.password),
+                }
+                for obs, norm_dom, _src_url, _dk in accepted[:20]
+            ]
         if not dry_run:
             for f in created_findings:
                 dto = FindingEventDTO(

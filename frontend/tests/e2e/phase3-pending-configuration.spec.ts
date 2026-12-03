@@ -135,7 +135,7 @@ test("settings saves webhook configuration and keeps the selected SIEM schema on
   const schema = page.getByLabel("Event schema")
   for (const label of ["dwmon", "ECS", "OCSF"]) await choose(page, schema, label)
   await page.getByRole("button", { name: "Save settings" }).click()
-  await expect(page.getByRole("status")).toContainText(/saved/i)
+  await expect(page.getByRole("main").getByRole("status")).toContainText(/saved/i)
   expect(api.requests.find(({ method, path }) => method === "PATCH" && path === "/settings")?.body)
     .toMatchObject({ output_settings: {
       redis_streams_enabled: false, webhook_enabled: true, webhook_url: webhookUrl, event_schema: "ocsf",

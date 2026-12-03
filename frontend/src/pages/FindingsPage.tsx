@@ -1,19 +1,37 @@
 import { useCallback, useEffect, useMemo, useState } from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { Button, Combobox, Group, Input, InputBase, Menu, Stack, Text, TextInput, Title, useCombobox } from "@mantine/core"
+import {
+  Button,
+  Checkbox,
+  Combobox,
+  Group,
+  Input,
+  InputBase,
+  Menu,
+  Modal,
+  NativeSelect,
+  Stack,
+  Text,
+  TextInput,
+  Title,
+  useCombobox,
+} from "@mantine/core"
 import { createColumnHelper, flexRender, getCoreRowModel, useReactTable } from "@tanstack/react-table"
 import { ChevronRight, Download, Upload } from "lucide-react"
 import { useNavigate, useSearchParams } from "react-router-dom"
 
 import { apiFetch, downloadExport } from "../api/client"
-import { SEVERITIES } from "../api/enums.generated"
-import type { FindingOut, Paginated, RevealResponse } from "../api/types"
+import { SEVERITIES, VERIFICATION_STATUSES } from "../api/enums.generated"
+import type { FindingOut, Paginated, RevealResponse, SourceOut } from "../api/types"
 import { useAuth } from "../auth/AuthContext"
 import { FindingDrawer } from "../components/FindingDrawer"
 import { OathnetUploadModal } from "../components/OathnetUploadModal"
+import { PaginationBar } from "../components/PaginationBar"
 import { SeverityPill, StatusPill } from "../components/SeverityPill"
 
 const col = createColumnHelper<FindingOut>()
+
+const PAGE_LIMIT = 50
 
 const SEVERITY_LABELS: Record<string, string> = {
   p1_confirmed: "P1 Confirmed",
@@ -23,10 +41,42 @@ const SEVERITY_LABELS: Record<string, string> = {
   info: "Info",
 }
 
+const VERIFICATION_LABELS: Record<string, string> = {
+  unverified: "Unverified",
+  verified_valid: "Verified valid",
+  verified_invalid: "Verified invalid",
+  remediated: "Remediated",
+  false_positive: "False positive",
+}
+
 const SEVERITY_OPTIONS = SEVERITIES.map((value) => ({
   value,
   label: SEVERITY_LABELS[value] ?? value,
 }))
+
+const IDENTITY_CLASS_OPTIONS = [
+  { value: "", label: "All classes" },
+  { value: "company_email", label: "Company email" },
+  { value: "company_local", label: "Company local" },
+  { value: "third_party", label: "Third party" },
+  { value: "external_site", label: "External site" },
+  { value: "tenant_variant", label: "Tenant variant" },
+]
+
+const PASSWORD_STATUS_OPTIONS = [
+  { value: "", label: "All passwords" },
+  { value: "leaked", label: "Leaked" },
+  { value: "partial", label: "Partial" },
+  { value: "none", label: "None" },
+]
+
+const VERIFICATION_OPTIONS = [
+  { value: "", label: "All statuses" },
+  ...VERIFICATION_STATUSES.map((value) => ({
+    value,
+    label: VERIFICATION_LABELS[value] ?? value,
+  })),
+]
 
 export function FindingsPage() {
   const { canReveal, canTriage } = useAuth()
@@ -37,10 +87,26 @@ export function FindingsPage() {
   const severity = searchParams.get("severity") ?? ""
   const username = searchParams.get("username") ?? ""
   const domain = searchParams.get("domain") ?? ""
+  const identityClass = searchParams.get("identity_class") ?? ""
+  const passwordStatus = searchParams.get("password_status") ?? ""
+  const verificationStatus = searchParams.get("verification_status") ?? ""
   const sourceLabel = searchParams.get("source_label") ?? ""
+  const includeDeleted = searchParams.get("include_deleted") === "true"
+  const [includeDeletedChecked, setIncludeDeletedChecked] = useState(includeDeleted)
+  useEffect(() => {
+    setIncludeDeletedChecked(includeDeleted)
+  }, [includeDeleted])
+  const offset = Math.max(0, Number(searchParams.get("offset") ?? 0) || 0)
   const selectedId = searchParams.get("finding")
 
   const [uploadOpen, setUploadOpen] = useState(false)
+  const [selectedIds, setSelectedIds] = useState<string[]>([])
+  const [bulkStatusOpen, setBulkStatusOpen] = useState(false)
+  const [bulkStatusValue, setBulkStatusValue] = useState<string>("remediated")
+  const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false)
+  const [bulkDeleteReason, setBulkDeleteReason] = useState("")
+  const [bulkSaving, setBulkSaving] = useState(false)
+
   const severityCombobox = useCombobox({
     onDropdownClose: () => severityCombobox.resetSelectedOption(),
   })
@@ -50,6 +116,9 @@ export function FindingsPage() {
       const next = new URLSearchParams(searchParams)
       if (value && value.trim()) next.set(key, value.trim())
       else next.delete(key)
+      if (key !== "offset" && key !== "finding") {
+        next.delete("offset")
+      }
       setSearchParams(next, { replace: true })
     },
     [searchParams, setSearchParams],
@@ -57,18 +126,43 @@ export function FindingsPage() {
 
   const queryString = useMemo(() => {
     const p = new URLSearchParams()
-    p.set("limit", "100")
+    p.set("limit", String(PAGE_LIMIT))
+    p.set("offset", String(offset))
     if (severity) p.set("severity", severity)
     if (username) p.set("username", username)
     if (domain) p.set("domain", domain)
+    if (identityClass) p.set("identity_class", identityClass)
+    if (passwordStatus) p.set("password_status", passwordStatus)
+    if (verificationStatus) p.set("verification_status", verificationStatus)
     if (sourceLabel) p.set("source_label", sourceLabel)
+    if (includeDeleted) p.set("include_deleted", "true")
     return p.toString()
-  }, [severity, username, domain, sourceLabel])
+  }, [severity, username, domain, identityClass, passwordStatus, verificationStatus, sourceLabel, includeDeleted, offset])
 
   const { data, isLoading } = useQuery({
     queryKey: ["findings", queryString],
     queryFn: () => apiFetch<Paginated<FindingOut>>(`/findings?${queryString}`),
   })
+
+  const { data: sourcesList } = useQuery({
+    queryKey: ["sources"],
+    queryFn: () => apiFetch<SourceOut[]>("/sources"),
+  })
+
+  const sourceOptions = useMemo(() => {
+    const seen = new Set<string>()
+    const opts = [{ value: "", label: "All sources" }]
+    for (const s of sourcesList ?? []) {
+      if (s.name && !seen.has(s.name)) {
+        seen.add(s.name)
+        opts.push({ value: s.name, label: s.name })
+      }
+    }
+    if (sourceLabel && !seen.has(sourceLabel)) {
+      opts.push({ value: sourceLabel, label: sourceLabel })
+    }
+    return opts
+  }, [sourcesList, sourceLabel])
 
   const items = useMemo(() => data?.items ?? [], [data])
   const selectedIndex = useMemo(
@@ -109,8 +203,25 @@ export function FindingsPage() {
     return () => window.removeEventListener("keydown", onKeyDown)
   }, [selectedFinding, selectedIndex, items, openFinding])
 
+  const toggleRowSelected = useCallback((id: string, checked: boolean) => {
+    setSelectedIds((prev) => (checked ? Array.from(new Set([...prev, id])) : prev.filter((x) => x !== id)))
+  }, [])
+
   const columns = useMemo(
     () => [
+      col.display({
+        id: "select",
+        header: "",
+        cell: ({ row }) => (
+          <input
+            type="checkbox"
+            aria-label={`Select ${row.original.username}`}
+            checked={selectedIds.includes(row.original.id)}
+            onClick={(e) => e.stopPropagation()}
+            onChange={(e) => toggleRowSelected(row.original.id, e.currentTarget.checked)}
+          />
+        ),
+      }),
       col.accessor("severity", {
         header: "Severity",
         cell: (info) => <SeverityPill severity={info.getValue()} />,
@@ -154,7 +265,7 @@ export function FindingsPage() {
         ),
       }),
     ],
-    [openFinding],
+    [openFinding, selectedIds, toggleRowSelected],
   )
 
   const table = useReactTable({
@@ -162,6 +273,48 @@ export function FindingsPage() {
     columns,
     getCoreRowModel: getCoreRowModel(),
   })
+
+  const applyBulkStatus = async () => {
+    if (selectedIds.length === 0) return
+    setBulkSaving(true)
+    try {
+      await Promise.all(
+        selectedIds.map((id) =>
+          apiFetch(`/findings/${id}`, {
+            method: "PATCH",
+            body: JSON.stringify({ verification_status: bulkStatusValue }),
+          }),
+        ),
+      )
+      setSelectedIds([])
+      setBulkStatusOpen(false)
+      await queryClient.invalidateQueries({ queryKey: ["findings"] })
+    } finally {
+      setBulkSaving(false)
+    }
+  }
+
+  const applyBulkDelete = async () => {
+    const trimmed = bulkDeleteReason.trim()
+    if (selectedIds.length === 0 || !trimmed) return
+    setBulkSaving(true)
+    try {
+      await Promise.all(
+        selectedIds.map((id) =>
+          apiFetch(`/findings/${id}`, {
+            method: "DELETE",
+            body: JSON.stringify({ reason: trimmed }),
+          }),
+        ),
+      )
+      setSelectedIds([])
+      setBulkDeleteReason("")
+      setBulkDeleteOpen(false)
+      await queryClient.invalidateQueries({ queryKey: ["findings"] })
+    } finally {
+      setBulkSaving(false)
+    }
+  }
 
   return (
     <Stack gap="sm">
@@ -197,7 +350,7 @@ export function FindingsPage() {
       </Group>
 
       <Group gap="xs" align="flex-end" wrap="wrap" className="dw-panel" p="xs">
-        <div style={{ display: "flex", flexDirection: "column", gap: 4, width: 160 }}>
+        <div style={{ display: "flex", flexDirection: "column", gap: 4, width: 150 }}>
           <label htmlFor="dw-severity-filter" style={{ fontSize: 12, fontWeight: 500 }}>
             Severity
           </label>
@@ -236,11 +389,44 @@ export function FindingsPage() {
             </Combobox.Dropdown>
           </Combobox>
         </div>
+
+        <NativeSelect
+          label="Identity class"
+          size="xs"
+          w={150}
+          value={identityClass}
+          data={IDENTITY_CLASS_OPTIONS}
+          onChange={(e) => updateParam("identity_class", e.currentTarget.value)}
+        />
+        <NativeSelect
+          label="Password status"
+          size="xs"
+          w={135}
+          value={passwordStatus}
+          data={PASSWORD_STATUS_OPTIONS}
+          onChange={(e) => updateParam("password_status", e.currentTarget.value)}
+        />
+        <NativeSelect
+          label="Verification status"
+          size="xs"
+          w={155}
+          value={verificationStatus}
+          data={VERIFICATION_OPTIONS}
+          onChange={(e) => updateParam("verification_status", e.currentTarget.value)}
+        />
+        <NativeSelect
+          label="Source"
+          size="xs"
+          w={180}
+          value={sourceLabel}
+          data={sourceOptions}
+          onChange={(e) => updateParam("source_label", e.currentTarget.value)}
+        />
         <TextInput
           label="Username"
           placeholder="Filter username..."
           size="xs"
-          w={210}
+          w={180}
           value={username}
           onChange={(e) => updateParam("username", e.currentTarget.value)}
         />
@@ -248,11 +434,38 @@ export function FindingsPage() {
           label="Domain"
           placeholder="Filter domain..."
           size="xs"
-          w={190}
+          w={160}
           value={domain}
           onChange={(e) => updateParam("domain", e.currentTarget.value)}
         />
+        <Checkbox
+          label="Include deleted"
+          size="xs"
+          mb={6}
+          checked={includeDeletedChecked}
+          onChange={(e) => {
+            const nextChecked = e.currentTarget.checked
+            setIncludeDeletedChecked(nextChecked)
+            updateParam("include_deleted", nextChecked ? "true" : null)
+          }}
+        />
       </Group>
+
+      {canTriage && selectedIds.length > 0 && (
+        <Group justify="space-between" className="dw-panel" px="sm" py="xs">
+          <Text size="xs" fw={600} className="dw-mono">
+            {selectedIds.length} selected
+          </Text>
+          <Group gap="xs">
+            <Button size="compact-xs" variant="light" color="cyan" onClick={() => setBulkStatusOpen(true)}>
+              Bulk update status
+            </Button>
+            <Button size="compact-xs" variant="light" color="red" onClick={() => setBulkDeleteOpen(true)}>
+              Bulk soft-delete
+            </Button>
+          </Group>
+        </Group>
+      )}
 
       <div className="dw-table-wrap">
         <table className="dw-table">
@@ -284,13 +497,21 @@ export function FindingsPage() {
             ))}
             {!isLoading && items.length === 0 && (
               <tr>
-                <td colSpan={7} style={{ color: "var(--dw-text-muted)" }}>
+                <td colSpan={8} style={{ color: "var(--dw-text-muted)" }}>
                   No findings match the current filters.
                 </td>
               </tr>
             )}
           </tbody>
         </table>
+        {data && (
+          <PaginationBar
+            total={data.total}
+            limit={data.limit}
+            offset={data.offset}
+            onChange={(nextOffset) => updateParam("offset", nextOffset > 0 ? String(nextOffset) : null)}
+          />
+        )}
       </div>
 
       {selectedFinding && (
@@ -319,6 +540,49 @@ export function FindingsPage() {
           }}
         />
       )}
+
+      <Modal opened={bulkStatusOpen} onClose={() => setBulkStatusOpen(false)} title="Bulk update status" size="sm">
+        <Stack gap="md">
+          <NativeSelect
+            label="Verification status"
+            value={bulkStatusValue}
+            data={VERIFICATION_STATUSES.map((v) => ({ value: v, label: VERIFICATION_LABELS[v] ?? v }))}
+            onChange={(e) => setBulkStatusValue(e.currentTarget.value)}
+          />
+          <Group justify="flex-end">
+            <Button variant="default" onClick={() => setBulkStatusOpen(false)}>
+              Cancel
+            </Button>
+            <Button color="cyan" loading={bulkSaving} onClick={() => void applyBulkStatus()}>
+              Apply
+            </Button>
+          </Group>
+        </Stack>
+      </Modal>
+
+      <Modal opened={bulkDeleteOpen} onClose={() => setBulkDeleteOpen(false)} title="Bulk soft-delete" size="sm">
+        <Stack gap="md">
+          <TextInput
+            label="Reason"
+            placeholder="Reason for soft-deleting selected findings"
+            value={bulkDeleteReason}
+            onChange={(e) => setBulkDeleteReason(e.currentTarget.value)}
+          />
+          <Group justify="flex-end">
+            <Button variant="default" onClick={() => setBulkDeleteOpen(false)}>
+              Cancel
+            </Button>
+            <Button
+              color="red"
+              loading={bulkSaving}
+              disabled={!bulkDeleteReason.trim()}
+              onClick={() => void applyBulkDelete()}
+            >
+              Delete selected
+            </Button>
+          </Group>
+        </Stack>
+      </Modal>
 
       <OathnetUploadModal
         opened={uploadOpen}

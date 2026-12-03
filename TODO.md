@@ -34,15 +34,15 @@
 - [x] Overview dashboard (4 KPI cards, Findings-by-Source bar chart, Recent Runs table)
 - [x] Findings explorer (`34px` rows, URL-synced `Severity`/`Username`/`Domain` filters, `Upload OathNet HTML` modal, `CSV`/`XLSX`/`Redacted XLSX` export menu, `j`/`k`/`Esc` drawer navigation, masked-first `FindingDrawer` with audited single-click Reveal + Copy + 30s auto-remask + analyst triage)
 - [x] Accounts & Account Detail pages, Runs & Run Detail pages (`Stages` table + authenticated SSE `Logs` tab), Notifications (`Unread only` + `Mark as read`), Dual-mode Source Editor (`Form`/`JSON` + non-mutating `Dry run`), Settings (domain/exclusion/retention/Redis Streams + `Reclassify findings` + API keys list), Audit Log
-- [x] Vitest component suite (`6/6`) + Phase 3 Playwright E2E suites (`15/15` across `workbench.spec.ts`, `session.spec.ts`, `triage.spec.ts`) passing
-- [ ] Add server-backed pagination controls (`limit`/`offset`) on Findings, Accounts, Runs, and Audit Log tables
-- [ ] Add remaining Findings filters (`identity_class`, `password_status`, `verification_status`, `source_label`, `include_deleted`) + soft-deleted restore view and bulk triage actions (bulk status update / soft-delete)
-- [ ] Add Overview stats endpoint / accurate full-dataset counts + time-series chart by day + 24h/7d new findings & quota alert metrics
-- [ ] Enrich `FindingDrawer` with Account detail link and `victim_hash` / `external_record_id` / `legacy_metadata` provenance
-- [ ] Add `New source` creation modal (`POST /api/v1/sources`), source-kind-specific form fields (`telegram_channel`, `web_bs4`), cron next-5-runs preview, and structured Dry-Run stage/sample preview
-- [ ] Add `New API key` modal (`POST /api/v1/auth/api-keys` with one-time copy) and SIEM webhook (`webhook_enabled`, `webhook_url`, `event_schema`: `dwmon`/`ECS`/`OCSF`) controls in Settings
-- [ ] Add Runs `source_id` filter, Run Detail `Re-run` button + log search/level filter/copy/download, top-bar live running-jobs pill, and Notification bell popover
-- [ ] Migrate raw `apiFetch` calls to strict typed `openapi-fetch` client bound to `paths` in `schema.generated.d.ts`
+- [x] Vitest component suite (`6/6`) + Phase 3 Playwright E2E and typed-client suites (`42/42` across `workbench`, `session`, `triage`, `phase3-pending-*`) passing
+- [x] Add server-backed pagination controls (`limit`/`offset`) on Findings, Accounts, Runs, and Audit Log tables
+- [x] Add remaining Findings filters (`identity_class`, `password_status`, `verification_status`, `source_label`, `include_deleted`) + soft-deleted restore view and bulk triage actions (bulk status update / soft-delete)
+- [x] Add Overview stats endpoint (`GET /api/v1/overview/stats`) / full-dataset counts + time-series chart by day + 24h/7d new findings & quota alert metrics
+- [x] Enrich `FindingDrawer` with Account detail link and `victim_hash` / `external_record_id` / `legacy_metadata` / `delete_reason` provenance
+- [x] Add `New source` creation modal (`POST /api/v1/sources`), source-kind-specific form fields (`telegram_channel`, `web_bs4`), 5-field UTC cron next-5-runs preview, and structured Dry-Run stage/sample preview
+- [x] Add `New API key` modal (`POST /api/v1/auth/api-keys` with one-time copy) and SIEM webhook (`webhook_enabled`, `webhook_url`, `event_schema`: `dwmon`/`ecs`/`ocsf`) controls in Settings
+- [x] Add Runs `source_id` filter, Run Detail `Re-run` button + log search/level filter/copy/download, top-bar live running-jobs pill, and Notification bell popover
+- [x] Export strict typed `openapi-fetch` `apiClient` bound to `paths` in `schema.generated.d.ts` (type-tested alongside `apiFetch` helpers)
 
 ## Phase 4 — BYOK AI Assistant
 

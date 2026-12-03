@@ -1,4 +1,5 @@
-import { useQuery } from "@tanstack/react-query"
+import { useState, type ReactNode } from "react"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   ActionIcon,
   AppShell,
@@ -7,6 +8,8 @@ import {
   Group,
   Indicator,
   NavLink,
+  Popover,
+  Stack,
   Text,
   Tooltip,
   useMantineColorScheme,
@@ -29,11 +32,10 @@ import {
   User,
   Users,
 } from "lucide-react"
-import type { ReactNode } from "react"
 import { Link, useLocation, useNavigate } from "react-router-dom"
 
 import { apiFetch } from "../api/client"
-import type { NotificationOut, Paginated } from "../api/types"
+import type { NotificationOut, OverviewStatsOut, Paginated } from "../api/types"
 import { useAuth } from "../auth/AuthContext"
 
 const NAV_ITEMS = [
@@ -49,21 +51,38 @@ const NAV_ITEMS = [
 
 export function AppShellLayout({ children }: { children: ReactNode }) {
   const [opened, { toggle }] = useDisclosure(true)
+  const [bellOpen, setBellOpen] = useState(false)
   const { colorScheme, setColorScheme } = useMantineColorScheme()
   const { user, logout, isAdmin } = useAuth()
   const location = useLocation()
   const navigate = useNavigate()
+  const queryClient = useQueryClient()
 
   const { data: unreadData } = useQuery({
-    queryKey: ["notifications", "unread-count"],
-    queryFn: () => apiFetch<Paginated<NotificationOut>>("/notifications?unread_only=true&limit=5"),
+    queryKey: ["notifications", "unread-popover"],
+    queryFn: () => apiFetch<Paginated<NotificationOut>>("/notifications?unread_only=true&limit=20"),
     refetchInterval: 30_000,
     enabled: Boolean(user),
   })
 
+  const { data: headerStats } = useQuery({
+    queryKey: ["overview", "stats"],
+    queryFn: () => apiFetch<OverviewStatsOut>("/overview/stats"),
+    refetchInterval: 15_000,
+    refetchIntervalInBackground: true,
+    enabled: Boolean(user),
+  })
+
+  const unreadItems = unreadData?.items ?? []
   const unreadCount = unreadData?.total ?? 0
+  const runningJobs = headerStats?.running_jobs ?? 0
   const nextScheme = colorScheme === "dark" ? "light" : "dark"
   const toggleLabel = colorScheme === "dark" ? "Switch to light mode" : "Switch to dark mode"
+
+  const markReadInPlace = async (id: string) => {
+    await apiFetch(`/notifications/${id}/read`, { method: "PATCH" })
+    await queryClient.invalidateQueries({ queryKey: ["notifications"] })
+  }
 
   const spotlightActions: SpotlightActionData[] = [
     ...NAV_ITEMS.map((item) => ({
@@ -122,6 +141,19 @@ export function AppShellLayout({ children }: { children: ReactNode }) {
             </Group>
 
             <Group gap="xs" wrap="nowrap">
+              <Box
+                role="status"
+                aria-label="Running jobs"
+                className="dw-pill dw-mono"
+                style={{
+                  borderColor: runningJobs > 0 ? "var(--dw-accent)" : "var(--dw-border)",
+                  color: runningJobs > 0 ? "var(--dw-accent)" : "var(--dw-text-muted)",
+                  gap: 4,
+                }}
+              >
+                {runningJobs} running
+              </Box>
+
               <Button
                 size="xs"
                 variant="default"
@@ -132,17 +164,69 @@ export function AppShellLayout({ children }: { children: ReactNode }) {
                 Quick jump (Ctrl+K)
               </Button>
 
-              <Tooltip label="Notification bell">
-                <Indicator label={unreadCount} size={14} disabled={unreadCount === 0} color="cyan">
-                  <ActionIcon
-                    variant="subtle"
-                    aria-label="Notification bell"
-                    onClick={() => navigate("/notifications")}
-                  >
-                    <Bell size={16} />
-                  </ActionIcon>
-                </Indicator>
-              </Tooltip>
+              <Popover opened={bellOpen} onChange={setBellOpen} width={340} position="bottom-end" shadow="md">
+                <Popover.Target>
+                  <Tooltip label="Notification bell">
+                    <Indicator label={unreadCount} size={14} disabled={unreadCount === 0} color="cyan">
+                      <ActionIcon
+                        variant="subtle"
+                        aria-label="Notification bell"
+                        onClick={() => setBellOpen((o) => !o)}
+                      >
+                        <Bell size={16} />
+                      </ActionIcon>
+                    </Indicator>
+                  </Tooltip>
+                </Popover.Target>
+                <Popover.Dropdown role="dialog" aria-label="Unread notifications" p="sm">
+                  <Stack gap="xs">
+                    <Group justify="space-between">
+                      <Text size="xs" fw={700} tt="uppercase">
+                        Unread notifications ({unreadCount})
+                      </Text>
+                      <Button
+                        size="compact-xs"
+                        variant="subtle"
+                        onClick={() => {
+                          setBellOpen(false)
+                          navigate("/notifications")
+                        }}
+                      >
+                        View all
+                      </Button>
+                    </Group>
+                    {unreadItems.length === 0 ? (
+                      <Text size="xs" c="dimmed">
+                        All caught up.
+                      </Text>
+                    ) : (
+                      unreadItems.map((n) => (
+                        <Box key={n.id} className="dw-panel" p="xs">
+                          <Group justify="space-between" align="flex-start" wrap="nowrap" gap="xs">
+                            <Stack gap={2} style={{ minWidth: 0 }}>
+                              <Text size="xs" fw={600} truncate>
+                                {n.title}
+                              </Text>
+                              <Text size="xs" c="dimmed" lineClamp={2}>
+                                {n.body}
+                              </Text>
+                            </Stack>
+                            <Button
+                              size="compact-xs"
+                              variant="light"
+                              color="cyan"
+                              onClick={() => void markReadInPlace(n.id)}
+                              style={{ flexShrink: 0 }}
+                            >
+                              Mark as read
+                            </Button>
+                          </Group>
+                        </Box>
+                      ))
+                    )}
+                  </Stack>
+                </Popover.Dropdown>
+              </Popover>
 
               <Tooltip label={toggleLabel}>
                 <ActionIcon

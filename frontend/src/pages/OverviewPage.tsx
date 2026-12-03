@@ -5,13 +5,13 @@ import { Box, Grid, Group, Stack, Text, Title } from "@mantine/core"
 import { Link } from "react-router-dom"
 
 import { apiFetch } from "../api/client"
-import type { FindingOut, NotificationOut, Paginated, PipelineRunOut, SourceOut } from "../api/types"
+import type { OverviewStatsOut, Paginated, PipelineRunOut, SourceOut } from "../api/types"
 import { StatusPill } from "../components/SeverityPill"
 
 export function OverviewPage() {
-  const { data: findingsData } = useQuery({
-    queryKey: ["overview", "findings"],
-    queryFn: () => apiFetch<Paginated<FindingOut>>("/findings?limit=200"),
+  const { data: stats } = useQuery({
+    queryKey: ["overview", "stats"],
+    queryFn: () => apiFetch<OverviewStatsOut>("/overview/stats"),
   })
 
   const { data: sourcesData } = useQuery({
@@ -24,47 +24,14 @@ export function OverviewPage() {
     queryFn: () => apiFetch<Paginated<PipelineRunOut>>("/runs?limit=10"),
   })
 
-  const { data: unreadData } = useQuery({
-    queryKey: ["overview", "unread"],
-    queryFn: () => apiFetch<Paginated<NotificationOut>>("/notifications?unread_only=true&limit=10"),
-  })
-
-  const totalFindings = findingsData?.total ?? 0
-  const unverifiedP1 = useMemo(
-    () =>
-      (findingsData?.items ?? []).filter(
-        (f) => f.verification_status === "unverified" && f.severity.startsWith("p1"),
-      ).length,
-    [findingsData],
-  )
-  const enabledSources = useMemo(
-    () => (sourcesData ?? []).filter((s) => s.enabled).length,
-    [sourcesData],
-  )
-  const failingRuns = useMemo(
-    () => (runsData?.items ?? []).filter((r) => r.status === "failed").length,
-    [runsData],
-  )
-  const unreadAlerts = unreadData?.total ?? 0
-
   const sourceMap = useMemo(() => {
     const map = new Map<string, string>()
     for (const s of sourcesData ?? []) map.set(s.id, s.name)
     return map
   }, [sourcesData])
 
-  const chartData = useMemo(() => {
-    const counts = new Map<string, { source: string; leaked: number; partial: number; other: number }>()
-    for (const f of findingsData?.items ?? []) {
-      const key = f.source_label || "Unknown"
-      const cur = counts.get(key) ?? { source: key, leaked: 0, partial: 0, other: 0 }
-      if (f.password_status === "leaked") cur.leaked += 1
-      else if (f.password_status === "partial") cur.partial += 1
-      else cur.other += 1
-      counts.set(key, cur)
-    }
-    return Array.from(counts.values()).sort((a, b) => b.leaked + b.partial + b.other - (a.leaked + a.partial + a.other)).slice(0, 8)
-  }, [findingsData])
+  const byDay = stats?.findings_by_day ?? []
+  const bySource = stats?.findings_by_source ?? []
 
   return (
     <Stack gap="md">
@@ -80,70 +47,135 @@ export function OverviewPage() {
       <section aria-label="Findings summary">
         <Grid gutter="sm">
           <Grid.Col span={{ base: 12, sm: 6, lg: 3 }}>
-            <Box className="dw-panel" p="md">
+            <Box component="section" aria-label="Total findings" className="dw-panel" p="md">
               <Text size="xs" c="dimmed" tt="uppercase" fw={600}>
-                Total Findings
+                Total findings
               </Text>
               <Text size="xl" fw={700} className="dw-mono" mt={4}>
-                {totalFindings.toLocaleString()}
+                {(stats?.findings_total ?? 0).toLocaleString()}
               </Text>
             </Box>
           </Grid.Col>
           <Grid.Col span={{ base: 12, sm: 6, lg: 3 }}>
-            <Box className="dw-panel" p="md">
+            <Box component="section" aria-label="New findings in 24 hours" className="dw-panel" p="md">
               <Text size="xs" c="dimmed" tt="uppercase" fw={600}>
-                Unverified P1 Candidates
-              </Text>
-              <Text size="xl" fw={700} className="dw-mono" mt={4} style={{ color: "var(--dw-sev-p1-candidate)" }}>
-                {unverifiedP1}
-              </Text>
-            </Box>
-          </Grid.Col>
-          <Grid.Col span={{ base: 12, sm: 6, lg: 3 }}>
-            <Box className="dw-panel" p="md">
-              <Text size="xs" c="dimmed" tt="uppercase" fw={600}>
-                Active / Failing Sources
-              </Text>
-              <Text size="xl" fw={700} className="dw-mono" mt={4}>
-                {enabledSources} / <span style={{ color: failingRuns > 0 ? "var(--dw-danger)" : "inherit" }}>{failingRuns}</span>
-              </Text>
-            </Box>
-          </Grid.Col>
-          <Grid.Col span={{ base: 12, sm: 6, lg: 3 }}>
-            <Box className="dw-panel" p="md">
-              <Text size="xs" c="dimmed" tt="uppercase" fw={600}>
-                Unread Alerts
+                New findings in 24 hours
               </Text>
               <Text size="xl" fw={700} className="dw-mono" mt={4} style={{ color: "var(--dw-accent)" }}>
-                {unreadAlerts}
+                {(stats?.new_findings_24h ?? 0).toLocaleString()}
+              </Text>
+            </Box>
+          </Grid.Col>
+          <Grid.Col span={{ base: 12, sm: 6, lg: 3 }}>
+            <Box component="section" aria-label="New findings in 7 days" className="dw-panel" p="md">
+              <Text size="xs" c="dimmed" tt="uppercase" fw={600}>
+                New findings in 7 days
+              </Text>
+              <Text size="xl" fw={700} className="dw-mono" mt={4}>
+                {(stats?.new_findings_7d ?? 0).toLocaleString()}
+              </Text>
+            </Box>
+          </Grid.Col>
+          <Grid.Col span={{ base: 12, sm: 6, lg: 3 }}>
+            <Box component="section" aria-label="Quota alerts" className="dw-panel" p="md">
+              <Text size="xs" c="dimmed" tt="uppercase" fw={600}>
+                Quota alerts
+              </Text>
+              <Text
+                size="xl"
+                fw={700}
+                className="dw-mono"
+                mt={4}
+                style={{ color: (stats?.quota_alerts ?? 0) > 0 ? "var(--dw-danger)" : "inherit" }}
+              >
+                {(stats?.quota_alerts ?? 0).toLocaleString()}
               </Text>
             </Box>
           </Grid.Col>
         </Grid>
       </section>
 
-      <Box className="dw-panel" p="md">
-        <Text size="sm" fw={600} mb="sm">
-          Findings by Source
-        </Text>
-        {chartData.length > 0 ? (
-          <BarChart
-            h={220}
-            data={chartData}
-            dataKey="source"
-            type="stacked"
-            series={[
-              { name: "leaked", label: "Leaked", color: "cyan.6" },
-              { name: "partial", label: "Partial", color: "yellow.6" },
-              { name: "other", label: "No Password / Other", color: "gray.6" },
-            ]}
-          />
-        ) : (
-          <Text size="xs" c="dimmed">
-            No findings sampled yet.
-          </Text>
-        )}
-      </Box>
+      <Grid gutter="sm">
+        <Grid.Col span={{ base: 12, lg: 6 }}>
+          <Box component="section" aria-label="Findings by day" className="dw-panel" p="md">
+            <Text size="sm" fw={600} mb="sm">
+              Findings by day (UTC)
+            </Text>
+            {byDay.length > 0 ? (
+              <>
+                <BarChart
+                  h={180}
+                  data={byDay}
+                  dataKey="date"
+                  series={[{ name: "count", label: "Findings", color: "cyan.6" }]}
+                />
+                <div className="dw-table-wrap" style={{ marginTop: 10 }}>
+                  <table className="dw-table">
+                    <thead>
+                      <tr>
+                        <th>Date (UTC)</th>
+                        <th>Count</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {byDay.map((row) => (
+                        <tr key={row.date}>
+                          <td className="dw-mono">{row.date}</td>
+                          <td className="dw-mono">{row.count.toLocaleString()}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </>
+            ) : (
+              <Text size="xs" c="dimmed">
+                No dated findings sampled yet.
+              </Text>
+            )}
+          </Box>
+        </Grid.Col>
+
+        <Grid.Col span={{ base: 12, lg: 6 }}>
+          <Box component="section" aria-label="Findings by source" className="dw-panel" p="md">
+            <Text size="sm" fw={600} mb="sm">
+              Findings by source
+            </Text>
+            {bySource.length > 0 ? (
+              <>
+                <BarChart
+                  h={180}
+                  data={bySource}
+                  dataKey="source_label"
+                  series={[{ name: "count", label: "Findings", color: "teal.6" }]}
+                />
+                <div className="dw-table-wrap" style={{ marginTop: 10 }}>
+                  <table className="dw-table">
+                    <thead>
+                      <tr>
+                        <th>Source</th>
+                        <th>Count</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {bySource.map((row) => (
+                        <tr key={row.source_label}>
+                          <td>{row.source_label}</td>
+                          <td className="dw-mono">{row.count.toLocaleString()}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </>
+            ) : (
+              <Text size="xs" c="dimmed">
+                No findings sampled yet.
+              </Text>
+            )}
+          </Box>
+        </Grid.Col>
+      </Grid>
 
       <Box className="dw-table-wrap">
         <Group px="sm" py="xs" justify="space-between" style={{ borderBottom: "1px solid var(--dw-border)" }}>

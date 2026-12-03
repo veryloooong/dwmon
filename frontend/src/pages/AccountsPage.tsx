@@ -5,11 +5,20 @@ import { Link } from "react-router-dom"
 
 import { apiFetch } from "../api/client"
 import type { AccountOut, Paginated } from "../api/types"
+import { PaginationBar } from "../components/PaginationBar"
 import { SeverityPill } from "../components/SeverityPill"
+
+const PAGE_LIMIT = 50
 
 export function AccountsPage() {
   const [search, setSearch] = useState("")
-  const qs = search.trim() ? `?search=${encodeURIComponent(search.trim())}&limit=100` : "?limit=100"
+  const [offset, setOffset] = useState(0)
+
+  const p = new URLSearchParams()
+  p.set("limit", String(PAGE_LIMIT))
+  p.set("offset", String(offset))
+  if (search.trim()) p.set("search", search.trim())
+  const qs = `?${p.toString()}`
 
   const { data, isLoading } = useQuery({
     queryKey: ["accounts", qs],
@@ -32,7 +41,10 @@ export function AccountsPage() {
           size="xs"
           w={260}
           value={search}
-          onChange={(e) => setSearch(e.currentTarget.value)}
+          onChange={(e) => {
+            setSearch(e.currentTarget.value)
+            setOffset(0)
+          }}
         />
       </Group>
 
@@ -78,6 +90,9 @@ export function AccountsPage() {
             )}
           </tbody>
         </table>
+        {data && (
+          <PaginationBar total={data.total} limit={data.limit} offset={data.offset} onChange={setOffset} />
+        )}
       </div>
     </Stack>
   )

@@ -1,10 +1,26 @@
 import { useEffect, useState } from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { Box, Button, Group, Stack, Switch, Text, Textarea, TextInput, Title } from "@mantine/core"
+import {
+  Box,
+  Button,
+  Checkbox,
+  Group,
+  Modal,
+  NativeSelect,
+  Stack,
+  Switch,
+  Text,
+  Textarea,
+  TextInput,
+  Title,
+} from "@mantine/core"
+import { Check, Copy, Plus } from "lucide-react"
 
 import { apiFetch } from "../api/client"
-import type { ApiKeyOut, ScopeSettingsOut } from "../api/types"
+import type { ApiKeyCreatedOut, ApiKeyOut, ScopeSettingsOut } from "../api/types"
 import { useAuth } from "../auth/AuthContext"
+
+const ALL_KEY_SCOPES = ["findings:read", "findings:reveal", "findings:write", "exports:read", "admin"] as const
 
 export function SettingsPage() {
   const { isAdmin } = useAuth()
@@ -26,8 +42,19 @@ export function SettingsPage() {
   const [maxMb, setMaxMb] = useState("1")
   const [ttlDays, setTtlDays] = useState("7")
   const [redisStreams, setRedisStreams] = useState(false)
+  const [webhookEnabled, setWebhookEnabled] = useState(false)
+  const [webhookUrl, setWebhookUrl] = useState("")
+  const [eventSchema, setEventSchema] = useState("dwmon")
   const [statusMsg, setStatusMsg] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
+
+  // API key creation state
+  const [keyModalOpen, setKeyModalOpen] = useState(false)
+  const [keyName, setKeyName] = useState("")
+  const [keyScopes, setKeyScopes] = useState<string[]>(["findings:read"])
+  const [createdKey, setCreatedKey] = useState<ApiKeyCreatedOut | null>(null)
+  const [keyCopied, setKeyCopied] = useState(false)
+  const [keySaving, setKeySaving] = useState(false)
 
   useEffect(() => {
     if (!settings) return
@@ -36,6 +63,13 @@ export function SettingsPage() {
     setMaxMb(String(settings.artifact_retention_max_mb))
     setTtlDays(String(settings.artifact_retention_ttl_days))
     setRedisStreams(Boolean(settings.output_settings?.redis_streams_enabled))
+    setWebhookEnabled(Boolean(settings.output_settings?.webhook_enabled))
+    setWebhookUrl(
+      typeof settings.output_settings?.webhook_url === "string" ? settings.output_settings.webhook_url : "",
+    )
+    setEventSchema(
+      typeof settings.output_settings?.event_schema === "string" ? settings.output_settings.event_schema : "dwmon",
+    )
   }, [settings])
 
   const handleSave = async () => {
@@ -59,7 +93,13 @@ export function SettingsPage() {
           exclusion_patterns: exclusionsText.split("\n").map((s) => s.trim()).filter(Boolean),
           artifact_retention_max_mb: parsedMaxMb,
           artifact_retention_ttl_days: parsedTtlDays,
-          output_settings: { ...(settings?.output_settings ?? {}), redis_streams_enabled: redisStreams },
+          output_settings: {
+            ...(settings?.output_settings ?? {}),
+            redis_streams_enabled: redisStreams,
+            webhook_enabled: webhookEnabled,
+            webhook_url: webhookUrl.trim() || null,
+            event_schema: eventSchema,
+          },
         }),
       })
       await queryClient.invalidateQueries({ queryKey: ["settings"] })
@@ -80,6 +120,43 @@ export function SettingsPage() {
       setStatusMsg(`Reclassified ${res.updated_findings} findings`)
     } finally {
       setSaving(false)
+    }
+  }
+
+  const toggleScope = (scope: string, checked: boolean) => {
+    setKeyScopes((prev) => (checked ? Array.from(new Set([...prev, scope])) : prev.filter((s) => s !== scope)))
+  }
+
+  const handleCreateKey = async () => {
+    if (!keyName.trim() || keyScopes.length === 0) return
+    setKeySaving(true)
+    try {
+      const created = await apiFetch<ApiKeyCreatedOut>("/auth/api-keys", {
+        method: "POST",
+        body: JSON.stringify({ name: keyName.trim(), scopes: keyScopes }),
+      })
+      setCreatedKey(created)
+      await queryClient.invalidateQueries({ queryKey: ["api-keys"] })
+    } finally {
+      setKeySaving(false)
+    }
+  }
+
+  const closeKeyModal = () => {
+    setKeyModalOpen(false)
+    setCreatedKey(null)
+    setKeyName("")
+    setKeyScopes(["findings:read"])
+    setKeyCopied(false)
+  }
+
+  const handleCopyKey = async () => {
+    if (!createdKey) return
+    try {
+      await navigator.clipboard.writeText(createdKey.api_key)
+      setKeyCopied(true)
+    } catch {
+      // ignore clipboard errors
     }
   }
 
@@ -125,12 +202,41 @@ export function SettingsPage() {
               disabled={!isAdmin}
             />
           </Group>
+
           <Switch
             label="Redis Streams SIEM event publishing"
             checked={redisStreams}
             onChange={(e) => setRedisStreams(e.currentTarget.checked)}
             disabled={!isAdmin}
           />
+
+          <Checkbox
+            label="Enable SIEM webhook"
+            checked={webhookEnabled}
+            onChange={(e) => setWebhookEnabled(e.currentTarget.checked)}
+            disabled={!isAdmin}
+          />
+
+          <Group grow>
+            <TextInput
+              label="Webhook URL"
+              placeholder="https://siem.example.invalid/events"
+              value={webhookUrl}
+              onChange={(e) => setWebhookUrl(e.currentTarget.value)}
+              disabled={!isAdmin}
+            />
+            <NativeSelect
+              label="Event schema"
+              value={eventSchema}
+              data={[
+                { value: "dwmon", label: "dwmon" },
+                { value: "ecs", label: "ECS" },
+                { value: "ocsf", label: "OCSF" },
+              ]}
+              onChange={(e) => setEventSchema(e.currentTarget.value)}
+              disabled={!isAdmin}
+            />
+          </Group>
 
           {statusMsg && (
             <Text role="status" size="xs" c="cyan" className="dw-mono">
@@ -153,11 +259,25 @@ export function SettingsPage() {
 
       {isAdmin && (
         <Box className="dw-table-wrap">
-          <Box px="sm" py="xs" style={{ borderBottom: "1px solid var(--dw-border)" }}>
+          <Group px="sm" py="xs" justify="space-between" style={{ borderBottom: "1px solid var(--dw-border)" }}>
             <Text size="sm" fw={600}>
               API Keys ({apiKeys?.length ?? 0})
             </Text>
-          </Box>
+            <Button
+              size="compact-xs"
+              color="cyan"
+              leftSection={<Plus size={12} />}
+              onClick={() => {
+                setCreatedKey(null)
+                setKeyName("")
+                setKeyScopes(["findings:read"])
+                setKeyCopied(false)
+                setKeyModalOpen(true)
+              }}
+            >
+              New API key
+            </Button>
+          </Group>
           <table className="dw-table">
             <thead>
               <tr>
@@ -185,6 +305,71 @@ export function SettingsPage() {
           </table>
         </Box>
       )}
+
+      <Modal opened={keyModalOpen} onClose={closeKeyModal} title="New API key" size="md">
+        {!createdKey ? (
+          <Stack gap="md">
+            <TextInput
+              label="Name"
+              placeholder="e.g. SIEM exporter"
+              value={keyName}
+              onChange={(e) => setKeyName(e.currentTarget.value)}
+            />
+            <Stack gap="xs">
+              <Text size="xs" fw={600}>
+                Scopes
+              </Text>
+              {ALL_KEY_SCOPES.map((sc) => (
+                <Checkbox
+                  key={sc}
+                  label={sc}
+                  checked={keyScopes.includes(sc)}
+                  onChange={(e) => toggleScope(sc, e.currentTarget.checked)}
+                />
+              ))}
+            </Stack>
+            <Group justify="flex-end">
+              <Button variant="default" onClick={closeKeyModal}>
+                Cancel
+              </Button>
+              <Button
+                color="cyan"
+                loading={keySaving}
+                disabled={!keyName.trim() || keyScopes.length === 0}
+                onClick={() => void handleCreateKey()}
+              >
+                Create key
+              </Button>
+            </Group>
+          </Stack>
+        ) : (
+          <Stack gap="md">
+            <Text size="xs" c="dimmed">
+              Copy this API key now. It will not be shown again.
+            </Text>
+            <Box className="dw-panel" p="sm">
+              <Group justify="space-between" wrap="nowrap">
+                <code className="dw-mono" style={{ fontSize: 12, wordBreak: "break-all" }}>
+                  {createdKey.api_key}
+                </code>
+                <Button
+                  size="compact-xs"
+                  variant="default"
+                  leftSection={keyCopied ? <Check size={12} /> : <Copy size={12} />}
+                  onClick={() => void handleCopyKey()}
+                >
+                  Copy key
+                </Button>
+              </Group>
+            </Box>
+            <Group justify="flex-end">
+              <Button color="cyan" onClick={closeKeyModal}>
+                Done
+              </Button>
+            </Group>
+          </Stack>
+        )}
+      </Modal>
     </Stack>
   )
 }

@@ -1,13 +1,18 @@
+import { useState } from "react"
 import { useQuery } from "@tanstack/react-query"
 import { Group, Stack, Text, Title } from "@mantine/core"
 
 import { apiFetch } from "../api/client"
 import type { AuditEventOut, Paginated } from "../api/types"
+import { PaginationBar } from "../components/PaginationBar"
+
+const PAGE_LIMIT = 100
 
 export function AuditLogPage() {
+  const [offset, setOffset] = useState(0)
   const { data, isLoading } = useQuery({
-    queryKey: ["audit"],
-    queryFn: () => apiFetch<Paginated<AuditEventOut>>("/audit?limit=100"),
+    queryKey: ["audit", offset],
+    queryFn: () => apiFetch<Paginated<AuditEventOut>>(`/audit?limit=${PAGE_LIMIT}&offset=${offset}`),
   })
 
   return (
@@ -53,6 +58,9 @@ export function AuditLogPage() {
             )}
           </tbody>
         </table>
+        {data && (
+          <PaginationBar total={data.total} limit={data.limit} offset={data.offset} onChange={setOffset} />
+        )}
       </div>
     </Stack>
   )

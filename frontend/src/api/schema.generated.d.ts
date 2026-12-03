@@ -279,6 +279,23 @@ export interface paths {
         patch: operations["mark_notification_read_api_v1_notifications__notification_id__read_patch"];
         trace?: never;
     };
+    "/api/v1/overview/stats": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Overview Stats */
+        get: operations["get_overview_stats_api_v1_overview_stats_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/runs": {
         parameters: {
             query?: never;
@@ -559,6 +576,13 @@ export interface components {
             /** Scopes */
             scopes?: string[];
         };
+        /** DayCountOut */
+        DayCountOut: {
+            /** Count */
+            count: number;
+            /** Date */
+            date: string;
+        };
         /**
          * FindingOut
          * @description Redacted finding representation — never includes plaintext or ciphertext.
@@ -671,6 +695,23 @@ export interface components {
             run_id: string | null;
             /** Title */
             title: string;
+        };
+        /** OverviewStatsOut */
+        OverviewStatsOut: {
+            /** Findings By Day */
+            findings_by_day: components["schemas"]["DayCountOut"][];
+            /** Findings By Source */
+            findings_by_source: components["schemas"]["SourceCountOut"][];
+            /** Findings Total */
+            findings_total: number;
+            /** New Findings 24H */
+            new_findings_24h: number;
+            /** New Findings 7D */
+            new_findings_7d: number;
+            /** Quota Alerts */
+            quota_alerts: number;
+            /** Running Jobs */
+            running_jobs: number;
         };
         /** PaginatedAccountsOut */
         PaginatedAccountsOut: {
@@ -848,6 +889,13 @@ export interface components {
         SoftDeleteRequest: {
             /** Reason */
             reason: string;
+        };
+        /** SourceCountOut */
+        SourceCountOut: {
+            /** Count */
+            count: number;
+            /** Source Label */
+            source_label: string;
         };
         /** SourceCreateRequest */
         SourceCreateRequest: {
@@ -1533,6 +1581,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_overview_stats_api_v1_overview_stats_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OverviewStatsOut"];
                 };
             };
         };

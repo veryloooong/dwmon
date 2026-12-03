@@ -20,6 +20,7 @@ export type SourceOut = Schemas["SourceOut"]
 export type RunStageOut = Schemas["RunStageOut"]
 export type PipelineRunOut = Schemas["PipelineRunOut"]
 export type NotificationOut = Schemas["NotificationOut"]
+export type OverviewStatsOut = Schemas["OverviewStatsOut"]
 export type ScopeSettingsOut = Schemas["ScopeSettingsOut"]
 export type AuditEventOut = Schemas["AuditEventOut"]
 
