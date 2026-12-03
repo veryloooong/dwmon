@@ -299,3 +299,64 @@ async def test_telegram_collect_dry_run_with_mock_client(tmp_path: Path) -> None
     assert res.metrics["oversized"] == 1
     assert fake_client.downloaded == []
     assert fake_client.disconnected is True
+
+
+async def test_telegram_collect_filters_excluded_filename_keywords(
+    tmp_path: Path, monkeypatch
+) -> None:
+    sess = tmp_path / "tg.session"
+    sess.write_bytes(b"sqlite")
+    now = datetime.now(UTC)
+    msgs = [
+        SimpleNamespace(
+            id=201,
+            date=now - timedelta(hours=1),
+            document=SimpleNamespace(size=1024, attributes=[SimpleNamespace(file_name="MUSIC_COOKIES.zip")]),
+            raw_text="",
+        ),
+        SimpleNamespace(
+            id=202,
+            date=now - timedelta(hours=2),
+            document=SimpleNamespace(size=1024, attributes=[SimpleNamespace(file_name="discord_Token_list.txt")]),
+            raw_text="",
+        ),
+        SimpleNamespace(
+            id=203,
+            date=now - timedelta(hours=3),
+            document=SimpleNamespace(size=1024, attributes=[SimpleNamespace(file_name="fresh_CARDS.rar")]),
+            raw_text="",
+        ),
+        SimpleNamespace(
+            id=204,
+            date=now - timedelta(hours=4),
+            document=SimpleNamespace(size=1024, attributes=[SimpleNamespace(file_name="valid_logs.txt")]),
+            raw_text="",
+        ),
+    ]
+    base_cfg = {
+        "channel": "1000000003",
+        "max_gb": 4,
+        "catch_up": False,
+        "exclude_filename_keywords": ["cookies", "token", "cards"],
+        "api_id": 12345,
+        "api_hash": "abc",
+        "session_path": str(tmp_path / "tg"),
+        "scratch_dir": str(tmp_path),
+    }
+
+    dry_client = _FakeTelethonClient(msgs)
+    collector = TelegramChannelCollector(client_factory=lambda _s, _i, _h: dry_client)
+    dry_res = await collector.collect(config=base_cfg, checkpoint={}, dry_run=True)
+    assert dry_res.metrics["filtered"] == 3
+    assert dry_res.metrics["candidates"] == 1
+    assert dry_client.downloaded == []
+
+    monkeypatch.setattr(TelegramChannelCollector, "extract_and_scan", lambda *_a, **_kw: [])
+    live_client = _FakeTelethonClient(msgs)
+    live_collector = TelegramChannelCollector(client_factory=lambda _s, _i, _h: live_client)
+    live_res = await live_collector.collect(config=base_cfg, checkpoint={}, dry_run=False)
+    assert live_res.metrics["filtered"] == 3
+    assert live_res.metrics["downloaded"] == 1
+    assert live_client.downloaded == [204]
+    assert live_res.updated_checkpoint is not None
+    assert live_res.updated_checkpoint["seen"] == [201, 202, 203, 204]

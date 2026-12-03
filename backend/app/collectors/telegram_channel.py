@@ -51,6 +51,16 @@ def caption_password(text: str) -> str:
     return m.group(1).strip() if m else ""
 
 
+def should_skip_filename(fname: str, exclude_keywords: list[str]) -> str | None:
+    """Return matching excluded keyword (case-insensitive) if filename should be skipped."""
+    lower_name = fname.lower()
+    for kw in exclude_keywords:
+        token = kw.strip().lower()
+        if token and token in lower_name:
+            return token
+    return None
+
+
 @asynccontextmanager
 async def _session_lock(lock_path: Path) -> AsyncIterator[None]:
     """Serialize Telethon SQLite session access across worker processes/containers."""
@@ -182,6 +192,9 @@ class TelegramChannelCollector:
         catch_up = bool(config.get("catch_up", True))
         max_days = int(config.get("max_catchup_days", 14))
         max_bytes = int(float(config.get("max_gb", 4.0)) * (1024**3))
+        exclude_keywords = [
+            str(k) for k in (config.get("exclude_filename_keywords") or []) if str(k).strip()
+        ]
         rg_pattern = str(config.get("rg_pattern") or _DEFAULT_RG_PATTERN)
         scratch_dir = Path(config.get("scratch_dir") or settings.scratch_dir)
 
@@ -192,6 +205,7 @@ class TelegramChannelCollector:
 
         observations: list[RawObservation] = []
         candidates = 0
+        filtered = 0
         oversized = 0
         downloaded = 0
         logs: list[str] = []
@@ -221,6 +235,14 @@ class TelegramChannelCollector:
                         continue
 
                     fname = self.doc_name(msg)
+                    matched_kw = should_skip_filename(fname, exclude_keywords)
+                    if matched_kw is not None:
+                        filtered += 1
+                        logs.append(f"skip filtered msg={msg.id} {fname} (keyword={matched_kw})")
+                        if not dry_run:
+                            seen_list.append(int(msg.id))
+                        continue
+
                     pw = caption_password(getattr(msg, "raw_text", "") or "")
                     doc_size = int(getattr(doc, "size", 0) or 0)
 
@@ -268,6 +290,7 @@ class TelegramChannelCollector:
             metrics={
                 "candidates": candidates if dry_run else downloaded,
                 "downloaded": downloaded,
+                "filtered": filtered,
                 "oversized": oversized,
                 "observations": len(observations),
             },

@@ -113,6 +113,7 @@ _ACTIVE_TG_CHANNELS: dict[str, dict[str, object]] = {
         "channel": "1000000003",
         "queue": "heavy",
         "cron_expr": "5 9 * * *",
+        "exclude_filename_keywords": ["cookies", "token", "cards"],
     },
 }
 
@@ -178,6 +179,8 @@ def import_checkpoints(
                         "catch_up": True,
                         "skip_links": True,
                     }
+                    if "exclude_filename_keywords" in spec:
+                        src_cfg["exclude_filename_keywords"] = list(spec["exclude_filename_keywords"])
                     src = await repo.get_by_name(name)
                     if src is None:
                         src = Source(
