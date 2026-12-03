@@ -468,6 +468,41 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/users": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Users */
+        get: operations["list_users_api_v1_users_get"];
+        put?: never;
+        /** Create User Route */
+        post: operations["create_user_route_api_v1_users_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/users/{user_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Update User Route */
+        patch: operations["update_user_route_api_v1_users__user_id__patch"];
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -575,6 +610,15 @@ export interface components {
             name: string;
             /** Scopes */
             scopes?: string[];
+        };
+        /** CreateUserRequest */
+        CreateUserRequest: {
+            /** Password */
+            password: string;
+            /** @default analyst */
+            role: components["schemas"]["Role"];
+            /** Username */
+            username: string;
         };
         /** DayCountOut */
         DayCountOut: {
@@ -994,6 +1038,14 @@ export interface components {
              */
             token_type: string;
         };
+        /** UpdateUserRequest */
+        UpdateUserRequest: {
+            /** Active */
+            active?: boolean | null;
+            /** Password */
+            password?: string | null;
+            role?: components["schemas"]["Role"] | null;
+        };
         /** UserOut */
         UserOut: {
             /** Active */
@@ -1038,6 +1090,8 @@ export interface operations {
         parameters: {
             query?: {
                 search?: string | null;
+                sort_by?: "finding_count" | "username" | "email_domain" | "highest_severity" | "last_seen_at";
+                sort_dir?: "asc" | "desc";
                 limit?: number;
                 offset?: number;
             };
@@ -1307,6 +1361,8 @@ export interface operations {
                 severity?: string | null;
                 source_label?: string | null;
                 include_deleted?: boolean;
+                sort_by?: "retrieved_at" | "severity" | "username" | "domain" | "verification_status" | "source_label";
+                sort_dir?: "asc" | "desc";
                 limit?: number;
                 offset?: number;
             };
@@ -1943,6 +1999,94 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PipelineRunOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_users_api_v1_users_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserOut"][];
+                };
+            };
+        };
+    };
+    create_user_route_api_v1_users_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateUserRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_user_route_api_v1_users__user_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateUserRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserOut"];
                 };
             };
             /** @description Validation Error */

@@ -4,15 +4,24 @@ import { Box, Button, Checkbox, Group, Stack, Text, Title } from "@mantine/core"
 
 import { apiFetch } from "../api/client"
 import type { NotificationOut, Paginated } from "../api/types"
+import { PaginationBar } from "../components/PaginationBar"
 import { StatusPill } from "../components/SeverityPill"
+
+const PAGE_LIMIT = 50
 
 export function NotificationsPage() {
   const [unreadOnly, setUnreadOnly] = useState(false)
+  const [offset, setOffset] = useState(0)
   const queryClient = useQueryClient()
 
-  const qs = unreadOnly ? "?unread_only=true&limit=50" : "?limit=50"
+  const p = new URLSearchParams()
+  p.set("limit", String(PAGE_LIMIT))
+  p.set("offset", String(offset))
+  if (unreadOnly) p.set("unread_only", "true")
+  const qs = `?${p.toString()}`
+
   const { data, isLoading } = useQuery({
-    queryKey: ["notifications", unreadOnly],
+    queryKey: ["notifications", unreadOnly, offset],
     queryFn: () => apiFetch<Paginated<NotificationOut>>(`/notifications${qs}`),
   })
 
@@ -21,53 +30,75 @@ export function NotificationsPage() {
     await queryClient.invalidateQueries({ queryKey: ["notifications"] })
   }
 
+  const items = data?.items ?? []
+
   return (
     <Stack gap="sm">
       <Group justify="space-between" wrap="wrap">
-        <Title order={2} style={{ fontSize: 18 }}>
-          Notifications
-        </Title>
+        <Group gap="sm">
+          <Title order={2} style={{ fontSize: 18 }}>
+            Notifications
+          </Title>
+          <Text size="xs" c="dimmed" className="dw-mono">
+            {data ? `${data.total.toLocaleString()} total` : ""}
+          </Text>
+        </Group>
         <Checkbox
           label="Unread only"
+          size="xs"
           checked={unreadOnly}
-          onChange={(e) => setUnreadOnly(e.currentTarget.checked)}
+          onChange={(e) => {
+            setUnreadOnly(e.currentTarget.checked)
+            setOffset(0)
+          }}
         />
       </Group>
 
-      <Stack gap="xs">
-        {(data?.items ?? []).map((n) => (
-          <Box key={n.id} className="dw-panel" p="sm">
-            <Group justify="space-between" align="flex-start" wrap="nowrap">
-              <Stack gap={4}>
-                <Group gap="xs">
-                  <StatusPill status={n.level} />
-                  <Text size="sm" fw={600}>
-                    {n.title}
-                  </Text>
-                </Group>
-                <Text size="xs" c="dimmed">
+      <div className="dw-table-wrap">
+        {items.map((n, idx) => (
+          <Box
+            key={n.id}
+            px="sm"
+            py={6}
+            style={{
+              borderBottom: idx < items.length - 1 ? "1px solid var(--dw-border)" : undefined,
+              opacity: n.read ? 0.72 : 1,
+            }}
+          >
+            <Group justify="space-between" align="center" wrap="nowrap" gap="sm">
+              <Group gap="xs" wrap="nowrap" style={{ minWidth: 0, flex: 1 }}>
+                <StatusPill status={n.level} />
+                <Text size="xs" fw={600} style={{ whiteSpace: "nowrap", flexShrink: 0 }}>
+                  {n.title}
+                </Text>
+                <Text size="xs" c="dimmed" truncate style={{ minWidth: 0 }}>
                   {n.body}
                 </Text>
+              </Group>
+              <Group gap="xs" wrap="nowrap" style={{ flexShrink: 0 }}>
                 <Text size="xs" c="dimmed" className="dw-mono">
                   {n.created_at.slice(0, 19).replace("T", " ")}
                 </Text>
-              </Stack>
-              {!n.read && (
-                <Button size="xs" variant="light" color="cyan" onClick={() => void markRead(n.id)}>
-                  Mark as read
-                </Button>
-              )}
+                {!n.read && (
+                  <Button size="compact-xs" variant="light" color="cyan" onClick={() => void markRead(n.id)}>
+                    Mark as read
+                  </Button>
+                )}
+              </Group>
             </Group>
           </Box>
         ))}
-        {!isLoading && (data?.items ?? []).length === 0 && (
-          <Box className="dw-panel" p="md">
+        {!isLoading && items.length === 0 && (
+          <Box p="md">
             <Text size="xs" c="dimmed">
               No notifications match the current view.
             </Text>
           </Box>
         )}
-      </Stack>
+        {data && (
+          <PaginationBar total={data.total} limit={data.limit} offset={data.offset} onChange={setOffset} />
+        )}
+      </div>
     </Stack>
   )
 }

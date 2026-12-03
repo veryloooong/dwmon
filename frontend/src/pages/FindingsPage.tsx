@@ -78,6 +78,20 @@ const VERIFICATION_OPTIONS = [
   })),
 ]
 
+const FINDING_SORT_OPTIONS = [
+  { value: "retrieved_at", label: "Retrieved" },
+  { value: "severity", label: "Severity" },
+  { value: "username", label: "Username" },
+  { value: "domain", label: "Domain" },
+  { value: "verification_status", label: "Status" },
+  { value: "source_label", label: "Source" },
+]
+
+const SORT_DIR_OPTIONS = [
+  { value: "desc", label: "Descending" },
+  { value: "asc", label: "Ascending" },
+]
+
 export function FindingsPage() {
   const { canReveal, canTriage } = useAuth()
   const queryClient = useQueryClient()
@@ -91,6 +105,8 @@ export function FindingsPage() {
   const passwordStatus = searchParams.get("password_status") ?? ""
   const verificationStatus = searchParams.get("verification_status") ?? ""
   const sourceLabel = searchParams.get("source_label") ?? ""
+  const sortBy = searchParams.get("sort_by") ?? "retrieved_at"
+  const sortDir = (searchParams.get("sort_dir") === "asc" ? "asc" : "desc") as "asc" | "desc"
   const includeDeleted = searchParams.get("include_deleted") === "true"
   const [includeDeletedChecked, setIncludeDeletedChecked] = useState(includeDeleted)
   useEffect(() => {
@@ -137,8 +153,10 @@ export function FindingsPage() {
     if (verificationStatus) p.set("verification_status", verificationStatus)
     if (sourceLabel) p.set("source_label", sourceLabel)
     if (includeDeleted) p.set("include_deleted", "true")
+    if (sortBy !== "retrieved_at") p.set("sort_by", sortBy)
+    if (sortDir !== "desc") p.set("sort_dir", sortDir)
     return p.toString()
-  }, [severity, username, domain, identityClass, passwordStatus, verificationStatus, sourceLabel, includeDeleted, offset])
+  }, [severity, username, domain, identityClass, passwordStatus, verificationStatus, sourceLabel, includeDeleted, sortBy, sortDir, offset])
 
   const { data, isLoading } = useQuery({
     queryKey: ["findings", queryString],
@@ -208,11 +226,82 @@ export function FindingsPage() {
     setSelectedIds((prev) => (checked ? Array.from(new Set([...prev, id])) : prev.filter((x) => x !== id)))
   }, [])
 
+  const visibleIds = useMemo(() => items.map((item) => item.id), [items])
+  const allVisibleSelected = visibleIds.length > 0 && visibleIds.every((id) => selectedIds.includes(id))
+  const someVisibleSelected = visibleIds.some((id) => selectedIds.includes(id))
+
+  const toggleAllVisible = useCallback(
+    (checked: boolean) => {
+      if (checked) {
+        setSelectedIds((prev) => Array.from(new Set([...prev, ...visibleIds])))
+      } else {
+        const visibleSet = new Set(visibleIds)
+        setSelectedIds((prev) => prev.filter((id) => !visibleSet.has(id)))
+      }
+    },
+    [visibleIds],
+  )
+
+  const toggleSort = useCallback(
+    (colKey: string) => {
+      const next = new URLSearchParams(searchParams)
+      let nextDir: "asc" | "desc" = "desc"
+      if (sortBy === colKey) {
+        nextDir = sortDir === "asc" ? "desc" : "asc"
+      } else if (colKey === "username" || colKey === "domain" || colKey === "source_label") {
+        nextDir = "asc"
+      }
+      if (colKey === "retrieved_at") next.delete("sort_by")
+      else next.set("sort_by", colKey)
+      if (nextDir === "desc") next.delete("sort_dir")
+      else next.set("sort_dir", nextDir)
+      next.delete("offset")
+      setSearchParams(next, { replace: true })
+    },
+    [searchParams, setSearchParams, sortBy, sortDir],
+  )
+
+  const sortHeader = useCallback(
+    (label: string, colKey: string) => {
+      const arrow = sortBy === colKey ? (sortDir === "asc" ? " ↑" : " ↓") : ""
+      return (
+        <button
+          type="button"
+          onClick={() => toggleSort(colKey)}
+          style={{
+            background: "none",
+            border: "none",
+            padding: 0,
+            color: "inherit",
+            font: "inherit",
+            cursor: "pointer",
+            display: "inline-flex",
+            alignItems: "center",
+          }}
+        >
+          {label}
+          {arrow}
+        </button>
+      )
+    },
+    [sortBy, sortDir, toggleSort],
+  )
+
   const columns = useMemo(
     () => [
       col.display({
         id: "select",
-        header: "",
+        header: () => (
+          <input
+            type="checkbox"
+            aria-label="Select all findings"
+            checked={allVisibleSelected}
+            ref={(el) => {
+              if (el) el.indeterminate = someVisibleSelected && !allVisibleSelected
+            }}
+            onChange={(e) => toggleAllVisible(e.currentTarget.checked)}
+          />
+        ),
         cell: ({ row }) => (
           <input
             type="checkbox"
@@ -224,15 +313,15 @@ export function FindingsPage() {
         ),
       }),
       col.accessor("severity", {
-        header: "Severity",
+        header: () => sortHeader("Severity", "severity"),
         cell: (info) => <SeverityPill severity={info.getValue()} />,
       }),
       col.accessor("username", {
-        header: "Username",
+        header: () => sortHeader("Username", "username"),
         cell: (info) => <span className="dw-mono">{info.getValue()}</span>,
       }),
       col.accessor("domain", {
-        header: "Domain",
+        header: () => sortHeader("Domain", "domain"),
         cell: (info) => <span className="dw-mono">{info.getValue()}</span>,
       }),
       col.accessor("password_masked", {
@@ -240,11 +329,11 @@ export function FindingsPage() {
         cell: (info) => <span className="dw-mono">{info.getValue() || "-"}</span>,
       }),
       col.accessor("verification_status", {
-        header: "Status",
+        header: () => sortHeader("Status", "verification_status"),
         cell: (info) => <StatusPill status={info.getValue()} />,
       }),
       col.accessor("source_label", {
-        header: "Source",
+        header: () => sortHeader("Source", "source_label"),
         cell: (info) => info.getValue(),
       }),
       col.display({
@@ -266,7 +355,7 @@ export function FindingsPage() {
         ),
       }),
     ],
-    [openFinding, selectedIds, toggleRowSelected],
+    [allVisibleSelected, openFinding, selectedIds, someVisibleSelected, sortHeader, toggleAllVisible, toggleRowSelected],
   )
 
   const table = useReactTable({
@@ -457,6 +546,22 @@ export function FindingsPage() {
           w={160}
           value={domain}
           onChange={(e) => updateParam("domain", e.currentTarget.value)}
+        />
+        <NativeSelect
+          label="Sort by"
+          size="xs"
+          w={130}
+          value={sortBy}
+          data={FINDING_SORT_OPTIONS}
+          onChange={(e) => updateParam("sort_by", e.currentTarget.value === "retrieved_at" ? null : e.currentTarget.value)}
+        />
+        <NativeSelect
+          label="Order"
+          size="xs"
+          w={115}
+          value={sortDir}
+          data={SORT_DIR_OPTIONS}
+          onChange={(e) => updateParam("sort_dir", e.currentTarget.value === "desc" ? null : e.currentTarget.value)}
         />
         <Checkbox
           label="Include deleted"

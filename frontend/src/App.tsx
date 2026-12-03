@@ -14,6 +14,7 @@ import { RunDetailPage } from "./pages/RunDetailPage"
 import { RunsPage } from "./pages/RunsPage"
 import { SettingsPage } from "./pages/SettingsPage"
 import { SourcesPage } from "./pages/SourcesPage"
+import { UsersPage } from "./pages/UsersPage"
 
 function ProtectedRoute({ children }: { children: ReactNode }) {
   const { user, isLoading } = useAuth()
@@ -103,6 +104,14 @@ export function App() {
         element={
           <ProtectedRoute>
             <AuditLogPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/users"
+        element={
+          <ProtectedRoute>
+            <UsersPage />
           </ProtectedRoute>
         }
       />

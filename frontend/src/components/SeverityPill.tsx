@@ -15,13 +15,24 @@ export function SeverityPill({ severity }: { severity: string }) {
   )
 }
 
+const STATUS_COLORS: Record<string, string> = {
+  succeeded: "var(--dw-success)",
+  remediated: "var(--dw-success)",
+  verified_invalid: "var(--dw-success)",
+  enabled: "var(--dw-success)",
+  active: "var(--dw-success)",
+  failed: "var(--dw-danger)",
+  error: "var(--dw-danger)",
+  critical: "var(--dw-danger)",
+  verified_valid: "var(--dw-danger)",
+  warning: "var(--dw-sev-p2)",
+  warn: "var(--dw-sev-p2)",
+  partial: "var(--dw-sev-p2)",
+  info: "var(--dw-sev-info)",
+}
+
 export function StatusPill({ status }: { status: string }) {
-  const color =
-    status === "succeeded" || status === "remediated" || status === "verified_invalid" || status === "enabled"
-      ? "var(--dw-success)"
-      : status === "failed" || status === "verified_valid"
-        ? "var(--dw-danger)"
-        : "var(--dw-text-muted)"
+  const color = STATUS_COLORS[status.toLowerCase()] ?? "var(--dw-text-muted)"
   return (
     <span className="dw-pill" style={{ borderColor: color, color }}>
       {status}

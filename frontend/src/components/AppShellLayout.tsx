@@ -30,6 +30,7 @@ import {
   Shield,
   Sun,
   User,
+  UserCog,
   Users,
 } from "lucide-react"
 import { Link, useLocation, useNavigate } from "react-router-dom"
@@ -37,6 +38,7 @@ import { Link, useLocation, useNavigate } from "react-router-dom"
 import { apiFetch } from "../api/client"
 import type { NotificationOut, OverviewStatsOut, Paginated } from "../api/types"
 import { useAuth } from "../auth/AuthContext"
+import { StatusPill } from "./SeverityPill"
 
 const NAV_ITEMS = [
   { label: "Overview", to: "/", icon: LayoutDashboard },
@@ -45,6 +47,7 @@ const NAV_ITEMS = [
   { label: "Runs", to: "/runs", icon: Activity },
   { label: "Notifications", to: "/notifications", icon: Bell },
   { label: "Sources", to: "/sources", icon: Database },
+  { label: "Users", to: "/users", icon: UserCog },
   { label: "Settings", to: "/settings", icon: Settings },
   { label: "Audit log", to: "/audit", icon: History },
 ]
@@ -84,8 +87,12 @@ export function AppShellLayout({ children }: { children: ReactNode }) {
     await queryClient.invalidateQueries({ queryKey: ["notifications"] })
   }
 
+  const visibleNavItems = NAV_ITEMS.filter(
+    (item) => (item.to !== "/audit" && item.to !== "/users") || isAdmin,
+  )
+
   const spotlightActions: SpotlightActionData[] = [
-    ...NAV_ITEMS.map((item) => ({
+    ...visibleNavItems.map((item) => ({
       id: item.to,
       label: item.label,
       description: `Open ${item.label} view`,
@@ -204,9 +211,12 @@ export function AppShellLayout({ children }: { children: ReactNode }) {
                         <Box key={n.id} className="dw-panel" p="xs">
                           <Group justify="space-between" align="flex-start" wrap="nowrap" gap="xs">
                             <Stack gap={2} style={{ minWidth: 0 }}>
-                              <Text size="xs" fw={600} truncate>
-                                {n.title}
-                              </Text>
+                              <Group gap={6} wrap="nowrap">
+                                <StatusPill status={n.level} />
+                                <Text size="xs" fw={600} truncate>
+                                  {n.title}
+                                </Text>
+                              </Group>
                               <Text size="xs" c="dimmed" lineClamp={2}>
                                 {n.body}
                               </Text>
@@ -244,7 +254,7 @@ export function AppShellLayout({ children }: { children: ReactNode }) {
         <AppShell.Navbar p="xs">
           <Box style={{ display: "flex", flexDirection: "column", justifyContent: "space-between", height: "100%" }}>
             <Box style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-              {NAV_ITEMS.filter((item) => item.to !== "/audit" || isAdmin).map((item) => {
+              {visibleNavItems.map((item) => {
                 const active =
                   item.to === "/" ? location.pathname === "/" : location.pathname.startsWith(item.to)
                 return (

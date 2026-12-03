@@ -1,4 +1,5 @@
 from datetime import UTC, datetime, timedelta
+from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
@@ -19,6 +20,7 @@ from app.api.schemas import (
     ApiKeyOut,
     AuditEventOut,
     CreateApiKeyRequest,
+    CreateUserRequest,
     DayCountOut,
     FindingOut,
     FindingUpdateRequest,
@@ -34,9 +36,10 @@ from app.api.schemas import (
     SoftDeleteRequest,
     SourceCountOut,
     TokenResponse,
+    UpdateUserRequest,
     UserOut,
 )
-from app.db.models import Finding, PipelineRun, Source, User
+from app.db.models import AuditEvent, Finding, PipelineRun, Source, User
 from app.domain.enums import Role
 from app.repositories.protocols import FindingFilter
 from app.repositories.sqlalchemy import (
@@ -45,6 +48,7 @@ from app.repositories.sqlalchemy import (
     SqlAlchemyAuditRepository,
     SqlAlchemyFindingRepository,
     SqlAlchemyScopeRepository,
+    SqlAlchemyUserRepository,
 )
 from app.security.crypto import FernetPasswordCipher
 from app.services.auth_service import AuthService
@@ -183,6 +187,88 @@ async def create_api_key(
     return ApiKeyCreatedOut(id=row.id, name=row.name, scopes=row.scopes, api_key=raw)
 
 
+@router.get("/users", response_model=list[UserOut])
+async def list_users(
+    _user: User = Depends(require_roles(Role.ADMIN, scope="admin")),
+    session: AsyncSession = Depends(get_session),
+) -> list[UserOut]:
+    rows = await SqlAlchemyUserRepository(session).list_users()
+    return [UserOut.model_validate(row) for row in rows]
+
+
+@router.post("/users", response_model=UserOut, status_code=status.HTTP_201_CREATED)
+async def create_user_route(
+    body: CreateUserRequest,
+    admin: User = Depends(require_roles(Role.ADMIN, scope="admin")),
+    session: AsyncSession = Depends(get_session),
+    auth_svc: AuthService = Depends(get_auth_service),
+) -> UserOut:
+    username = body.username.strip()
+    if not username:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Username is required"
+        )
+    try:
+        created = await auth_svc.create_user(username, body.password, body.role)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    await SqlAlchemyAuditRepository(session).add(
+        AuditEvent(
+            actor=admin.username,
+            action="user.created",
+            target_type="user",
+            target_id=created.id,
+            diff={"username": created.username, "role": created.role},
+        )
+    )
+    await session.commit()
+    return UserOut.model_validate(created)
+
+
+@router.patch("/users/{user_id}", response_model=UserOut)
+async def update_user_route(
+    user_id: UUID,
+    body: UpdateUserRequest,
+    admin: User = Depends(require_roles(Role.ADMIN, scope="admin")),
+    session: AsyncSession = Depends(get_session),
+    auth_svc: AuthService = Depends(get_auth_service),
+) -> UserOut:
+    repo = SqlAlchemyUserRepository(session)
+    target = await repo.get_by_id(user_id)
+    if target is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+    if target.id == admin.id:
+        if body.active is False:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot deactivate your own account"
+            )
+        if body.role is not None and body.role != Role.ADMIN:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot demote your own account"
+            )
+    diff: dict[str, str | bool] = {}
+    if body.role is not None and body.role.value != target.role:
+        diff["role"] = body.role.value
+    if body.active is not None and body.active != target.active:
+        diff["active"] = body.active
+    if body.password:
+        diff["password_reset"] = True
+    updated = await auth_svc.update_user(
+        target, role=body.role, active=body.active, password=body.password
+    )
+    await SqlAlchemyAuditRepository(session).add(
+        AuditEvent(
+            actor=admin.username,
+            action="user.updated",
+            target_type="user",
+            target_id=updated.id,
+            diff=diff,
+        )
+    )
+    await session.commit()
+    return UserOut.model_validate(updated)
+
+
 @router.get("/findings", response_model=PaginatedFindingsOut)
 async def list_findings(
     domain: str | None = None,
@@ -193,6 +279,10 @@ async def list_findings(
     severity: str | None = None,
     source_label: str | None = None,
     include_deleted: bool = False,
+    sort_by: Literal[
+        "retrieved_at", "severity", "username", "domain", "verification_status", "source_label"
+    ] = "retrieved_at",
+    sort_dir: Literal["asc", "desc"] = "desc",
     limit: int = Query(default=50, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
     _user: User = Depends(get_current_user),
@@ -207,6 +297,8 @@ async def list_findings(
         severity=severity,
         source_label=source_label,
         include_deleted=include_deleted,
+        sort_by=sort_by,
+        sort_dir=sort_dir,
         limit=limit,
         offset=offset,
     )
@@ -328,12 +420,18 @@ async def restore_finding(
 @router.get("/accounts", response_model=PaginatedAccountsOut)
 async def list_accounts(
     search: str | None = None,
+    sort_by: Literal[
+        "finding_count", "username", "email_domain", "highest_severity", "last_seen_at"
+    ] = "finding_count",
+    sort_dir: Literal["asc", "desc"] = "desc",
     limit: int = Query(default=50, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
     _user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_session),
 ) -> PaginatedAccountsOut:
-    items, total = await SqlAlchemyAccountRepository(session).list_accounts(search, limit, offset)
+    items, total = await SqlAlchemyAccountRepository(session).list_accounts(
+        search, limit, offset, sort_by=sort_by, sort_dir=sort_dir
+    )
     return PaginatedAccountsOut(
         items=[AccountOut.model_validate(x) for x in items],
         total=total,

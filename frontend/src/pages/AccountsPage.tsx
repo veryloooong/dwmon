@@ -1,6 +1,6 @@
 import { useState } from "react"
 import { useQuery } from "@tanstack/react-query"
-import { Group, Stack, Text, TextInput, Title } from "@mantine/core"
+import { Group, NativeSelect, Stack, Text, TextInput, Title } from "@mantine/core"
 import { Link } from "react-router-dom"
 
 import { apiFetch } from "../api/client"
@@ -10,13 +10,30 @@ import { SeverityPill } from "../components/SeverityPill"
 
 const PAGE_LIMIT = 50
 
+const ACCOUNT_SORT_OPTIONS = [
+  { value: "finding_count", label: "Finding count" },
+  { value: "username", label: "Username" },
+  { value: "email_domain", label: "Domain" },
+  { value: "highest_severity", label: "Highest severity" },
+  { value: "last_seen_at", label: "Last seen" },
+]
+
+const SORT_DIR_OPTIONS = [
+  { value: "desc", label: "Descending" },
+  { value: "asc", label: "Ascending" },
+]
+
 export function AccountsPage() {
   const [search, setSearch] = useState("")
+  const [sortBy, setSortBy] = useState("finding_count")
+  const [sortDir, setSortDir] = useState<"asc" | "desc">("desc")
   const [offset, setOffset] = useState(0)
 
   const p = new URLSearchParams()
   p.set("limit", String(PAGE_LIMIT))
   p.set("offset", String(offset))
+  p.set("sort_by", sortBy)
+  p.set("sort_dir", sortDir)
   if (search.trim()) p.set("search", search.trim())
   const qs = `?${p.toString()}`
 
@@ -24,6 +41,18 @@ export function AccountsPage() {
     queryKey: ["accounts", qs],
     queryFn: () => apiFetch<Paginated<AccountOut>>(`/accounts${qs}`),
   })
+
+  const toggleSort = (col: string) => {
+    if (sortBy === col) {
+      setSortDir((prev) => (prev === "asc" ? "desc" : "asc"))
+    } else {
+      setSortBy(col)
+      setSortDir(col === "username" || col === "email_domain" ? "asc" : "desc")
+    }
+    setOffset(0)
+  }
+
+  const arrow = (col: string) => (sortBy === col ? (sortDir === "asc" ? " ↑" : " ↓") : "")
 
   return (
     <Stack gap="sm">
@@ -36,28 +65,62 @@ export function AccountsPage() {
             {data ? `${data.total.toLocaleString()} accounts` : ""}
           </Text>
         </Group>
-        <TextInput
-          placeholder="Search account username..."
-          size="xs"
-          w={260}
-          value={search}
-          onChange={(e) => {
-            setSearch(e.currentTarget.value)
-            setOffset(0)
-          }}
-        />
+        <Group gap="xs" wrap="wrap">
+          <NativeSelect
+            aria-label="Sort accounts by"
+            size="xs"
+            w={150}
+            value={sortBy}
+            data={ACCOUNT_SORT_OPTIONS}
+            onChange={(e) => {
+              setSortBy(e.currentTarget.value)
+              setOffset(0)
+            }}
+          />
+          <NativeSelect
+            aria-label="Account sort order"
+            size="xs"
+            w={120}
+            value={sortDir}
+            data={SORT_DIR_OPTIONS}
+            onChange={(e) => {
+              setSortDir(e.currentTarget.value as "asc" | "desc")
+              setOffset(0)
+            }}
+          />
+          <TextInput
+            placeholder="Search account username..."
+            size="xs"
+            w={240}
+            value={search}
+            onChange={(e) => {
+              setSearch(e.currentTarget.value)
+              setOffset(0)
+            }}
+          />
+        </Group>
       </Group>
 
       <div className="dw-table-wrap">
         <table className="dw-table">
           <thead>
             <tr>
-              <th>Username</th>
-              <th>Domain</th>
+              <th onClick={() => toggleSort("username")} style={{ cursor: "pointer" }}>
+                Username{arrow("username")}
+              </th>
+              <th onClick={() => toggleSort("email_domain")} style={{ cursor: "pointer" }}>
+                Domain{arrow("email_domain")}
+              </th>
               <th>Classification</th>
-              <th>Highest Severity</th>
-              <th>Findings</th>
-              <th>Last Seen</th>
+              <th onClick={() => toggleSort("highest_severity")} style={{ cursor: "pointer" }}>
+                Highest Severity{arrow("highest_severity")}
+              </th>
+              <th onClick={() => toggleSort("finding_count")} style={{ cursor: "pointer" }}>
+                Findings{arrow("finding_count")}
+              </th>
+              <th onClick={() => toggleSort("last_seen_at")} style={{ cursor: "pointer" }}>
+                Last Seen{arrow("last_seen_at")}
+              </th>
             </tr>
           </thead>
           <tbody>

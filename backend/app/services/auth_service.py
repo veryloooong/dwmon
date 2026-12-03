@@ -33,6 +33,22 @@ class AuthService:
         )
         return await self._users.create(user)
 
+    async def update_user(
+        self,
+        user: User,
+        *,
+        role: Role | None = None,
+        active: bool | None = None,
+        password: str | None = None,
+    ) -> User:
+        if role is not None:
+            user.role = role.value
+        if active is not None:
+            user.active = active
+        if password:
+            user.password_hash = self._hasher.hash(password)
+        return await self._users.save(user)
+
     async def authenticate(self, username: str, password: str) -> str | None:
         user = await self._users.get_by_username(username)
         if user is None or not user.active:

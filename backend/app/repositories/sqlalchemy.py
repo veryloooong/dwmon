@@ -31,7 +31,16 @@ class SqlAlchemyUserRepository:
     async def get_by_id(self, user_id: UUID) -> User | None:
         return await self._s.get(User, user_id)
 
+    async def list_users(self) -> list[User]:
+        res = await self._s.execute(select(User).order_by(User.username.asc()))
+        return list(res.scalars().all())
+
     async def create(self, user: User) -> User:
+        self._s.add(user)
+        await self._s.flush()
+        return user
+
+    async def save(self, user: User) -> User:
         self._s.add(user)
         await self._s.flush()
         return user
@@ -84,16 +93,32 @@ class SqlAlchemyAccountRepository:
         res = await self._s.execute(select(Account).where(Account.username_lower == username_lower))
         return res.scalar_one_or_none()
 
-    async def list_accounts(self, search: str | None, limit: int, offset: int) -> tuple[list[Account], int]:
+    async def list_accounts(
+        self,
+        search: str | None,
+        limit: int,
+        offset: int,
+        sort_by: str = "finding_count",
+        sort_dir: str = "desc",
+    ) -> tuple[list[Account], int]:
         stmt = select(Account)
         count_stmt = select(func.count(Account.id))
         if search:
             like = f"%{search.lower()}%"
             stmt = stmt.where(Account.username_lower.like(like))
             count_stmt = count_stmt.where(Account.username_lower.like(like))
+        sort_columns = {
+            "finding_count": Account.finding_count,
+            "username": Account.username_lower,
+            "email_domain": Account.email_domain,
+            "highest_severity": Account.highest_severity,
+            "last_seen_at": Account.last_seen_at,
+        }
+        col = sort_columns.get(sort_by, Account.finding_count)
+        order_expr = col.asc() if sort_dir == "asc" else col.desc()
         total = int((await self._s.execute(count_stmt)).scalar_one())
         res = await self._s.execute(
-            stmt.order_by(Account.finding_count.desc(), Account.username_lower).limit(limit).offset(offset)
+            stmt.order_by(order_expr, Account.username_lower.asc()).limit(limit).offset(offset)
         )
         return list(res.scalars().all()), total
 
@@ -144,8 +169,20 @@ class SqlAlchemyFindingRepository:
             count_stmt = count_stmt.where(cond)
 
         total = int((await self._s.execute(count_stmt)).scalar_one())
+        sort_columns = {
+            "retrieved_at": Finding.retrieved_at,
+            "severity": Finding.severity,
+            "username": Finding.username_lower,
+            "domain": Finding.domain,
+            "verification_status": Finding.verification_status,
+            "source_label": Finding.source_label,
+        }
+        sort_key = getattr(flt, "sort_by", "retrieved_at")
+        sort_dir = getattr(flt, "sort_dir", "desc")
+        col = sort_columns.get(sort_key, Finding.retrieved_at)
+        order_expr = col.asc() if sort_dir == "asc" else col.desc()
         res = await self._s.execute(
-            stmt.order_by(Finding.retrieved_at.desc(), Finding.username_lower)
+            stmt.order_by(order_expr, Finding.username_lower.asc())
             .limit(flt.limit)
             .offset(flt.offset)
         )
