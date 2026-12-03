@@ -266,3 +266,44 @@ test("sources table shows Edit action and telegram form exposes max_gb, keyword 
     config: { channel: "1000000003", max_gb: 2, exclude_filename_keywords: ["cookies", "token", "cards"] },
   })
 })
+
+test("source modal rejects string exclude_filename_keywords and hides telegram_bot in create modal", async ({
+  page,
+  api,
+}) => {
+  const tgSource = {
+    id: "00000000-0000-0000-0000-000000000778",
+    name: "telegram-example-archive-channel",
+    kind: "telegram_channel",
+    queue: "heavy",
+    enabled: true,
+    cron_expr: "5 9 * * *",
+    catch_up: true,
+    config: { channel: "1000000003", max_gb: 2, exclude_filename_keywords: ["cookies"] },
+  }
+  api.stub("GET", "/sources", () => ({ json: [tgSource] }))
+
+  await visit(page, "Sources")
+  await page.getByRole("button", { name: "Edit telegram-example-archive-channel" }).click()
+
+  const dialog = page.getByRole("dialog", { name: "Edit telegram-example-archive-channel" })
+  await dialog.getByRole("tab", { name: "JSON" }).click()
+  await dialog.getByLabel("Source JSON").fill(
+    JSON.stringify({
+      queue: tgSource.queue,
+      enabled: tgSource.enabled,
+      cron_expr: tgSource.cron_expr,
+      catch_up: tgSource.catch_up,
+      config: { channel: "1000000003", exclude_filename_keywords: "token" },
+    }),
+  )
+  await expect(dialog.getByText("config.exclude_filename_keywords must be an array of strings")).toBeVisible()
+  await expect(dialog.getByRole("button", { name: "Save" })).toBeDisabled()
+  await dialog.getByRole("button", { name: "Close" }).click()
+
+  await page.getByRole("button", { name: "New source" }).click()
+  const createDialog = page.getByRole("dialog", { name: "New source" })
+  const kindOptions = await createDialog.getByLabel("Source kind").locator("option").allTextContents()
+  expect(kindOptions).toContain("Telegram channel")
+  expect(kindOptions).not.toContain("Telegram bot")
+})

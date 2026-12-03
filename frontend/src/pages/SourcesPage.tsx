@@ -58,11 +58,6 @@ const SCHEMA_REFERENCE_BY_KIND: Record<string, Array<{ key: string; type: string
     { key: "exclude_filename_keywords", type: "string[]", def: "[]", desc: "Case-insensitive filename substrings to skip before download" },
     { key: "rg_pattern", type: "string", def: "example.com|...", desc: "ripgrep regex applied inside extracted archives" },
   ],
-  telegram_bot: [
-    { key: "channel", type: "string", def: "-", desc: "Bot handle or chat identifier" },
-    { key: "max_gb", type: "number", def: "4", desc: "Skip attachments larger than this size (GB)" },
-    { key: "exclude_filename_keywords", type: "string[]", def: "[]", desc: "Case-insensitive filename substrings to skip" },
-  ],
   web_bs4: [
     { key: "url", type: "string", def: "-", desc: "Target HTTP(S) page URL" },
     { key: "item_selector", type: "string", def: "-", desc: "CSS selector for each record container" },
@@ -163,6 +158,14 @@ export function SourcesPage() {
         parsed.config && typeof parsed.config === "object" && !Array.isArray(parsed.config)
           ? (parsed.config as Record<string, unknown>)
           : draft.config
+      if (
+        nextConfig.exclude_filename_keywords !== undefined &&
+        (!Array.isArray(nextConfig.exclude_filename_keywords) ||
+          !nextConfig.exclude_filename_keywords.every((x) => typeof x === "string"))
+      ) {
+        setJsonError("config.exclude_filename_keywords must be an array of strings")
+        return
+      }
       setDraft({
         queue: typeof parsed.queue === "string" ? parsed.queue : draft.queue,
         enabled: typeof parsed.enabled === "boolean" ? parsed.enabled : draft.enabled,
@@ -191,7 +194,7 @@ export function SourcesPage() {
     setCreateError(null)
     try {
       let config: Record<string, unknown> = {}
-      if (newKind === "telegram_channel" || newKind === "telegram_bot") {
+      if (newKind === "telegram_channel") {
         config = { channel: newChannel.trim(), max_gb: 4, catch_up: true }
       } else if (newKind === "web_bs4") {
         config = {
@@ -337,6 +340,7 @@ export function SourcesPage() {
                           size="compact-xs"
                           variant="subtle"
                           leftSection={<Play size={11} />}
+                          disabled={src.kind === "telegram_bot"}
                           onClick={() => void handleTriggerRun(src.id)}
                         >
                           Run
@@ -365,7 +369,7 @@ export function SourcesPage() {
             <NativeSelect
               label="Source kind"
               value={newKind}
-              data={SOURCE_KINDS.filter((k) => k !== "manual_upload").map((k) => ({
+              data={SOURCE_KINDS.filter((k) => k !== "manual_upload" && k !== "telegram_bot").map((k) => ({
                 value: k,
                 label: SOURCE_KIND_LABELS[k] ?? k,
               }))}
@@ -379,7 +383,7 @@ export function SourcesPage() {
             />
           </Group>
 
-          {(newKind === "telegram_channel" || newKind === "telegram_bot") && (
+          {newKind === "telegram_channel" && (
             <TextInput
               label="Channel"
               placeholder="@channel_or_id"
@@ -493,7 +497,7 @@ export function SourcesPage() {
                       data={["fast", "heavy"]}
                       onChange={(val) => updateDraft({ queue: val ?? "fast" })}
                     />
-                    {editing.kind === "telegram_channel" || editing.kind === "telegram_bot" ? (
+                    {editing.kind === "telegram_channel" ? (
                       <TextInput
                         label="Channel"
                         className="dw-mono"
@@ -512,7 +516,7 @@ export function SourcesPage() {
                       />
                     )}
                   </Group>
-                  {(editing.kind === "telegram_channel" || editing.kind === "telegram_bot") && (
+                  {editing.kind === "telegram_channel" && (
                     <Group grow>
                       <TextInput
                         label="Max file size (GB)"

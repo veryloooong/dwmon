@@ -6,7 +6,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile, status
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_app_settings, get_cipher, get_current_user, get_session, require_roles
@@ -33,6 +33,14 @@ from app.services.retention_service import ArtifactRetentionService
 pipeline_router = APIRouter(prefix="/api/v1")
 
 
+def _validate_source_config(v: dict[str, Any] | None) -> dict[str, Any] | None:
+    if v is not None and "exclude_filename_keywords" in v and v["exclude_filename_keywords"] is not None:
+        val = v["exclude_filename_keywords"]
+        if not isinstance(val, list) or not all(isinstance(x, str) for x in val):
+            raise ValueError("config.exclude_filename_keywords must be a list of strings")
+    return v
+
+
 class SourceCreateRequest(BaseModel):
     name: str = Field(min_length=1, max_length=128)
     kind: SourceKind
@@ -42,6 +50,13 @@ class SourceCreateRequest(BaseModel):
     catch_up: bool = True
     config: dict[str, Any] = Field(default_factory=dict)
 
+    @field_validator("config")
+    @classmethod
+    def check_config(cls, v: dict[str, Any]) -> dict[str, Any]:
+        validated = _validate_source_config(v)
+        assert validated is not None
+        return validated
+
 
 class SourceUpdateRequest(BaseModel):
     queue: str | None = Field(default=None, pattern="^(fast|heavy)$")
@@ -49,6 +64,11 @@ class SourceUpdateRequest(BaseModel):
     cron_expr: str | None = None
     catch_up: bool | None = None
     config: dict[str, Any] | None = None
+
+    @field_validator("config")
+    @classmethod
+    def check_config(cls, v: dict[str, Any] | None) -> dict[str, Any] | None:
+        return _validate_source_config(v)
 
 
 class SourceOut(BaseModel):

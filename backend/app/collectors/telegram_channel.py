@@ -51,6 +51,15 @@ def caption_password(text: str) -> str:
     return m.group(1).strip() if m else ""
 
 
+def parse_exclude_keywords(raw: Any) -> list[str]:
+    """Validate and normalize config.exclude_filename_keywords as a list of strings."""
+    if raw is None:
+        return []
+    if not isinstance(raw, list) or not all(isinstance(k, str) for k in raw):
+        raise ValueError("exclude_filename_keywords must be a list of strings")
+    return [k.strip() for k in raw if k.strip()]
+
+
 def should_skip_filename(fname: str, exclude_keywords: list[str]) -> str | None:
     """Return matching excluded keyword (case-insensitive) if filename should be skipped."""
     lower_name = fname.lower()
@@ -192,9 +201,7 @@ class TelegramChannelCollector:
         catch_up = bool(config.get("catch_up", True))
         max_days = int(config.get("max_catchup_days", 14))
         max_bytes = int(float(config.get("max_gb", 4.0)) * (1024**3))
-        exclude_keywords = [
-            str(k) for k in (config.get("exclude_filename_keywords") or []) if str(k).strip()
-        ]
+        exclude_keywords = parse_exclude_keywords(config.get("exclude_filename_keywords"))
         rg_pattern = str(config.get("rg_pattern") or _DEFAULT_RG_PATTERN)
         scratch_dir = Path(config.get("scratch_dir") or settings.scratch_dir)
 

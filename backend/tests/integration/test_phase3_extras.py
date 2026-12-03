@@ -247,3 +247,68 @@ async def test_findings_and_accounts_support_server_sorting(api_app, api_client,
             assert response.status_code == 200
             assert response.json()["total"] == len(expected)
             assert [item[username_key] for item in response.json()["items"]] == [username]
+
+
+async def test_sources_reject_non_list_exclude_filename_keywords(api_client, login_as):
+    admin_headers = await login_as("admin")
+
+    bad_create = await api_client.post(
+        "/api/v1/sources",
+        headers=admin_headers,
+        json={
+            "name": "bad-tg-kw",
+            "kind": "telegram_channel",
+            "queue": "fast",
+            "enabled": True,
+            "cron_expr": "0 5 * * *",
+            "catch_up": True,
+            "config": {"channel": "@example_channel_1", "exclude_filename_keywords": "token"},
+        },
+    )
+    assert bad_create.status_code == 422
+
+    bad_item_create = await api_client.post(
+        "/api/v1/sources",
+        headers=admin_headers,
+        json={
+            "name": "bad-tg-kw-item",
+            "kind": "telegram_channel",
+            "queue": "fast",
+            "enabled": True,
+            "cron_expr": "0 5 * * *",
+            "catch_up": True,
+            "config": {"channel": "@example_channel_1", "exclude_filename_keywords": ["cookies", 123]},
+        },
+    )
+    assert bad_item_create.status_code == 422
+
+    good_create = await api_client.post(
+        "/api/v1/sources",
+        headers=admin_headers,
+        json={
+            "name": "good-tg-kw",
+            "kind": "telegram_channel",
+            "queue": "fast",
+            "enabled": True,
+            "cron_expr": "0 5 * * *",
+            "catch_up": True,
+            "config": {"channel": "@example_channel_1", "exclude_filename_keywords": ["cookies", "token"]},
+        },
+    )
+    assert good_create.status_code == 201
+    source_id = good_create.json()["id"]
+
+    bad_patch = await api_client.patch(
+        f"/api/v1/sources/{source_id}",
+        headers=admin_headers,
+        json={"config": {"channel": "@example_channel_1", "exclude_filename_keywords": "token"}},
+    )
+    assert bad_patch.status_code == 422
+
+    good_patch = await api_client.patch(
+        f"/api/v1/sources/{source_id}",
+        headers=admin_headers,
+        json={"config": {"channel": "@example_channel_1", "exclude_filename_keywords": ["cards"]}},
+    )
+    assert good_patch.status_code == 200
+    assert good_patch.json()["config"]["exclude_filename_keywords"] == ["cards"]

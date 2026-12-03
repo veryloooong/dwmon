@@ -4,11 +4,17 @@ from types import SimpleNamespace
 from typing import Any
 
 import httpx
+import pytest
 
 from app.collectors.base import parse_ulp_line
 from app.collectors.custom.secretline import SecretlineCollector
 from app.collectors.manual_upload import ManualUploadCollector
-from app.collectors.telegram_channel import TelegramChannelCollector, caption_password, channel_cutoff
+from app.collectors.telegram_channel import (
+    TelegramChannelCollector,
+    caption_password,
+    channel_cutoff,
+    parse_exclude_keywords,
+)
 from app.collectors.web_bs4 import WebBs4Collector
 
 
@@ -360,3 +366,27 @@ async def test_telegram_collect_filters_excluded_filename_keywords(
     assert live_client.downloaded == [204]
     assert live_res.updated_checkpoint is not None
     assert live_res.updated_checkpoint["seen"] == [201, 202, 203, 204]
+
+
+async def test_telegram_collect_rejects_string_exclude_filename_keywords(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="exclude_filename_keywords"):
+        parse_exclude_keywords("token")
+    with pytest.raises(ValueError, match="exclude_filename_keywords"):
+        parse_exclude_keywords(["cookies", 123])  # type: ignore[list-item]
+
+    sess = tmp_path / "tg.session"
+    sess.write_bytes(b"sqlite")
+    collector = TelegramChannelCollector(client_factory=lambda _s, _i, _h: _FakeTelethonClient([]))
+    with pytest.raises(ValueError, match="exclude_filename_keywords"):
+        await collector.collect(
+            config={
+                "channel": "1000000003",
+                "exclude_filename_keywords": "token",
+                "api_id": 12345,
+                "api_hash": "abc",
+                "session_path": str(tmp_path / "tg"),
+                "scratch_dir": str(tmp_path),
+            },
+            checkpoint={},
+            dry_run=True,
+        )
