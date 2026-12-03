@@ -2,10 +2,12 @@ import type { Page } from "@playwright/test"
 
 import { expect, test as base } from "@playwright/test"
 
+import type { FindingOut } from "../../src/api/types"
+
 const timestamp = "2030-01-01T10:00:00Z"
 const accountId = "20000000-0000-4000-8000-000000000001"
 
-export const findings = ["alice", "bob", "carol"].map((name, index) => ({
+export const findings: FindingOut[] = ["alice", "bob", "carol"].map((name, index) => ({
   id: `10000000-0000-4000-8000-00000000000${index + 1}`,
   account_id: accountId,
   domain: "identity.monitored.example",
@@ -87,6 +89,7 @@ export const test = base.extend<{
     const requests: RecordedRequest[] = []
     const unhandled: string[] = []
     const loginToken = "synthetic-ui-session"
+    const currentFindings = findings.map((finding) => ({ ...finding }))
     let currentSource = { ...source }
     let notice = { ...notification }
     let settings = {
@@ -126,13 +129,24 @@ export const test = base.extend<{
         return respond({ id: accountId, username: "fixture-user", role, active: true })
       }
       if (method === "GET" && path === "/findings") {
-        return respond(paginated(findings.filter((finding) =>
-          (!params.get("severity") || finding.severity === params.get("severity"))
+        return respond(paginated(currentFindings.filter((finding) =>
+          (params.get("include_deleted") === "true" || finding.deleted_at === null)
+          && (!params.get("severity") || finding.severity === params.get("severity"))
           && (!params.get("username") || finding.username.includes(params.get("username")!))), params))
       }
-      if (method === "GET" && path.startsWith("/findings/")) {
-        const finding = findings.find((item) => `/findings/${item.id}` === path)
-        if (finding) return respond(finding)
+      const finding = currentFindings.find((item) => `/findings/${item.id}` === path)
+      if (finding) {
+        if (method === "GET") return respond(finding)
+        if (role === "read_only") return respond({ detail: "Insufficient permissions" }, 403)
+        if (method === "PATCH") {
+          Object.assign(finding, body)
+          return respond(finding)
+        }
+        if (method === "DELETE") {
+          if (!body?.reason?.trim()) return respond({ detail: "Soft delete requires a non-empty reason" }, 422)
+          Object.assign(finding, { deleted_at: timestamp, delete_reason: body.reason.trim() })
+          return respond(finding)
+        }
       }
       if (method === "POST" && path === `/findings/${findings[0].id}/reveal`) {
         if (role === "read_only") return respond({ detail: "Insufficient permissions" }, 403)

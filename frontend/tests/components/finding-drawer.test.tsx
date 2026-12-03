@@ -1,23 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react"
-import type { ComponentType } from "react"
-import { afterEach, beforeEach, describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 
-type FixtureFinding = {
-  id: string
-  username: string
-  password_masked: string
-}
-
-type DrawerProps = {
-  finding: FixtureFinding
-  canReveal: boolean
-  onReveal: (id: string) => Promise<string>
-  onClose: () => void
-}
-
-// Keep the suite runnable while the component is pending so it can report a missing component directly.
-const modules = import.meta.glob<{ FindingDrawer: ComponentType<DrawerProps> }>("/src/components/FindingDrawer.tsx")
-let FindingDrawer: ComponentType<DrawerProps>
+import { FindingDrawer } from "../../src/components/FindingDrawer"
 
 const alice = { id: "fixture-alice", username: "alice@monitored.example", password_masked: "Syn*****" }
 const bob = { id: "fixture-bob", username: "bob@monitored.example", password_masked: "Oth*****" }
@@ -25,15 +9,10 @@ const plaintext = "SyntheticRevealMarker"
 
 const getDrawer = () => within(screen.getByRole("dialog", { name: "Finding details" }))
 
-beforeEach(async () => {
-  const load = modules["/src/components/FindingDrawer.tsx"]
-  expect(load, "Phase 3 FindingDrawer component is missing").toBeDefined()
-  const module = await load()
-  expect(module.FindingDrawer, "Export the FindingDrawer component").toBeDefined()
-  FindingDrawer = module.FindingDrawer
+afterEach(() => {
+  cleanup()
+  vi.useRealTimers()
 })
-
-afterEach(cleanup)
 
 describe("finding drawer", () => {
   it("shows a mask and does not request plaintext when it opens", () => {
@@ -84,5 +63,33 @@ describe("finding drawer", () => {
 
     expect(getDrawer().getByText(bob.password_masked)).toBeTruthy()
     expect(getDrawer().queryByText(plaintext)).toBeNull()
+  })
+
+  it("removes the revealed password and copy control after 30 seconds", async () => {
+    vi.useFakeTimers()
+    render(<FindingDrawer finding={alice} canReveal onClose={() => {}} onReveal={async () => plaintext} />)
+
+    await act(async () => {
+      fireEvent.click(getDrawer().getByRole("button", { name: "Reveal password" }))
+    })
+    act(() => vi.advanceTimersByTime(29_999))
+    expect(getDrawer().getByText(plaintext)).toBeTruthy()
+    expect(getDrawer().getByRole("button", { name: "Copy password" })).toBeTruthy()
+
+    act(() => vi.advanceTimersByTime(1))
+    expect(getDrawer().queryByText(plaintext)).toBeNull()
+    expect(getDrawer().queryByRole("button", { name: "Copy password" })).toBeNull()
+    expect(getDrawer().getByText(alice.password_masked)).toBeTruthy()
+  })
+
+  it("keeps the password masked when the reveal request fails", async () => {
+    const rejectReveal = async () => { throw new Error("Insufficient permissions") }
+    render(<FindingDrawer finding={alice} canReveal onClose={() => {}} onReveal={rejectReveal} />)
+
+    fireEvent.click(getDrawer().getByRole("button", { name: "Reveal password" }))
+
+    expect((await getDrawer().findByRole("alert")).textContent).toBe("Insufficient permissions")
+    expect(getDrawer().getByText(alice.password_masked)).toBeTruthy()
+    expect(getDrawer().queryByRole("button", { name: "Copy password" })).toBeNull()
   })
 })

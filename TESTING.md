@@ -11,7 +11,7 @@ uv run --locked pytest -q
 
 The default run covers the Phase 1–2 suite (all passing, including API key scope enforcement on password reveal and Fernet encryption at rest for retained artifacts).
 
-## Phase 3 and the Phase 4 chat UI
+## Phase 3 admin UI
 
 ```sh
 cd frontend
@@ -19,12 +19,19 @@ npm ci
 npm run test:types
 npm test
 npx playwright install chromium
-DWMON_UI_TEST_URL=http://127.0.0.1:5173 npm run test:e2e
 ```
 
-`npm test` runs the Finding Drawer contract in Vitest with Testing Library. The proposed component is the named `FindingDrawer` export at `src/components/FindingDrawer.tsx`. Its tests pass the selected finding, reveal permission, a reveal callback, and a close callback.
+`npm test` runs the Finding Drawer tests in Vitest with Testing Library.
 
-Playwright expects a running frontend and supplies synthetic responses through browser interception. The accessible selectors define the proposed names for the login form, workbench views, and chat controls. `workbench.spec.ts` covers Phase 3 and `assistant.spec.ts` covers the Phase 4 chat drawer. Run either file by passing its name after `npm run test:e2e --`. `DWMON_TEST_CHROMIUM` can point to an existing Chromium executable.
+Start the UI with `npm run dev` in a separate terminal. Playwright exercises the running frontend and intercepts API requests with synthetic responses.
+
+```sh
+npm run test:e2e -- workbench.spec.ts session.spec.ts triage.spec.ts
+```
+
+Set `DWMON_UI_TEST_URL` to target a different local port. Set `DWMON_TEST_CHROMIUM` to use an existing Chromium executable.
+
+Run the Phase 4 chat drawer contract separately with `npm run test:e2e -- assistant.spec.ts`.
 
 ## Phase 4 and 5 backend contracts
 
