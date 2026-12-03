@@ -80,7 +80,10 @@ export function UsersPage() {
     }
   }
 
-  const updateUser = async (id: string, body: { role?: Role; active?: boolean; password?: string }) => {
+  const updateUser = async (
+    id: string,
+    body: { role?: Role; active?: boolean; password?: string },
+  ): Promise<boolean> => {
     setSaving(true)
     setErrorMsg(null)
     try {
@@ -89,8 +92,10 @@ export function UsersPage() {
         body: JSON.stringify(body),
       })
       await queryClient.invalidateQueries({ queryKey: ["users"] })
+      return true
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Update failed")
+      return false
     } finally {
       setSaving(false)
     }
@@ -98,7 +103,8 @@ export function UsersPage() {
 
   const handleResetPassword = async () => {
     if (!resetTarget || resetPassword.length < 8) return
-    await updateUser(resetTarget.id, { password: resetPassword })
+    const ok = await updateUser(resetTarget.id, { password: resetPassword })
+    if (!ok) return
     setResetPassword("")
     setResetTarget(null)
   }
@@ -127,7 +133,7 @@ export function UsersPage() {
         </Button>
       </Group>
 
-      {errorMsg && (
+      {!createOpen && !resetTarget && errorMsg && (
         <Text role="alert" size="xs" c="red">
           {errorMsg}
         </Text>
@@ -258,6 +264,11 @@ export function UsersPage() {
             value={resetPassword}
             onChange={(e) => setResetPassword(e.currentTarget.value)}
           />
+          {errorMsg && (
+            <Text role="alert" size="xs" c="red">
+              {errorMsg}
+            </Text>
+          )}
           <Group justify="flex-end">
             <Button variant="default" onClick={() => setResetTarget(null)}>
               Cancel

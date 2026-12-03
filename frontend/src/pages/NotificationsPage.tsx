@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Box, Button, Checkbox, Group, Stack, Text, Title } from "@mantine/core"
 
@@ -24,6 +24,14 @@ export function NotificationsPage() {
     queryKey: ["notifications", unreadOnly, offset],
     queryFn: () => apiFetch<Paginated<NotificationOut>>(`/notifications${qs}`),
   })
+
+  useEffect(() => {
+    if (!data || offset <= 0) return
+    if (offset >= data.total) {
+      const nextOffset = data.total === 0 ? 0 : Math.floor((data.total - 1) / PAGE_LIMIT) * PAGE_LIMIT
+      setOffset(nextOffset)
+    }
+  }, [data, offset])
 
   const markRead = async (id: string) => {
     await apiFetch(`/notifications/${id}/read`, { method: "PATCH" })
