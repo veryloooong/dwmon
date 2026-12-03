@@ -6,7 +6,6 @@ import {
   Button,
   Group,
   Indicator,
-  Menu,
   NavLink,
   Text,
   Tooltip,
@@ -21,13 +20,13 @@ import {
   FileSearch,
   History,
   LayoutDashboard,
-  LogOut,
   Menu as MenuIcon,
   Moon,
   Search,
   Settings,
   Shield,
   Sun,
+  User,
   Users,
 } from "lucide-react"
 import type { ReactNode } from "react"
@@ -154,49 +153,54 @@ export function AppShellLayout({ children }: { children: ReactNode }) {
                   {colorScheme === "dark" ? <Sun size={16} /> : <Moon size={16} />}
                 </ActionIcon>
               </Tooltip>
-
-              <Menu position="bottom-end">
-                <Menu.Target>
-                  <Button size="xs" variant="subtle" className="dw-mono">
-                    {user?.username ?? "user"} ({user?.role ?? ""})
-                  </Button>
-                </Menu.Target>
-                <Menu.Dropdown>
-                  <Menu.Label>Session</Menu.Label>
-                  {isAdmin && (
-                    <Menu.Item leftSection={<Settings size={14} />} component={Link} to="/settings">
-                      Settings
-                    </Menu.Item>
-                  )}
-                  <Menu.Item leftSection={<LogOut size={14} />} color="red" onClick={logout}>
-                    Sign out
-                  </Menu.Item>
-                </Menu.Dropdown>
-              </Menu>
             </Group>
           </Group>
         </AppShell.Header>
 
         <AppShell.Navbar p="xs">
-          <Box style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-            {NAV_ITEMS.filter((item) => item.to !== "/audit" || isAdmin).map((item) => {
-              const active =
-                item.to === "/" ? location.pathname === "/" : location.pathname.startsWith(item.to)
-              return (
-                <NavLink
-                  key={item.to}
-                  component={Link}
-                  to={item.to}
-                  label={item.label}
-                  leftSection={<item.icon size={15} />}
-                  active={active}
-                  color="cyan"
-                  styles={{
-                    root: { borderRadius: 5, fontSize: 13, fontWeight: active ? 600 : 400 },
-                  }}
-                />
-              )
-            })}
+          <Box style={{ display: "flex", flexDirection: "column", justifyContent: "space-between", height: "100%" }}>
+            <Box style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+              {NAV_ITEMS.filter((item) => item.to !== "/audit" || isAdmin).map((item) => {
+                const active =
+                  item.to === "/" ? location.pathname === "/" : location.pathname.startsWith(item.to)
+                return (
+                  <NavLink
+                    key={item.to}
+                    component={Link}
+                    to={item.to}
+                    label={item.label}
+                    leftSection={<item.icon size={15} />}
+                    active={active}
+                    color="cyan"
+                    styles={{
+                      root: { borderRadius: 5, fontSize: 13, fontWeight: active ? 600 : 400 },
+                    }}
+                  />
+                )
+              })}
+            </Box>
+
+            <Box
+              pt="xs"
+              mt="xs"
+              style={{
+                borderTop: "1px solid var(--dw-border)",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 8,
+              }}
+            >
+              <Group gap={6} wrap="nowrap" style={{ minWidth: 0 }}>
+                <User size={15} style={{ flexShrink: 0, color: "var(--dw-text-muted)" }} />
+                <Text size="xs" fw={500} className="dw-mono" truncate>
+                  {user?.username ?? "user"}
+                </Text>
+              </Group>
+              <Button size="compact-xs" variant="subtle" color="red" onClick={logout} style={{ flexShrink: 0 }}>
+                Sign out
+              </Button>
+            </Box>
           </Box>
         </AppShell.Navbar>
 

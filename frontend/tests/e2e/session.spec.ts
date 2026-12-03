@@ -13,8 +13,7 @@ test("a rejected login reports the error without loading protected data", async 
 
 test("signing out blocks a later visit to a protected URL", async ({ page, api }) => {
   await signIn(page)
-  await page.getByRole("button", { name: "fixture-user (admin)", exact: true }).click()
-  await page.getByRole("menuitem", { name: "Sign out" }).click()
+  await page.getByRole("button", { name: "Sign out" }).click()
   await expect(page).toHaveURL(/\/login$/)
 
   const requestCount = api.requests.length
