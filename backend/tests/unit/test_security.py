@@ -1,3 +1,8 @@
+import json
+import subprocess
+import sys
+from pathlib import Path
+
 import pytest
 from cryptography.fernet import Fernet
 
@@ -68,6 +73,38 @@ def test_settings_resolved_jwt_secret_fails_closed(monkeypatch: pytest.MonkeyPat
         Settings(_env_file=None, dwmon_jwt_secret="a" * 31).resolved_jwt_secret()
     valid = "x" * 32
     assert Settings(_env_file=None, dwmon_jwt_secret=valid).resolved_jwt_secret() == valid
+
+
+def test_uvicorn_entrypoint_requires_jwt_secret(tmp_path: Path) -> None:
+    # A fresh process exercises the same import as Uvicorn without starting a listener.
+    command = [
+        sys.executable,
+        "-c",
+        "from uvicorn.importer import import_from_string; import_from_string('app.main:app')",
+    ]
+    env = {"PYTHONPATH": str(Path(__file__).resolve().parents[2])}
+    missing = subprocess.run(command, cwd=tmp_path, env=env, capture_output=True, text=True, timeout=15)
+    assert missing.returncode != 0
+    assert "DWMON_JWT_SECRET must be set" in missing.stderr
+
+    env["DWMON_JWT_SECRET"] = "synthetic-entrypoint-test-value-32"
+    configured = subprocess.run(command, cwd=tmp_path, env=env, capture_output=True, text=True, timeout=15)
+    assert configured.returncode == 0, configured.stderr
+
+
+def test_export_openapi_does_not_require_runtime_jwt_secret(tmp_path: Path) -> None:
+    # Schema generation must work from a checkout without a deployment .env file.
+    output = tmp_path / "openapi.json"
+    result = subprocess.run(
+        [sys.executable, "-c", "from app.cli import app; app()", "export-openapi", "--out", str(output)],
+        cwd=tmp_path,
+        env={"PYTHONPATH": str(Path(__file__).resolve().parents[2])},
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "/api/v1/auth/login" in json.loads(output.read_text(encoding="utf-8"))["paths"]
 
 
 def test_api_key_service_hashes_and_verifies() -> None:
