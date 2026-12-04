@@ -88,31 +88,31 @@ _ACTIVE_TG_CHANNELS: dict[str, dict[str, object]] = {
         "name": "telegram-example_channel_1",
         "channel": "@example_channel_1",
         "queue": "fast",
-        "cron_expr": "0 9 * * *",
+        "cron_expr": "0 5 * * *",
     },
     "1000000002": {
         "name": "telegram-example_channel_2",
         "channel": "@example_channel_2",
         "queue": "fast",
-        "cron_expr": "0 9 * * *",
+        "cron_expr": "0 5 * * *",
     },
     "2375961275": {
         "name": "telegram-crackedstatusupdate",
         "channel": "@crackedstatusupdate",
         "queue": "fast",
-        "cron_expr": "0 9 * * *",
+        "cron_expr": "0 5 * * *",
     },
     "3772462137": {
         "name": "telegram-ultimateXcIoud",
         "channel": "@ultimateXcIoud",
         "queue": "fast",
-        "cron_expr": "0 9 * * *",
+        "cron_expr": "0 5 * * *",
     },
     "1000000003": {
         "name": "telegram-example-archive-channel",
         "channel": "1000000003",
         "queue": "heavy",
-        "cron_expr": "5 9 * * *",
+        "cron_expr": "30 5 * * *",
         "max_gb": 2,
         "exclude_filename_keywords": ["cookies", "token", "cards"],
     },
@@ -148,7 +148,7 @@ def import_checkpoints(
                         kind="secretline",
                         queue="fast",
                         enabled=True,
-                        cron_expr="5 5 * * *",
+                        cron_expr="0 5 * * *",
                         catch_up=True,
                         config={"base_url": "https://secretline.top"},
                         checkpoint=checkpoint,
@@ -157,10 +157,10 @@ def import_checkpoints(
                     await repo.create(src)
                 else:
                     src.queue = "fast"
-                    src.cron_expr = "5 5 * * *"
+                    src.cron_expr = "0 5 * * *"
                     src.checkpoint = checkpoint
                     await repo.save(src)
-                typer.echo(f"Imported secretline checkpoint: {len(seen_ids)} file_ids (next schedule 05:05 UTC)")
+                typer.echo(f"Imported secretline checkpoint: {len(seen_ids)} file_ids (next schedule 05:00 UTC)")
 
             if tg_daily_json is not None:
                 prog = json.loads(tg_daily_json.read_text(encoding="utf-8"))
