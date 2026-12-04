@@ -96,18 +96,6 @@ _ACTIVE_TG_CHANNELS: dict[str, dict[str, object]] = {
         "queue": "fast",
         "cron_expr": "0 5 * * *",
     },
-    "2375961275": {
-        "name": "telegram-crackedstatusupdate",
-        "channel": "@crackedstatusupdate",
-        "queue": "fast",
-        "cron_expr": "0 5 * * *",
-    },
-    "3772462137": {
-        "name": "telegram-ultimateXcIoud",
-        "channel": "@ultimateXcIoud",
-        "queue": "fast",
-        "cron_expr": "0 5 * * *",
-    },
     "1000000003": {
         "name": "telegram-example-archive-channel",
         "channel": "1000000003",

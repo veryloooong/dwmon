@@ -20,8 +20,8 @@
 - [x] Encrypted raw artifact retention (`ArtifactRetentionService`, `*.enc` at `0o600` via Fernet, immediate discard above `max_mb`, TTL purge cron)
 - [x] SIEM event publishers (`DwmonEventMapper`, `EcsEventMapper`, `OcsfEventMapper`, `RedisStreamPublisher`, `WebhookPublisher`, never emitting plaintext passwords)
 - [x] Async workers (`worker-fast` with `3600s` timeout, `worker-heavy` with `21600s` timeout) and cron `scheduler` with deterministic `_job_id` deduplication
-- [x] Live shadow-mode checkpoint import (`dwmon import-checkpoints`: `secretline-free` + 4 fast Telegram channels @ `05:00 UTC`, heavy `telegram-example-archive-channel` @ `05:30 UTC`); `secretline-free` live parity confirmed (`14/14` matched rows)
-- [ ] Verify remaining Telegram channel parity (`example_channel_2`, `ultimateXcIoud`, `example-archive-channel`) after resuming stopped workers (`secretline-free` `14/14`, `telegram-example_channel_1` `6/6`, and `telegram-crackedstatusupdate` `0/0` confirmed; `scheduler`, `worker-fast`, and `worker-heavy` currently stopped per user request)
+- [x] Live shadow-mode checkpoint import (`dwmon import-checkpoints`: `secretline-free` + 2 fast Telegram channels @ `05:00 UTC`, heavy `telegram-example-archive-channel` @ `05:30 UTC`); `secretline-free` live parity confirmed (`14/14` matched rows)
+- [ ] Verify remaining Telegram channel parity (`example_channel_2`, `example-archive-channel`) after resuming stopped workers (`secretline-free` `14/14` and `telegram-example_channel_1` `6/6` confirmed; `crackedstatusupdate` and `ultimateXcIoud` removed; `scheduler`, `worker-fast`, and `worker-heavy` currently stopped per user request)
 - [ ] Cut over after parity sign-off: rebuild & start stopped `scheduler`, `worker-fast`, and `worker-heavy` on the `05:00 UTC` (`secretline-free` + fast TG) / `05:30 UTC` (`telegram-example-archive-channel`) schedules (legacy host `dark-web-monitoring.timer` / `dark-web-monitoring.service` already disabled and removed from systemd)
 
 ## Phase 3 — Admin Web UI
