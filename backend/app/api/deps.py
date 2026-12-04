@@ -78,13 +78,15 @@ async def get_current_user(
     return user
 
 
-def require_roles(*allowed: Role, scope: str | None = None) -> Callable:
+def require_roles(*allowed: Role, scope: str | tuple[str, ...] | None = None) -> Callable:
+    allowed_scopes = (scope,) if isinstance(scope, str) else tuple(scope or ())
+
     async def _guard(request: Request, user: User = Depends(get_current_user)) -> User:
         if Role(user.role) not in allowed:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Insufficient permissions")
         api_key_scopes = getattr(request.state, "api_key_scopes", None)
         if api_key_scopes is not None:
-            if "*" not in api_key_scopes and (scope is None or scope not in api_key_scopes):
+            if not allowed_scopes or not any(s in api_key_scopes for s in allowed_scopes):
                 raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Insufficient API key scope")
         return user
 

@@ -1,9 +1,14 @@
+from datetime import UTC, datetime
 from uuid import UUID
 
 from app.db.models import ApiKey, User
 from app.domain.enums import Role
 from app.repositories.protocols import ApiKeyRepository, UserRepository
 from app.security.auth import ApiKeyService, JwtTokenProvider, PasswordHasher
+
+ALLOWED_API_KEY_SCOPES = frozenset(
+    {"findings:read", "findings:reveal", "findings:write", "exports:read", "admin"}
+)
 
 
 class AuthService:
@@ -62,13 +67,18 @@ class AuthService:
         user_id: UUID,
         name: str,
         scopes: list[str] | None = None,
+        expires_at: datetime | None = None,
     ) -> tuple[str, ApiKey]:
+        resolved_scopes = ["findings:read"] if scopes is None else list(dict.fromkeys(scopes))
+        if not resolved_scopes or any(s not in ALLOWED_API_KEY_SCOPES for s in resolved_scopes):
+            raise ValueError(f"API key scopes must be a non-empty subset of {sorted(ALLOWED_API_KEY_SCOPES)}")
         raw_key, key_hash = ApiKeyService.generate_key()
         row = ApiKey(
             user_id=user_id,
             name=name,
             key_hash=key_hash,
-            scopes=scopes or ["findings:read"],
+            scopes=resolved_scopes,
+            expires_at=expires_at,
         )
         created = await self._api_keys.create(row)
         return raw_key, created
@@ -78,6 +88,10 @@ class AuthService:
         row = await self._api_keys.get_by_hash(key_hash)
         if row is None:
             return None
+        if row.expires_at is not None:
+            exp = row.expires_at if row.expires_at.tzinfo is not None else row.expires_at.replace(tzinfo=UTC)
+            if exp <= datetime.now(UTC):
+                return None
         user = await self._users.get_by_id(row.user_id)
         if user is None or not user.active:
             return None

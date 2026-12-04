@@ -1,10 +1,11 @@
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from typing import Any
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.domain.enums import Role, Severity, VerificationStatus
+from app.services.auth_service import ALLOWED_API_KEY_SCOPES
 
 
 class LoginRequest(BaseModel):
@@ -40,6 +41,27 @@ class UpdateUserRequest(BaseModel):
 class CreateApiKeyRequest(BaseModel):
     name: str = Field(min_length=1, max_length=128)
     scopes: list[str] = Field(default_factory=lambda: ["findings:read"])
+    expires_at: datetime | None = None
+
+    @field_validator("scopes")
+    @classmethod
+    def check_scopes(cls, v: list[str]) -> list[str]:
+        if not v:
+            raise ValueError("scopes must contain at least one allowed scope")
+        invalid = [s for s in v if s not in ALLOWED_API_KEY_SCOPES]
+        if invalid:
+            raise ValueError(f"Unsupported API key scope(s): {', '.join(invalid)}")
+        return list(dict.fromkeys(v))
+
+    @field_validator("expires_at")
+    @classmethod
+    def check_expires_at(cls, v: datetime | None) -> datetime | None:
+        if v is not None:
+            exp = v if v.tzinfo is not None else v.replace(tzinfo=UTC)
+            if exp <= datetime.now(UTC):
+                raise ValueError("expires_at must be in the future")
+            return exp
+        return v
 
 
 class ApiKeyCreatedOut(BaseModel):
@@ -47,6 +69,7 @@ class ApiKeyCreatedOut(BaseModel):
     name: str
     scopes: list[str]
     api_key: str
+    expires_at: datetime | None = None
 
 
 class ApiKeyOut(BaseModel):
@@ -55,6 +78,7 @@ class ApiKeyOut(BaseModel):
     name: str
     scopes: list[str]
     created_at: datetime
+    expires_at: datetime | None = None
 
 
 class FindingOut(BaseModel):

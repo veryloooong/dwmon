@@ -9,7 +9,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_app_settings, get_cipher, get_current_user, get_session, require_roles
+from app.api.deps import get_app_settings, get_cipher, get_session, require_roles
 from app.collectors.base import CollectorRegistry
 from app.config import Settings
 from app.db.models import Source, User
@@ -176,7 +176,7 @@ def _has_admin_config_access(request: Request, user: User) -> bool:
     if user.role != Role.ADMIN.value:
         return False
     api_key_scopes = getattr(request.state, "api_key_scopes", None)
-    if api_key_scopes is not None and "admin" not in api_key_scopes and "*" not in api_key_scopes:
+    if api_key_scopes is not None and "admin" not in api_key_scopes:
         return False
     return True
 
@@ -204,7 +204,7 @@ def _serialize_source(src: Source, include_config: bool) -> SourceOut:
 @pipeline_router.get("/sources", response_model=list[SourceOut])
 async def list_sources(
     request: Request,
-    user: User = Depends(get_current_user),
+    user: User = Depends(require_roles(Role.ADMIN, Role.ANALYST, Role.READ_ONLY, scope=("findings:read", "admin"))),
     session: AsyncSession = Depends(get_session),
 ) -> list[SourceOut]:
     rows = await SqlAlchemySourceRepository(session).list_sources()
@@ -304,7 +304,7 @@ async def list_runs(
     source_id: UUID | None = None,
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
-    _user: User = Depends(get_current_user),
+    _user: User = Depends(require_roles(Role.ADMIN, Role.ANALYST, Role.READ_ONLY, scope=("findings:read", "admin"))),
     session: AsyncSession = Depends(get_session),
 ) -> PaginatedRunsOut:
     items, total = await SqlAlchemyRunRepository(session).list_runs(source_id=source_id, limit=limit, offset=offset)
@@ -319,7 +319,7 @@ async def list_runs(
 @pipeline_router.get("/runs/{run_id}/stages", response_model=list[RunStageOut])
 async def list_run_stages(
     run_id: UUID,
-    _user: User = Depends(get_current_user),
+    _user: User = Depends(require_roles(Role.ADMIN, Role.ANALYST, Role.READ_ONLY, scope=("findings:read", "admin"))),
     session: AsyncSession = Depends(get_session),
 ) -> list[RunStageOut]:
     stages = await SqlAlchemyRunRepository(session).list_stages(run_id)
@@ -329,7 +329,7 @@ async def list_run_stages(
 @pipeline_router.get("/runs/{run_id}/logs")
 async def stream_run_logs(
     run_id: UUID,
-    _user: User = Depends(get_current_user),
+    _user: User = Depends(require_roles(Role.ADMIN, Role.ANALYST, Role.READ_ONLY, scope=("findings:read", "admin"))),
     session: AsyncSession = Depends(get_session),
 ) -> StreamingResponse:
     run_repo = SqlAlchemyRunRepository(session)
@@ -352,7 +352,7 @@ async def list_notifications(
     unread_only: bool = False,
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
-    _user: User = Depends(get_current_user),
+    _user: User = Depends(require_roles(Role.ADMIN, Role.ANALYST, Role.READ_ONLY, scope=("findings:read", "admin"))),
     session: AsyncSession = Depends(get_session),
 ) -> PaginatedNotificationsOut:
     items, total = await SqlAlchemyNotificationRepository(session).list_notifications(
@@ -369,7 +369,7 @@ async def list_notifications(
 @pipeline_router.patch("/notifications/{notification_id}/read", response_model=NotificationOut)
 async def mark_notification_read(
     notification_id: UUID,
-    _user: User = Depends(get_current_user),
+    _user: User = Depends(require_roles(Role.ADMIN, Role.ANALYST, Role.READ_ONLY, scope=("findings:write", "admin"))),
     session: AsyncSession = Depends(get_session),
 ) -> NotificationOut:
     row = await SqlAlchemyNotificationRepository(session).mark_read(notification_id)

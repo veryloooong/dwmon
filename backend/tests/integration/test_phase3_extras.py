@@ -392,3 +392,62 @@ async def test_list_sources_redacts_config_for_non_admin_and_non_admin_api_keys(
     assert admin_row["config"]["headers"] == "***REDACTED***"
     assert "secret_hash_val" not in admin_resp.text
     assert "topsecret" not in admin_resp.text
+
+
+async def test_api_key_scope_allowlist_enforcement_expiry_and_revocation(api_app, api_client, login_as):
+    from app.db.models import ApiKey
+
+    admin_headers = await login_as("admin")
+
+    # Wildcard and unknown scopes must be rejected.
+    for bad_scopes in (["*"], ["findings:read", "*"], ["bogus:scope"], []):
+        resp = await api_client.post(
+            "/api/v1/auth/api-keys",
+            headers=admin_headers,
+            json={"name": "bad-scope-key", "scopes": bad_scopes},
+        )
+        assert resp.status_code == 422
+
+    # exports:read key must be denied on findings/accounts/settings/runs read routes.
+    export_key_resp = await api_client.post(
+        "/api/v1/auth/api-keys",
+        headers=admin_headers,
+        json={"name": "export-only", "scopes": ["exports:read"]},
+    )
+    assert export_key_resp.status_code == 201
+    export_headers = {"Authorization": f"Bearer {export_key_resp.json()['api_key']}"}
+    for denied_path in ("/api/v1/findings", "/api/v1/accounts", "/api/v1/settings", "/api/v1/runs"):
+        assert (await api_client.get(denied_path, headers=export_headers)).status_code == 403
+
+    # findings:read key can read findings but cannot read admin settings.
+    read_key_resp = await api_client.post(
+        "/api/v1/auth/api-keys",
+        headers=admin_headers,
+        json={"name": "read-only-key", "scopes": ["findings:read"]},
+    )
+    assert read_key_resp.status_code == 201
+    read_key_id = read_key_resp.json()["id"]
+    read_headers = {"Authorization": f"Bearer {read_key_resp.json()['api_key']}"}
+    assert (await api_client.get("/api/v1/findings", headers=read_headers)).status_code == 200
+    assert (await api_client.get("/api/v1/settings", headers=read_headers)).status_code == 403
+
+    # Expired key must be rejected with 401.
+    async with api_app.state.session_factory() as session:
+        row = await session.get(ApiKey, UUID(read_key_id))
+        assert row is not None
+        row.expires_at = datetime.now(UTC) - timedelta(minutes=1)
+        await session.commit()
+    assert (await api_client.get("/api/v1/auth/me", headers=read_headers)).status_code == 401
+
+    # Revoking a live key via DELETE immediately invalidates it and writes an audit event.
+    export_key_id = export_key_resp.json()["id"]
+    assert (await api_client.get("/api/v1/auth/me", headers=export_headers)).status_code == 200
+    revoked = await api_client.delete(f"/api/v1/auth/api-keys/{export_key_id}", headers=admin_headers)
+    assert revoked.status_code == 204
+    assert (await api_client.get("/api/v1/auth/me", headers=export_headers)).status_code == 401
+
+    audit = await api_client.get("/api/v1/audit", headers=admin_headers)
+    assert any(
+        e["action"] == "api_key.revoked" and e["target_id"] == export_key_id
+        for e in audit.json()["items"]
+    )

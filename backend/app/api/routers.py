@@ -66,7 +66,7 @@ async def health() -> dict[str, str]:
 
 @router.get("/overview/stats", response_model=OverviewStatsOut)
 async def get_overview_stats(
-    _user: User = Depends(get_current_user),
+    _user: User = Depends(require_roles(Role.ADMIN, Role.ANALYST, Role.READ_ONLY, scope=("findings:read", "admin"))),
     session: AsyncSession = Depends(get_session),
 ) -> OverviewStatsOut:
     now = datetime.now(UTC)
@@ -182,9 +182,33 @@ async def create_api_key(
     session: AsyncSession = Depends(get_session),
     auth_svc: AuthService = Depends(get_auth_service),
 ) -> ApiKeyCreatedOut:
-    raw, row = await auth_svc.create_api_key(user.id, body.name, body.scopes)
+    raw, row = await auth_svc.create_api_key(user.id, body.name, body.scopes, expires_at=body.expires_at)
     await session.commit()
-    return ApiKeyCreatedOut(id=row.id, name=row.name, scopes=row.scopes, api_key=raw)
+    return ApiKeyCreatedOut(id=row.id, name=row.name, scopes=row.scopes, api_key=raw, expires_at=row.expires_at)
+
+
+@router.delete("/auth/api-keys/{key_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def revoke_api_key(
+    key_id: UUID,
+    user: User = Depends(require_roles(Role.ADMIN, scope="admin")),
+    session: AsyncSession = Depends(get_session),
+) -> Response:
+    repo = SqlAlchemyApiKeyRepository(session)
+    row = await repo.get_by_id(key_id)
+    if row is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="API key not found")
+    await repo.delete(row)
+    await SqlAlchemyAuditRepository(session).add(
+        AuditEvent(
+            actor=user.username,
+            action="api_key.revoked",
+            target_type="api_key",
+            target_id=key_id,
+            diff={"name": row.name},
+        )
+    )
+    await session.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.get("/users", response_model=list[UserOut])
@@ -285,7 +309,14 @@ async def list_findings(
     sort_dir: Literal["asc", "desc"] = "desc",
     limit: int = Query(default=50, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
-    _user: User = Depends(get_current_user),
+    _user: User = Depends(
+        require_roles(
+            Role.ADMIN,
+            Role.ANALYST,
+            Role.READ_ONLY,
+            scope=("findings:read", "findings:reveal", "findings:write", "admin"),
+        )
+    ),
     session: AsyncSession = Depends(get_session),
 ) -> PaginatedFindingsOut:
     flt = FindingFilter(
@@ -314,7 +345,14 @@ async def list_findings(
 @router.get("/findings/{finding_id}", response_model=FindingOut)
 async def get_finding(
     finding_id: UUID,
-    _user: User = Depends(get_current_user),
+    _user: User = Depends(
+        require_roles(
+            Role.ADMIN,
+            Role.ANALYST,
+            Role.READ_ONLY,
+            scope=("findings:read", "findings:reveal", "findings:write", "admin"),
+        )
+    ),
     session: AsyncSession = Depends(get_session),
 ) -> FindingOut:
     row = await SqlAlchemyFindingRepository(session).get_by_id(finding_id)
@@ -426,7 +464,7 @@ async def list_accounts(
     sort_dir: Literal["asc", "desc"] = "desc",
     limit: int = Query(default=50, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
-    _user: User = Depends(get_current_user),
+    _user: User = Depends(require_roles(Role.ADMIN, Role.ANALYST, Role.READ_ONLY, scope=("findings:read", "admin"))),
     session: AsyncSession = Depends(get_session),
 ) -> PaginatedAccountsOut:
     items, total = await SqlAlchemyAccountRepository(session).list_accounts(
@@ -443,7 +481,7 @@ async def list_accounts(
 @router.get("/accounts/{account_id}", response_model=AccountDetailOut)
 async def get_account(
     account_id: UUID,
-    _user: User = Depends(get_current_user),
+    _user: User = Depends(require_roles(Role.ADMIN, Role.ANALYST, Role.READ_ONLY, scope=("findings:read", "admin"))),
     session: AsyncSession = Depends(get_session),
 ) -> AccountDetailOut:
     acc = await SqlAlchemyAccountRepository(session).get_by_id(account_id)
@@ -458,7 +496,7 @@ async def get_account(
 
 @router.get("/settings", response_model=ScopeSettingsOut)
 async def get_settings_route(
-    _user: User = Depends(get_current_user),
+    _user: User = Depends(require_roles(Role.ADMIN, Role.ANALYST, Role.READ_ONLY, scope="admin")),
     session: AsyncSession = Depends(get_session),
 ) -> ScopeSettingsOut:
     rule = await SqlAlchemyScopeRepository(session).get_or_create_default()

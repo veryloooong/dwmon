@@ -50,6 +50,9 @@ class SqlAlchemyApiKeyRepository:
     def __init__(self, session: AsyncSession) -> None:
         self._s = session
 
+    async def get_by_id(self, key_id: UUID) -> ApiKey | None:
+        return await self._s.get(ApiKey, key_id)
+
     async def get_by_hash(self, key_hash: str) -> ApiKey | None:
         res = await self._s.execute(select(ApiKey).where(ApiKey.key_hash == key_hash))
         return res.scalar_one_or_none()
@@ -62,6 +65,10 @@ class SqlAlchemyApiKeyRepository:
         self._s.add(api_key)
         await self._s.flush()
         return api_key
+
+    async def delete(self, api_key: ApiKey) -> None:
+        await self._s.delete(api_key)
+        await self._s.flush()
 
 
 class SqlAlchemyScopeRepository:
