@@ -1,3 +1,5 @@
+from datetime import datetime
+
 import httpx
 import pytest
 
@@ -45,6 +47,9 @@ async def test_rest_source_maps_a_json_response_into_saved_findings(api_app, api
     assert executed.status_code == 200
     assert executed.json()["status"] == "succeeded"
     assert calls == [("GET", TARGET_URL)]
+    listed = await api_client.get("/api/v1/sources", headers=headers)
+    saved_source = next(item for item in listed.json() if item["id"] == source["id"])
+    assert datetime.strptime(saved_source["checkpoint"]["last_run"], "%Y-%m-%d %H:%M:%S")
 
     findings = await api_client.get("/api/v1/findings", headers=headers, params={"username": "synthetic-rest"})
     assert findings.status_code == 200

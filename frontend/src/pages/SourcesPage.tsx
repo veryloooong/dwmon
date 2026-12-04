@@ -19,7 +19,6 @@ import { Play, Plus, Upload } from "lucide-react"
 import { useNavigate } from "react-router-dom"
 
 import { apiFetch } from "../api/client"
-import { SOURCE_KINDS } from "../api/enums.generated"
 import type { PipelineRunOut, RunStageOut, SourceOut } from "../api/types"
 import { useAuth } from "../auth/AuthContext"
 import { OathnetUploadModal } from "../components/OathnetUploadModal"
@@ -47,6 +46,28 @@ const SOURCE_KIND_LABELS: Record<string, string> = {
   rest_api: "REST API",
   manual_upload: "Manual upload",
 }
+const CREATE_SOURCE_KINDS = ["telegram_channel", "web_bs4", "rest_api"] as const
+
+function objectValue(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : null
+}
+
+function formatCollectionSchema(config: Record<string, unknown>) {
+  return JSON.stringify({ records_path: config.records_path ?? "", fields: config.fields ?? {} }, null, 2)
+}
+
+function parseCollectionSchema(text: string): Record<string, unknown> {
+  const schema = objectValue(JSON.parse(text))
+  const fields = objectValue(schema?.fields)
+  if (typeof schema?.records_path !== "string" || !schema.records_path.trim() ||
+    typeof fields?.domain !== "string" || !fields.domain.trim() ||
+    typeof fields.username !== "string" || !fields.username.trim()) {
+    throw new Error("Enter a records path and map domain and username")
+  }
+  return { records_path: schema.records_path, fields }
+}
 
 const SCHEMA_REFERENCE_BY_KIND: Record<string, Array<{ key: string; type: string; def: string; desc: string }>> = {
   telegram_channel: [
@@ -59,14 +80,15 @@ const SCHEMA_REFERENCE_BY_KIND: Record<string, Array<{ key: string; type: string
     { key: "rg_pattern", type: "string", def: "example.com|...", desc: "ripgrep regex applied inside extracted archives" },
   ],
   web_bs4: [
-    { key: "url", type: "string", def: "-", desc: "Target HTTP(S) page URL" },
+    { key: "base_url", type: "string", def: "-", desc: "Target HTTP(S) page URL" },
     { key: "item_selector", type: "string", def: "-", desc: "CSS selector for each record container" },
-    { key: "lines_selector", type: "string", def: "-", desc: "CSS selector for credential lines inside item" },
+    { key: "fields.lines", type: "string", def: "-", desc: "CSS selector for credential lines inside item" },
     { key: "source_label", type: "string", def: "source name", desc: "Override emitted finding source_label" },
   ],
   rest_api: [
-    { key: "base_url", type: "string", def: "-", desc: "Upstream API base URL" },
     { key: "url", type: "string", def: "-", desc: "Target endpoint URL" },
+    { key: "records_path", type: "string", def: "-", desc: "Dotted path to the JSON records array" },
+    { key: "fields", type: "object", def: "-", desc: "Map observation fields to dotted record paths. Domain and username are required." },
   ],
 }
 
@@ -97,6 +119,7 @@ export function SourcesPage() {
   const [newBaseUrl, setNewBaseUrl] = useState("")
   const [newItemSelector, setNewItemSelector] = useState("")
   const [newLinesSelector, setNewLinesSelector] = useState("")
+  const [newCollectionSchema, setNewCollectionSchema] = useState(() => formatCollectionSchema({}))
   const [createError, setCreateError] = useState<string | null>(null)
   const [creating, setCreating] = useState(false)
 
@@ -105,6 +128,9 @@ export function SourcesPage() {
   const [draft, setDraft] = useState<SourceDraft | null>(null)
   const [jsonText, setJsonText] = useState("")
   const [jsonError, setJsonError] = useState<string | null>(null)
+  const [collectionSchema, setCollectionSchema] = useState("")
+  const [collectionSchemaError, setCollectionSchemaError] = useState<string | null>(null)
+  const [importError, setImportError] = useState<string | null>(null)
   const [editorTab, setEditorTab] = useState<string | null>("form")
   const [statusMsg, setStatusMsg] = useState<string | null>(null)
   const [excludeKeywordsText, setExcludeKeywordsText] = useState("")
@@ -127,6 +153,9 @@ export function SourcesPage() {
     setDraft(initial)
     setJsonText(JSON.stringify(initial, null, 2))
     setJsonError(null)
+    setCollectionSchema(formatCollectionSchema(initial.config))
+    setCollectionSchemaError(null)
+    setImportError(null)
     setEditorTab("form")
     setStatusMsg(null)
     const rawKeywords = src.config?.exclude_filename_keywords
@@ -173,6 +202,8 @@ export function SourcesPage() {
         catch_up: typeof parsed.catch_up === "boolean" ? parsed.catch_up : draft.catch_up,
         config: nextConfig,
       })
+      setCollectionSchema(formatCollectionSchema(nextConfig))
+      setCollectionSchemaError(null)
       if (Array.isArray(nextConfig.exclude_filename_keywords)) {
         setExcludeKeywordsText(nextConfig.exclude_filename_keywords.map(String).join(", "))
       } else {
@@ -181,6 +212,36 @@ export function SourcesPage() {
       setJsonError(null)
     } catch {
       setJsonError("Invalid JSON syntax")
+    }
+  }
+
+  const updateCollectionSchema = (value: string) => {
+    setCollectionSchema(value)
+    if (!draft) return
+    try {
+      const schema = parseCollectionSchema(value)
+      updateDraft({ config: { ...draft.config, ...schema } })
+      setCollectionSchemaError(null)
+    } catch (err) {
+      setCollectionSchemaError(err instanceof SyntaxError ? "Invalid JSON syntax" : "Enter a records path and map domain and username")
+    }
+  }
+
+  const importScraperConfig = async (file: File) => {
+    setImportError(null)
+    try {
+      const config = objectValue(JSON.parse(await file.text()))
+      const fields = objectValue(config?.fields)
+      if (!config || typeof config.base_url !== "string" || !config.base_url.trim() ||
+        typeof config.item_selector !== "string" || !config.item_selector.trim() || !fields ||
+        Object.values(fields).some((selector) => typeof selector !== "string" || !selector.trim()) ||
+        !(fields.lines || (fields.domain && fields.username))) {
+        setImportError("Expected a Web HTML config with base_url, item_selector, and CSS field selectors")
+        return
+      }
+      updateDraft({ config })
+    } catch {
+      setImportError("Could not read the scraper config as JSON")
     }
   }
 
@@ -203,7 +264,7 @@ export function SourcesPage() {
           fields: { lines: newLinesSelector.trim() },
         }
       } else if (newKind === "rest_api") {
-        config = { base_url: newBaseUrl.trim() }
+        config = { url: newBaseUrl.trim(), ...parseCollectionSchema(newCollectionSchema) }
       }
       await apiFetch<SourceOut>("/sources", {
         method: "POST",
@@ -224,6 +285,7 @@ export function SourcesPage() {
       setNewBaseUrl("")
       setNewItemSelector("")
       setNewLinesSelector("")
+      setNewCollectionSchema(formatCollectionSchema({}))
     } catch (err) {
       setCreateError(err instanceof Error ? err.message : "Failed to create source")
     } finally {
@@ -257,7 +319,7 @@ export function SourcesPage() {
   }
 
   const handleSave = async () => {
-    if (!editing || !draft || jsonError) return
+    if (!editing || !draft || jsonError || collectionSchemaError) return
     setSaving(true)
     setStatusMsg(null)
     try {
@@ -369,7 +431,7 @@ export function SourcesPage() {
             <NativeSelect
               label="Source kind"
               value={newKind}
-              data={SOURCE_KINDS.filter((k) => k !== "manual_upload" && k !== "telegram_bot").map((k) => ({
+              data={CREATE_SOURCE_KINDS.map((k) => ({
                 value: k,
                 label: SOURCE_KIND_LABELS[k] ?? k,
               }))}
@@ -418,12 +480,21 @@ export function SourcesPage() {
           )}
 
           {newKind === "rest_api" && (
-            <TextInput
-              label="Target URL"
-              placeholder="https://api.example.invalid"
-              value={newBaseUrl}
-              onChange={(e) => setNewBaseUrl(e.currentTarget.value)}
-            />
+            <>
+              <TextInput
+                label="Target URL"
+                placeholder="https://api.example.invalid"
+                value={newBaseUrl}
+                onChange={(e) => setNewBaseUrl(e.currentTarget.value)}
+              />
+              <Textarea
+                label="Collection schema"
+                value={newCollectionSchema}
+                onChange={(e) => setNewCollectionSchema(e.currentTarget.value)}
+                className="dw-mono"
+                minRows={5}
+              />
+            </>
           )}
 
           <TextInput
@@ -509,10 +580,10 @@ export function SourcesPage() {
                     ) : (
                       <TextInput
                         label="Target URL"
-                        value={typeof draft.config.url === "string" ? draft.config.url : ""}
-                        onChange={(e) =>
-                          updateDraft({ config: { ...draft.config, url: e.currentTarget.value } })
-                        }
+                        value={String(draft.config[editing.kind === "rest_api" ? "url" : "base_url"] ?? "")}
+                        onChange={(e) => updateDraft({ config: {
+                          ...draft.config, [editing.kind === "rest_api" ? "url" : "base_url"]: e.currentTarget.value,
+                        } })}
                       />
                     )}
                   </Group>
@@ -563,6 +634,47 @@ export function SourcesPage() {
                         }}
                       />
                     </Group>
+                  )}
+                  {editing.kind === "web_bs4" && (
+                    <>
+                      <Group grow>
+                        <TextInput
+                          label="Item selector"
+                          value={String(draft.config.item_selector ?? "")}
+                          onChange={(e) => updateDraft({ config: { ...draft.config, item_selector: e.currentTarget.value } })}
+                        />
+                        <TextInput
+                          label="Lines selector"
+                          value={String(objectValue(draft.config.fields)?.lines ?? "")}
+                          onChange={(e) => updateDraft({ config: {
+                            ...draft.config, fields: { ...objectValue(draft.config.fields), lines: e.currentTarget.value },
+                          } })}
+                        />
+                      </Group>
+                      <label>
+                        <Text component="span" size="sm" fw={500} display="block">Import scraper config</Text>
+                        <input
+                          type="file"
+                          accept=".json,application/json"
+                          onChange={(e) => {
+                            const file = e.currentTarget.files?.[0]
+                            e.currentTarget.value = ""
+                            if (file) void importScraperConfig(file)
+                          }}
+                        />
+                      </label>
+                      {importError && <Text size="xs" c="red" role="alert">{importError}</Text>}
+                    </>
+                  )}
+                  {editing.kind === "rest_api" && (
+                    <Textarea
+                      label="Collection schema"
+                      value={collectionSchema}
+                      onChange={(e) => updateCollectionSchema(e.currentTarget.value)}
+                      error={collectionSchemaError}
+                      className="dw-mono"
+                      minRows={5}
+                    />
                   )}
                   <Group>
                     <Switch
@@ -729,7 +841,7 @@ export function SourcesPage() {
                 <Button variant="subtle" onClick={() => setEditing(null)}>
                   Close
                 </Button>
-                <Button color="cyan" onClick={() => void handleSave()} loading={saving} disabled={Boolean(jsonError)}>
+                <Button color="cyan" onClick={() => void handleSave()} loading={saving} disabled={Boolean(jsonError || collectionSchemaError)}>
                   Save
                 </Button>
               </Group>

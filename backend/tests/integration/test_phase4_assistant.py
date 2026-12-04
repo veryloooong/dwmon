@@ -195,7 +195,7 @@ def draft_collector(api_app):
     class FixtureCollector:
         kind = "telegram_channel"
 
-        async def collect(self, config, checkpoint, dry_run=False):
+        async def collect(self, config, checkpoint, dry_run=False, *, scope):
             calls.append((config, checkpoint, dry_run))
             return CollectorResult(observations=[RawObservation(
                 domain="identity.monitored.example",

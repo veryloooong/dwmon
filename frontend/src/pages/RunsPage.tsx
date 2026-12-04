@@ -23,6 +23,7 @@ export function RunsPage() {
   const { data: runsData, isLoading } = useQuery({
     queryKey: ["runs", qs],
     queryFn: () => apiFetch<Paginated<PipelineRunOut>>(`/runs${qs}`),
+    refetchInterval: 15_000,
   })
 
   const { data: sources } = useQuery({

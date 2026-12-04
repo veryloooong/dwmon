@@ -16,14 +16,19 @@ from typing import Any
 
 from bs4 import BeautifulSoup
 
-from app.collectors.base import CollectorResult, RawObservation, parse_ulp_line
+from app.collectors.base import (
+    CollectionScope,
+    CollectorResult,
+    RawObservation,
+    parse_ulp_line,
+    scan_scope_lines,
+)
 from app.config import get_settings
 from app.domain.classifiers import matches_scope_target
 
 _BASE_URL = "https://secretline.top"
 _USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36"
 _DEFAULT_MAX_BYTES = 2 * 1024 * 1024 * 1024
-_DEFAULT_RG_PATTERN = r"(example\.com|example\.org|example\.net)"
 
 
 class SecretlineCollector:
@@ -96,6 +101,8 @@ class SecretlineCollector:
         lines: list[str],
         dump_title: str,
         file_id: str,
+        *,
+        scope: CollectionScope,
     ) -> list[RawObservation]:
         observations: list[RawObservation] = []
         label = dump_title.strip() or file_id
@@ -104,7 +111,7 @@ class SecretlineCollector:
             if not parsed:
                 continue
             host, username, password = parsed
-            if not matches_scope_target(host, username):
+            if not matches_scope_target(host, username, scope.company_domains, scope.exclusion_patterns):
                 continue
             observations.append(
                 RawObservation(
@@ -228,11 +235,12 @@ class SecretlineCollector:
         config: dict[str, Any],
         checkpoint: dict[str, Any],
         dry_run: bool,
+        scope: CollectionScope,
     ) -> CollectorResult:
         base_url = str(config.get("base_url") or _BASE_URL).rstrip("/")
         scratch_dir = Path(config.get("scratch_dir") or get_settings().scratch_dir)
         max_bytes = int(config.get("max_bytes", _DEFAULT_MAX_BYTES))
-        rg_pattern = str(config.get("rg_pattern") or _DEFAULT_RG_PATTERN)
+        rg_pattern = str(config.get("rg_pattern") or "")
         page_delay = float(config.get("page_delay_sec", 1.5))
         item_delay = float(config.get("item_delay_sec", 3.0))
 
@@ -318,9 +326,8 @@ class SecretlineCollector:
                     seen_list.append(fid)
                     continue
 
-                rg = subprocess.run(["rg", "-i", "-N", "--no-heading", rg_pattern, str(dest)], capture_output=True, text=True)
-                lines = [ln for ln in rg.stdout.splitlines() if ln.strip()]
-                parsed_obs = self.parse_hit_lines(lines, dump_title=title, file_id=fid)
+                lines = scan_scope_lines(dest, scope, rg_pattern)
+                parsed_obs = self.parse_hit_lines(lines, dump_title=title, file_id=fid, scope=scope)
                 observations.extend(parsed_obs)
                 seen_list.append(fid)
                 scanned += 1
@@ -347,5 +354,7 @@ class SecretlineCollector:
         config: dict[str, Any],
         checkpoint: dict[str, Any],
         dry_run: bool = False,
+        *,
+        scope: CollectionScope,
     ) -> CollectorResult:
-        return await asyncio.to_thread(self._collect_sync, config, checkpoint, dry_run)
+        return await asyncio.to_thread(self._collect_sync, config, checkpoint, dry_run, scope)

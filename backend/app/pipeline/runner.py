@@ -1,11 +1,12 @@
+from asyncio import CancelledError
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.collectors.base import CollectorRegistry, CollectorResult, RawObservation
-from app.db.models import Account, Finding, PipelineRun, RunStage
+from app.collectors.base import CollectionScope, CollectorRegistry, CollectorResult, RawObservation
+from app.db.models import Account, Finding, PipelineRun, RunStage, ScopeRule, Source
 from app.domain.classifiers import (
     build_dedupe_key,
     classify_identity,
@@ -21,6 +22,7 @@ from app.domain.enums import (
     PasswordStatus,
     RunStatus,
     Severity,
+    SourceKind,
     StageName,
     StageStatus,
     VerificationStatus,
@@ -85,6 +87,8 @@ class PipelineRunner:
         trigger: str = "manual",
         dry_run: bool = False,
         config_override: dict[str, Any] | None = None,
+        *,
+        report_progress: bool = False,
     ) -> PipelineRun:
         source = await self._sources.get_by_id(source_id)
         if source is None:
@@ -98,18 +102,45 @@ class PipelineRunner:
                 metrics={},
             )
         )
-        await self._session.flush()
-
         cfg = {**source.config, **(config_override or {})}
         rule = await self._scope.get_or_create_default()
-        company_domains = tuple(rule.company_domains)
-        exclusions = tuple(rule.exclusion_patterns)
+        fetch_stage = await self._start_stage(run.id, StageName.FETCH)
+        run_id = run.id
+        if report_progress:
+            await self._session.commit()
+
+        try:
+            result = await self._execute(source, run, fetch_stage, rule, cfg, dry_run)
+            if report_progress:
+                await self._session.commit()
+            return result
+        except (Exception, CancelledError):
+            if report_progress:
+                await self._session.rollback()
+                await self._fail_interrupted_run(run_id)
+            raise
+
+    async def _fail_interrupted_run(self, run_id: UUID) -> None:
+        run = await self._runs.get_run(run_id)
+        if run is None or run.status != RunStatus.RUNNING.value:
+            return
+        run.status = RunStatus.FAILED.value
+        run.finished_at = datetime.now(UTC)
+        run.error_summary = "Run interrupted before completion"
+        for stage in await self._runs.list_stages(run_id):
+            if stage.status == StageStatus.RUNNING.value:
+                await self._finish_stage(stage, StageStatus.FAILED, {}, run.error_summary)
+        await self._session.commit()
+
+    async def _execute(
+        self, source: Source, run: PipelineRun, fetch_stage: RunStage, rule: ScopeRule, cfg: dict[str, Any], dry_run: bool,
+    ) -> PipelineRun:
+        scope = CollectionScope(tuple(rule.company_domains), tuple(rule.exclusion_patterns))
 
         # Stage 1: FETCH
-        fetch_stage = await self._start_stage(run.id, StageName.FETCH)
         try:
             plugin = self._registry.get(source.kind)
-            col_res: CollectorResult = await plugin.collect(cfg, dict(source.checkpoint), dry_run=dry_run)
+            col_res: CollectorResult = await plugin.collect(cfg, dict(source.checkpoint), dry_run=dry_run, scope=scope)
             retained_ids: list[UUID] = []
             if not dry_run:
                 for art in col_res.artifacts:
@@ -153,7 +184,7 @@ class PipelineRunner:
             if not norm_dom or not obs.username:
                 rejected += 1
                 continue
-            if is_excluded_match(norm_dom, obs.username, exclusions):
+            if is_excluded_match(norm_dom, obs.username, scope.exclusion_patterns):
                 rejected += 1
                 continue
             dedupe_key = build_dedupe_key(
@@ -185,8 +216,8 @@ class PipelineRunner:
                 continue
 
             pw_stat = password_status(obs.password)
-            ic = classify_identity(norm_dom, obs.username, company_domains)
-            sev = classify_severity(ic, pw_stat, norm_dom)
+            ic = classify_identity(norm_dom, obs.username, scope.company_domains)
+            sev = classify_severity(ic, pw_stat, norm_dom, scope.company_domains)
             hibp_count: int | None = None
             if pw_stat == PasswordStatus.LEAKED:
                 try:
@@ -280,7 +311,8 @@ class PipelineRunner:
                 }
                 for obs, norm_dom, _src_url, _dk in accepted[:20]
             ]
-        if not dry_run:
+        publish_output = not dry_run and source.kind != SourceKind.MANUAL_UPLOAD.value
+        if publish_output:
             for f in created_findings:
                 dto = FindingEventDTO(
                     id=f.id,
@@ -319,11 +351,12 @@ class PipelineRunner:
                 rule.output_settings,
             )
 
+        published_count = len(created_findings) if publish_output else 0
         await self._finish_stage(
             out_stage,
             StageStatus.SUCCEEDED,
-            metrics={"published": len(created_findings)},
-            log_excerpt=f"published={len(created_findings)}",
+            metrics={"published": published_count},
+            log_excerpt=f"published={published_count}",
         )
 
         run.status = RunStatus.SUCCEEDED.value

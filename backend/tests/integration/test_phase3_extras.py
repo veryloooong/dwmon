@@ -394,6 +394,32 @@ async def test_list_sources_redacts_config_for_non_admin_and_non_admin_api_keys(
     assert "topsecret" not in admin_resp.text
 
 
+async def test_edit_web_source_preserves_redacted_configuration(api_app, api_client, login_as):
+    from app.repositories.sqlalchemy import SqlAlchemySourceRepository
+
+    headers = await login_as("admin")
+    config = {
+        "base_url": "https://collection.example.invalid",
+        "item_selector": "article",
+        "fields": {"domain": ".domain", "username": ".user", "password": ".password"},
+        "headers": {"X-Probe": "fixture"},
+    }
+    create = await api_client.post("/api/v1/sources", headers=headers, json={
+        "name": "synthetic-web-edit", "kind": "web_bs4", "config": config,
+    })
+    assert create.status_code == 201
+    source = create.json()
+    edit = await api_client.patch(f"/api/v1/sources/{source['id']}", headers=headers, json={
+        "config": {**source["config"], "base_url": "https://updated.example.invalid"},
+    })
+    assert edit.status_code == 200
+    assert edit.json()["config"]["headers"] == "***REDACTED***"
+    async with api_app.state.session_factory() as session:
+        saved = await SqlAlchemySourceRepository(session).get_by_name("synthetic-web-edit")
+        assert saved is not None
+        assert saved.config == {**config, "base_url": "https://updated.example.invalid"}
+
+
 async def test_api_key_scope_allowlist_enforcement_expiry_and_revocation(api_app, api_client, login_as):
     from app.db.models import ApiKey
 

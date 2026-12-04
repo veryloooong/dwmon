@@ -118,7 +118,7 @@ class MigrationService:
             uname_lower = username.lower()
             edom = email_domain(username)
             ic = classify_identity(norm_domain, username, company_domains)
-            sev = classify_severity(ic, pw_stat, norm_domain)
+            sev = classify_severity(ic, pw_stat, norm_domain, company_domains)
 
             acc = account_cache.get(uname_lower)
             if acc is None:

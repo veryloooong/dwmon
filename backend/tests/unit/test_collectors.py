@@ -6,7 +6,7 @@ from typing import Any
 import httpx
 import pytest
 
-from app.collectors.base import parse_ulp_line
+from app.collectors.base import CollectionScope, parse_ulp_line
 from app.collectors.custom.secretline import SecretlineCollector
 from app.collectors.manual_upload import ManualUploadCollector
 from app.collectors.telegram_channel import (
@@ -16,6 +16,21 @@ from app.collectors.telegram_channel import (
     parse_exclude_keywords,
 )
 from app.collectors.web_bs4 import WebBs4Collector
+from app.domain.classifiers import DEFAULT_COMPANY_DOMAINS, DEFAULT_EXCLUSION_PATTERNS
+
+DEFAULT_SCOPE = CollectionScope(DEFAULT_COMPANY_DOMAINS, DEFAULT_EXCLUSION_PATTERNS)
+CUSTOM_SCOPE = CollectionScope(("subsidiary.test",), (r"excluded@",))
+
+
+def _write_scope_fixture(path: Path) -> None:
+    path.write_text(
+        "https://portal.subsidiary.test/login:match@subsidiary.test:fixture-pass\n"
+        "https://external.test/login:remote@subsidiary.test:fixture-pass\n"
+        "https://portal.subsidiary.test/login:excluded@subsidiary.test:fixture-pass\n"
+        "https://identity.monitored.example/login:removed@monitored.example:fixture-pass\n"
+        "https://external.test/login:other@external.test:subsidiary.test\n",
+        encoding="utf-8",
+    )
 
 
 def test_parse_ulp_line() -> None:
@@ -62,6 +77,7 @@ async def test_web_bs4_collector_parses_cards_and_skips_vip() -> None:
             "source_label": "WebBS4: example",
         },
         checkpoint={},
+        scope=DEFAULT_SCOPE,
     )
     await client.aclose()
 
@@ -70,6 +86,8 @@ async def test_web_bs4_collector_parses_cards_and_skips_vip() -> None:
     assert res.observations[0].username == "alice@monitored.example"
     assert res.observations[0].password == "StrongPass99"
     assert res.observations[0].raw_source_file == "Daily Dump 1"
+    assert res.updated_checkpoint is not None
+    assert datetime.strptime(res.updated_checkpoint["last_run"], "%Y-%m-%d %H:%M:%S")
 
 
 def test_manual_upload_oathnet_html_parser() -> None:
@@ -142,7 +160,7 @@ def test_secretline_extract_mirrors_and_parse_hit_lines() -> None:
         "https://unrelated.example.com/login:bob@gmail.com:monitored_in_password",
         "https://falsematch1.example/login:alice@falsematch1.example:Pass123",
     ]
-    obs = SecretlineCollector.parse_hit_lines(lines, dump_title="Daily Mix #1", file_id="f100")
+    obs = SecretlineCollector.parse_hit_lines(lines, dump_title="Daily Mix #1", file_id="f100", scope=DEFAULT_SCOPE)
     assert len(obs) == 1
     assert obs[0].domain == "identity.monitored.example"
     assert obs[0].username == "alice@monitored.example"
@@ -191,6 +209,7 @@ async def test_secretline_collect_dry_run_skips_vip_and_seen(tmp_path: Path) -> 
         config={"base_url": "https://secretline.top", "scratch_dir": str(tmp_path)},
         checkpoint={"seen_ids": ["seen1"]},
         dry_run=True,
+        scope=DEFAULT_SCOPE,
     )
     assert res.observations == []
     assert res.updated_checkpoint is None
@@ -198,6 +217,27 @@ async def test_secretline_collect_dry_run_skips_vip_and_seen(tmp_path: Path) -> 
     assert res.metrics["targets"] == 1
     # Dry run never fetches /file/ or /like/file/
     assert opener.calls == ["https://secretline.top/?page=1"]
+
+
+async def test_secretline_scans_and_filters_with_configured_scope(tmp_path: Path) -> None:
+    base_url = "https://secretline.test"
+    opener = _FakeSecretlineOpener({
+        f"{base_url}/?page=1": '<div class="file-item" data-file-id="fixture"><a class="view-file-btn">Free</a></div>',
+        f"{base_url}/file/fixture": '<a href="https://pixeldrain.com/u/abcd1234">Mirror</a>',
+    })
+
+    def download_fixture(_mirrors, dest, _max_bytes):
+        _write_scope_fixture(dest)
+        return True
+
+    collector = SecretlineCollector(opener_factory=lambda *_args: opener, downloader=download_fixture)
+    result = await collector.collect(
+        config={"base_url": base_url, "scratch_dir": str(tmp_path), "item_delay_sec": 0, "rg_pattern": "monitored"},
+        checkpoint={},
+        scope=CUSTOM_SCOPE,
+    )
+
+    assert [obs.username for obs in result.observations] == ["match@subsidiary.test", "remote@subsidiary.test"]
 
 
 def test_telegram_extract_and_scan_filters_scope_and_cleans_up(tmp_path: Path) -> None:
@@ -214,6 +254,7 @@ def test_telegram_extract_and_scan_filters_scope_and_cleans_up(tmp_path: Path) -
         channel_label="example_channel_1",
         msg_date=date(2026, 12, 2),
         msg_id=42,
+        scope=DEFAULT_SCOPE,
     )
     assert len(obs) == 1
     assert obs[0].domain == "identity.monitored.example"
@@ -298,6 +339,7 @@ async def test_telegram_collect_dry_run_with_mock_client(tmp_path: Path) -> None
         },
         checkpoint={"seen": [100], "last_run": (now - timedelta(hours=24)).strftime("%Y-%m-%d %H:%M:%S")},
         dry_run=True,
+        scope=DEFAULT_SCOPE,
     )
     assert res.observations == []
     assert res.updated_checkpoint is None
@@ -307,9 +349,7 @@ async def test_telegram_collect_dry_run_with_mock_client(tmp_path: Path) -> None
     assert fake_client.disconnected is True
 
 
-async def test_telegram_collect_filters_excluded_filename_keywords(
-    tmp_path: Path, monkeypatch
-) -> None:
+async def test_telegram_collect_filters_excluded_filename_keywords(tmp_path: Path) -> None:
     sess = tmp_path / "tg.session"
     sess.write_bytes(b"sqlite")
     now = datetime.now(UTC)
@@ -348,24 +388,31 @@ async def test_telegram_collect_filters_excluded_filename_keywords(
         "api_hash": "abc",
         "session_path": str(tmp_path / "tg"),
         "scratch_dir": str(tmp_path),
+        "rg_pattern": "monitored",
     }
 
     dry_client = _FakeTelethonClient(msgs)
     collector = TelegramChannelCollector(client_factory=lambda _s, _i, _h: dry_client)
-    dry_res = await collector.collect(config=base_cfg, checkpoint={}, dry_run=True)
+    dry_res = await collector.collect(config=base_cfg, checkpoint={}, dry_run=True, scope=CUSTOM_SCOPE)
     assert dry_res.metrics["filtered"] == 3
     assert dry_res.metrics["candidates"] == 1
     assert dry_client.downloaded == []
 
-    monkeypatch.setattr(TelegramChannelCollector, "extract_and_scan", lambda *_a, **_kw: [])
-    live_client = _FakeTelethonClient(msgs)
+    class FixtureClient(_FakeTelethonClient):
+        async def download_media(self, msg, file: str) -> str:
+            path = await super().download_media(msg, file)
+            _write_scope_fixture(Path(path))
+            return path
+
+    live_client = FixtureClient(msgs)
     live_collector = TelegramChannelCollector(client_factory=lambda _s, _i, _h: live_client)
-    live_res = await live_collector.collect(config=base_cfg, checkpoint={}, dry_run=False)
+    live_res = await live_collector.collect(config=base_cfg, checkpoint={}, scope=CUSTOM_SCOPE)
     assert live_res.metrics["filtered"] == 3
     assert live_res.metrics["downloaded"] == 1
     assert live_client.downloaded == [204]
     assert live_res.updated_checkpoint is not None
     assert live_res.updated_checkpoint["seen"] == [201, 202, 203, 204]
+    assert [obs.username for obs in live_res.observations] == ["match@subsidiary.test", "remote@subsidiary.test"]
 
 
 async def test_telegram_collect_rejects_string_exclude_filename_keywords(tmp_path: Path) -> None:
@@ -389,6 +436,7 @@ async def test_telegram_collect_rejects_string_exclude_filename_keywords(tmp_pat
             },
             checkpoint={},
             dry_run=True,
+            scope=DEFAULT_SCOPE,
         )
 
 

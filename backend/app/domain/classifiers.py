@@ -43,7 +43,7 @@ def is_company_host(host: str, company_domains: Iterable[str]) -> bool:
     return any(clean == dom or clean.endswith(f".{dom}") for dom in (d.lower() for d in company_domains))
 
 
-def is_third_party(username: str, company_domains: Iterable[str] = DEFAULT_COMPANY_DOMAINS) -> bool:
+def is_third_party(username: str, company_domains: Iterable[str]) -> bool:
     """Exact parity with canonical workbook builder: non-company email domain."""
     dom = email_domain(username)
     return bool(dom) and dom not in {d.lower() for d in company_domains}
@@ -96,20 +96,15 @@ def is_excluded_match(
 def matches_scope_target(
     host: str,
     username: str,
-    company_domains: Iterable[str] = DEFAULT_COMPANY_DOMAINS,
-    exclusion_patterns: Iterable[str] = DEFAULT_EXCLUSION_PATTERNS,
+    company_domains: Iterable[str],
+    exclusion_patterns: Iterable[str],
 ) -> bool:
     """Return True if host or username matches monitored scope rules (excludes password-only hits)."""
     clean_host = host.strip().lower().strip(".")
     if is_excluded_match(clean_host, username, exclusion_patterns):
         return False
     domains_tuple = tuple(d.lower() for d in company_domains)
-    edom = email_domain(username)
-    if is_company_host(clean_host, domains_tuple):
-        return True
-    if edom and (edom in domains_tuple or _is_tenant_variant(edom, set(domains_tuple))):
-        return True
-    return False
+    return is_company_host(clean_host, domains_tuple) or email_domain(username) in domains_tuple
 
 
 def normalize_domain_and_url(raw_domain: str, existing_url: str | None) -> tuple[str, str | None]:
@@ -166,6 +161,7 @@ def classify_severity(
     identity_class: IdentityClass,
     pw_status: PasswordStatus,
     domain: str,
+    company_domains: Iterable[str],
 ) -> Severity:
     """Assign initial severity; confirmed validity stays P2+ until IAM proof."""
     if pw_status == PasswordStatus.NONE:
@@ -173,7 +169,7 @@ def classify_severity(
     if pw_status == PasswordStatus.PARTIAL:
         return Severity.P3
     if identity_class in (IdentityClass.COMPANY_EMAIL, IdentityClass.COMPANY_LOCAL):
-        if SENSITIVE_HOST_RE.search(domain) or is_company_host(domain, DEFAULT_COMPANY_DOMAINS):
+        if SENSITIVE_HOST_RE.search(domain) or is_company_host(domain, company_domains):
             return Severity.P1_CANDIDATE
         return Severity.P2
     if identity_class == IdentityClass.TENANT_VARIANT:

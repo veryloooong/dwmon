@@ -37,6 +37,7 @@ export function RunDetailPage() {
     queryKey: ["run-stages", runId],
     queryFn: () => apiFetch<RunStageOut[]>(`/runs/${runId}/stages`),
     enabled: Boolean(runId),
+    refetchInterval: (query) => query.state.data?.some((stage) => stage.status === "running") ? 15_000 : false,
   })
 
   useEffect(() => {

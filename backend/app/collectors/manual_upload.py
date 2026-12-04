@@ -4,7 +4,7 @@ from typing import Any
 
 from bs4 import BeautifulSoup
 
-from app.collectors.base import CollectorResult, FetchArtifact, RawObservation, parse_ulp_line
+from app.collectors.base import CollectionScope, CollectorResult, FetchArtifact, RawObservation
 from app.domain.classifiers import normalize_domain_and_url
 
 _HEX64_RE = re.compile(r"\b([0-9a-fA-F]{64})\b")
@@ -22,13 +22,15 @@ def _parse_date(text: str) -> date | None:
 
 
 class ManualUploadCollector:
-    """Offline parser for saved OathNet HTML pages and ULP text dumps."""
+    """Offline parser for saved OathNet HTML results pages."""
 
     kind = "manual_upload"
 
     @staticmethod
     def parse_oathnet_html(html: str, filename: str = "oathnet_upload.html") -> list[RawObservation]:
         soup = BeautifulSoup(html, "lxml")
+        if soup.select_one("[data-stealer-results]") is None:
+            raise ValueError("OathNet results container missing")
         cards = soup.select("[data-stealer-results] [data-log-index]")
         observations: list[RawObservation] = []
 
@@ -81,38 +83,27 @@ class ManualUploadCollector:
             )
         return observations
 
+    @classmethod
+    def prepare_upload(cls, content: bytes, filename: str, uploaded_by: str) -> CollectorResult:
+        observations = cls.parse_oathnet_html(content.decode("utf-8", errors="ignore"), filename)
+        for observation in observations:
+            observation.metadata["uploaded_by"] = uploaded_by
+        return CollectorResult(
+            observations=observations,
+            artifacts=[FetchArtifact(filename=filename, content=content, content_type="text/html")],
+            logs=[f"parsed {len(observations)} observations"],
+            metrics={"observations": len(observations)},
+        )
+
     async def collect(
         self,
         config: dict[str, Any],
         checkpoint: dict[str, Any],
         dry_run: bool = False,
+        *,
+        scope: CollectionScope,
     ) -> CollectorResult:
-        filename = str(config.get("filename") or "upload.html")
-        raw_bytes: bytes = config["content_bytes"]
-        text = raw_bytes.decode("utf-8", errors="ignore")
-
-        if filename.lower().endswith(".html") or "data-stealer-results" in text:
-            observations = self.parse_oathnet_html(text, filename=filename)
-        else:
-            observations = []
-            for ln in text.splitlines():
-                parsed = parse_ulp_line(ln)
-                if parsed:
-                    host, user, pw = parsed
-                    observations.append(
-                        RawObservation(
-                            domain=host,
-                            login_host=host,
-                            username=user,
-                            password=pw,
-                            source_label=str(config.get("source_label") or "Manual: ulp upload"),
-                            raw_source_file=filename,
-                        )
-                    )
-
-        return CollectorResult(
-            observations=observations,
-            artifacts=[FetchArtifact(filename=filename, content=raw_bytes, content_type="text/html")],
-            logs=[f"parsed {len(observations)} observations from {filename}"],
-            metrics={"observations": len(observations)},
-        )
+        upload = config.get("upload")
+        if not isinstance(upload, CollectorResult):
+            raise ValueError("Manual upload requires a validated OathNet HTML file")
+        return upload

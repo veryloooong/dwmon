@@ -21,8 +21,10 @@
 - [x] SIEM event publishers (`DwmonEventMapper`, `EcsEventMapper`, `OcsfEventMapper`, `RedisStreamPublisher`, `WebhookPublisher`, never emitting plaintext passwords)
 - [x] Async workers (`worker-fast` with `3600s` timeout, `worker-heavy` with `21600s` timeout) and cron `scheduler` with deterministic `_job_id` deduplication
 - [x] Live shadow-mode checkpoint import (`dwmon import-checkpoints`: `secretline-free` + 2 fast Telegram channels @ `05:00 UTC`, heavy `telegram-example-archive-channel` @ `05:30 UTC`); `secretline-free` live parity confirmed (`14/14` matched rows)
-- [ ] Verify remaining Telegram channel parity (`example_channel_2`, `example-archive-channel`) after resuming stopped workers (`secretline-free` `14/14` and `telegram-example_channel_1` `6/6` confirmed; `crackedstatusupdate` and `ultimateXcIoud` removed; `scheduler`, `worker-fast`, and `worker-heavy` currently stopped per user request)
-- [ ] Cut over after parity sign-off: rebuild & start stopped `scheduler`, `worker-fast`, and `worker-heavy` on the `05:00 UTC` (`secretline-free` + fast TG) / `05:30 UTC` (`telegram-example-archive-channel`) schedules (legacy host `dark-web-monitoring.timer` / `dark-web-monitoring.service` already disabled and removed from systemd)
+- [x] Verify configured production schedules. `secretline-free` and the two fast Telegram sources are enabled at `05:00 UTC`. `telegram-example-archive-channel` is enabled at `05:30 UTC`.
+- [x] Accept Telegram parity for `example_channel_2` and `example-archive-channel` by assumption, per owner direction on 2026-12-04. The legacy and new `example_channel_2` runs both yielded zero in the available evidence. `example-archive-channel` had legacy rows and no completed new run available for comparison. `secretline-free` (`14/14`) and `telegram-example_channel_1` (`6/6`) were previously confirmed.
+- [x] Complete cutover after parity sign-off. On 2026-12-04, the `dwmon` scheduler and both workers were running on the configured schedules. The legacy host timer and service were absent from systemd.
+- [x] Start `worker-fast` and `worker-heavy` with finding #13's saved-scope fix.
 
 ## Phase 3 — Admin Web UI
 
@@ -46,9 +48,11 @@
 - [x] Admin `Users` management (`/users`, `GET`/`POST`/`PATCH /api/v1/users`, self-disable/self-demote guard, audit logging)
 - [x] Right-side `FindingDrawer` on `AccountDetailPage` (`?finding=`, `j`/`k`/`Esc`), Findings select-all (`indeterminate`), server-side sorting (`sort_by`/`sort_dir`) on Findings and Accounts, and compact paginated Notifications with coloured severity/level pills
 - [x] Streamlined Sources actions (`Edit`/`Run`), Telegram form fields (`Channel`, `Max file size (GB)`, `Exclude filename keywords`), wrapping `Schema reference` panel, JSON array validation for `exclude_filename_keywords`, and hiding unsupported `telegram_bot` from Create/Form UI
-- [ ] Offer three options when creating a source: Telegram channel, Web HTML, and REST API. Keep Telegram collection and settings as they are. Keep OathNet upload as its existing separate action.
-- [ ] Make Web HTML the configurable replacement for the dedicated Secretline source. Keep the existing form and JSON editor, use `base_url`, `item_selector`, and `fields.lines` in the form and schema reference, and support importing a declarative JSON scraper config with CSS selectors and field mappings. Review it before saving. Defer executable script uploads pending a separate sandbox design and security review.
-- [ ] Register a generic REST API collector. Accept a target `url`, a dotted `records_path` for the JSON records array, and a `fields` mapping from supported observation fields to JSON paths within each record. Require `domain` and `username` mappings. Reject unknown and server-managed fields. Persist the URL and mapping through the Sources editor and send collected records through normal ingestion. Keep REST collection read-only.
+- [x] Show live entries on Runs for active scheduled and manual source runs. Update their status through completion and use the same live status for the top-bar running count.
+- [x] Offer Telegram channel, Web HTML, and REST API when creating a source. Keep OathNet upload as a separate action.
+- [x] Support declarative Web HTML configs in the form, JSON editor, and schema reference. Import JSON with CSS selectors and field mappings into the editor for review before saving.
+- [x] Register a read-only REST API collector. Save the URL, records path, and field mappings through the Sources editor. Require `domain` and `username`, reject unknown and server-managed fields, and use normal ingestion.
+- [ ] Validate a declarative Web HTML configuration against the dedicated Secretline source before switching the production source. Executable scraper scripts require a separate sandbox design and security review.
 
 ## Phase 4 — BYOK AI Assistant
 

@@ -111,7 +111,9 @@ class ReclassifyService:
                 finding.identity_class = new_ic.value
                 changed += 1
             if finding.verification_status == VerificationStatus.UNVERIFIED.value:
-                new_sev = classify_severity(new_ic, PasswordStatus(finding.password_status), finding.domain)
+                new_sev = classify_severity(
+                    new_ic, PasswordStatus(finding.password_status), finding.domain, rule.company_domains
+                )
                 if new_sev.value != finding.severity:
                     finding.severity = new_sev.value
 

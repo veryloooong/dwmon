@@ -44,7 +44,7 @@ class _FakeCollector:
         self._obs = observations
         self._fail = should_fail
 
-    async def collect(self, config, checkpoint, dry_run=False):
+    async def collect(self, config, checkpoint, dry_run=False, *, scope):
         if self._fail:
             raise RuntimeError("upstream 503")
         from app.collectors.base import CollectorResult, FetchArtifact

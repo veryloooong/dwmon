@@ -114,19 +114,19 @@ def test_classify_identity_and_exclusions() -> None:
 
 def test_classify_severity() -> None:
     assert (
-        classify_severity(IdentityClass.COMPANY_EMAIL, PasswordStatus.LEAKED, "identity.monitored.example")
+        classify_severity(IdentityClass.COMPANY_EMAIL, PasswordStatus.LEAKED, "identity.monitored.example", DEFAULT_COMPANY_DOMAINS)
         == Severity.P1_CANDIDATE
     )
     assert (
-        classify_severity(IdentityClass.COMPANY_EMAIL, PasswordStatus.LEAKED, "example.com")
+        classify_severity(IdentityClass.COMPANY_EMAIL, PasswordStatus.LEAKED, "example.com", DEFAULT_COMPANY_DOMAINS)
         == Severity.P2
     )
     assert (
-        classify_severity(IdentityClass.THIRD_PARTY, PasswordStatus.LEAKED, "license.monitored.example")
+        classify_severity(IdentityClass.THIRD_PARTY, PasswordStatus.LEAKED, "license.monitored.example", DEFAULT_COMPANY_DOMAINS)
         == Severity.P3
     )
     assert (
-        classify_severity(IdentityClass.COMPANY_EMAIL, PasswordStatus.NONE, "monitored.example")
+        classify_severity(IdentityClass.COMPANY_EMAIL, PasswordStatus.NONE, "monitored.example", DEFAULT_COMPANY_DOMAINS)
         == Severity.INFO
     )
 
@@ -142,15 +142,20 @@ def test_build_dedupe_key() -> None:
 
 
 def test_matches_scope_target() -> None:
-    assert matches_scope_target("identity.monitored.example", "bob@gmail.com")
-    assert matches_scope_target("github.com", "alice@monitored.example")
-    assert matches_scope_target("monitored-internal.example.net", "bob@gmail.com")
-    assert matches_scope_target("portal.example.com", "admin@monitoreduk.onmicrosoft.com")
-    assert matches_scope_target("example.com", "monitored_svc")
+    rules = DEFAULT_COMPANY_DOMAINS, DEFAULT_EXCLUSION_PATTERNS
+    assert matches_scope_target("identity.monitored.example", "bob@gmail.com", *rules)
+    assert matches_scope_target("github.com", "alice@monitored.example", *rules)
+    assert not matches_scope_target("monitored-internal.example.net", "bob@gmail.com", *rules)
+    assert not matches_scope_target("portal.example.com", "admin@monitoreduk.onmicrosoft.com", *rules)
+    assert not matches_scope_target("example.com", "monitored_svc", *rules)
 
     # Password-only rg hit (unrelated host + unrelated username) must be rejected
-    assert not matches_scope_target("example.com", "bob@gmail.com")
+    assert not matches_scope_target("example.com", "bob@gmail.com", *rules)
 
     # False-positive substrings must be rejected even if domain/user looks similar
-    assert not matches_scope_target("falsematch1.example", "monitored@falsematch1.example")
-    assert not matches_scope_target("falsematch2.example", "monitored_admin")
+    assert not matches_scope_target("falsematch1.example", "monitored@falsematch1.example", *rules)
+    assert not matches_scope_target("falsematch2.example", "monitored_admin", *rules)
+
+
+def test_removed_domain_is_outside_collection_scope() -> None:
+    assert not matches_scope_target("identity.monitored.example", "fixture@monitored.example", ("subsidiary.test",), ())

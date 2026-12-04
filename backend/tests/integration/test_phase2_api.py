@@ -1,4 +1,5 @@
 from dataclasses import replace
+from hashlib import sha256
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -145,16 +146,43 @@ async def test_sources_runs_notifications_and_oathnet_upload(phase2_client) -> N
     assert stages.status_code == 200
     assert [s["stage"] for s in stages.json()] == ["fetch", "process", "ingest", "output"]
 
-    # Check notifications created and mark read
+    # An unverified manual upload stays in the workbench.
     notifs = await client.get("/api/v1/notifications?unread_only=true", headers=headers)
     assert notifs.status_code == 200
-    assert notifs.json()["total"] == 1
-    nid = notifs.json()["items"][0]["id"]
-    assert (await client.patch(f"/api/v1/notifications/{nid}/read", headers=headers)).json()["read"] is True
+    assert notifs.json()["total"] == 0
+    assert fake_redis.streams == []
 
-    # Ensure Redis Streams got redacted payload only
-    assert len(fake_redis.streams) >= 2
-    assert "OathNetSecret99!" not in str(fake_redis.streams)
+    findings = await client.get("/api/v1/findings", headers=headers)
+    assert findings.json()["items"][0]["legacy_metadata"]["uploaded_by"] == "admin"
+
+    audit = await client.get("/api/v1/audit", headers=headers)
+    upload_event, = [event for event in audit.json()["items"] if event["action"] == "manual_upload"]
+    assert upload_event["actor"] == "admin"
+    assert upload_event["target_id"] == run_id
+    assert upload_event["diff"] == {
+        "filename": "oathnet_identity.html",
+        "sha256": sha256(oathnet_html.encode()).hexdigest(),
+        "size_bytes": len(oathnet_html.encode()),
+    }
+
+
+@pytest.mark.parametrize(
+    ("content", "expected_status"),
+    [(b"<html>Unrelated HTML</html>", 422), (b"x" * (1024 * 1024 + 1), 413)],
+)
+async def test_oathnet_rejects_invalid_and_oversized_uploads(phase2_client, content, expected_status):
+    client, fake_redis = phase2_client
+    login = await client.post("/api/v1/auth/login", json={"username": "admin", "password": "AdminPass123!"})
+    headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+    request = client.build_request(
+        "POST", "/api/v1/uploads/oathnet-html", headers=headers,
+        files={"file": ("sample.html", content, "text/html")},
+    )
+    request.headers.pop("Content-Length")
+    response = await client.send(request)
+    assert response.status_code == expected_status
+    assert (await client.get("/api/v1/runs", headers=headers)).json()["total"] == 0
+    assert fake_redis.streams == []
 
 
 @pytest.fixture
@@ -175,7 +203,7 @@ async def pipeline_source(api_app, api_client, login_as, monkeypatch, tmp_path):
                 ),
             ]
 
-        async def collect(self, config, checkpoint, dry_run=False):
+        async def collect(self, config, checkpoint, dry_run=False, *, scope):
             if self.unavailable:
                 raise RuntimeError("Synthetic source outage")
             return CollectorResult(
@@ -292,6 +320,28 @@ async def test_repeated_ingest_deduplicates_finding_and_enrichment(api_client, p
         assert "SyntheticPipeline99!" not in serialized
 
 
+@pytest.mark.parametrize("reclassify", [False, True], ids=["ingest", "reclassify"])
+async def test_saved_domain_gets_p1_candidate_severity(api_client, pipeline_source, reclassify):
+    source_id, headers, collector, _, _ = pipeline_source
+    template, = collector.observations
+    collector.observations = [replace(template, domain="subsidiary.test", username="fixture@subsidiary.test")]
+
+    if reclassify:
+        response = await api_client.post(f"/api/v1/sources/{source_id}/run", headers=headers)
+        assert response.json()["metrics"]["new_rows"] == 1
+
+    settings = await api_client.patch(
+        "/api/v1/settings", headers=headers, json={"company_domains": ["subsidiary.test"]},
+    )
+    assert settings.status_code == 200
+    path = "/api/v1/settings/reclassify" if reclassify else f"/api/v1/sources/{source_id}/run"
+    response = await api_client.post(path, headers=headers)
+    assert response.status_code == 200
+    findings = await api_client.get("/api/v1/findings?username=fixture@subsidiary.test", headers=headers)
+    finding, = findings.json()["items"]
+    assert finding["severity"] == "p1_candidate"
+
+
 async def test_fetch_failure_is_visible_in_stages_logs_and_notifications(api_client, pipeline_source):
     source_id, headers, collector, _, _ = pipeline_source
     collector.unavailable = True
@@ -318,3 +368,6 @@ async def test_fetch_failure_is_visible_in_stages_logs_and_notifications(api_cli
     notifications = await api_client.get("/api/v1/notifications?unread_only=true", headers=headers)
     notice, = notifications.json()["items"]
     assert (notice["level"], notice["run_id"]) == ("error", run_id)
+    marked = await api_client.patch(f"/api/v1/notifications/{notice['id']}/read", headers=headers)
+    assert marked.status_code == 200
+    assert marked.json()["read"] is True

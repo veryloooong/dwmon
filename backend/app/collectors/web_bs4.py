@@ -1,11 +1,12 @@
 import re
+from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlencode, urljoin
 
 import httpx
 from bs4 import BeautifulSoup
 
-from app.collectors.base import CollectorResult, RawObservation, parse_ulp_line
+from app.collectors.base import CollectionScope, CollectorResult, RawObservation, parse_ulp_line
 
 
 class WebBs4Collector:
@@ -38,6 +39,8 @@ class WebBs4Collector:
         config: dict[str, Any],
         checkpoint: dict[str, Any],
         dry_run: bool = False,
+        *,
+        scope: CollectionScope,
     ) -> CollectorResult:
         base_url = str(config["base_url"])
         pagination = config.get("pagination") or {}
@@ -111,7 +114,9 @@ class WebBs4Collector:
 
         return CollectorResult(
             observations=observations,
-            updated_checkpoint=None if dry_run else {"seen_ids": new_seen[-2000:]},
+            updated_checkpoint=None if dry_run else {
+                "seen_ids": new_seen[-2000:], "last_run": datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S"),
+            },
             logs=logs,
             metrics={"pages": max_pages, "observations": len(observations)},
         )

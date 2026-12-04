@@ -1,18 +1,26 @@
 import asyncio
+from collections.abc import Awaitable, Callable
 from datetime import datetime
+from hashlib import sha256
 from pathlib import Path
+from tempfile import TemporaryFile
 from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile, status
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
+from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.concurrency import run_in_threadpool
+from starlette.types import Message
 
 from app.api.deps import get_app_settings, get_cipher, get_session, require_roles
 from app.collectors.base import CollectorRegistry
+from app.collectors.manual_upload import ManualUploadCollector
+from app.collectors.rest_api import RestSourceConfig
 from app.config import Settings
-from app.db.models import Source, User
+from app.db.models import AuditEvent, Source, User
 from app.domain.enums import Role, SourceKind
 from app.enrichers.hibp import HibpRangeEnricher
 from app.pipeline.runner import PipelineRunner
@@ -20,6 +28,7 @@ from app.publishers.sinks import CompositePublisher, RedisStreamPublisher, Webho
 from app.repositories.sqlalchemy import (
     SqlAlchemyAccountRepository,
     SqlAlchemyArtifactRepository,
+    SqlAlchemyAuditRepository,
     SqlAlchemyFindingRepository,
     SqlAlchemyNotificationRepository,
     SqlAlchemyRunRepository,
@@ -31,6 +40,49 @@ from app.services.notification_service import NotificationService
 from app.services.retention_service import ArtifactRetentionService
 
 pipeline_router = APIRouter(prefix="/api/v1")
+
+_MAX_UPLOAD_REQUEST_BYTES = 1024 * 1024
+_UPLOAD_CHUNK_BYTES = 64 * 1024
+
+
+class OathNetUploadRoute(APIRoute):
+    def get_route_handler(self) -> Callable[[Request], Awaitable[Response]]:
+        handler = super().get_route_handler()
+
+        async def handle(request: Request) -> Response:
+            too_large = HTTPException(413, "Upload request exceeds 1 MiB")
+            declared_size = request.headers.get("content-length")
+            if declared_size is not None:
+                if not declared_size.isascii() or not declared_size.isdecimal() or len(declared_size) > 20:
+                    raise HTTPException(400, "Invalid Content-Length")
+                if int(declared_size) > _MAX_UPLOAD_REQUEST_BYTES:
+                    raise too_large
+
+            # Enforce the limit before FastAPI parses multipart data, including streams without Content-Length.
+            scratch = Path(request.app.state.settings.scratch_dir)
+            await run_in_threadpool(scratch.mkdir, parents=True, exist_ok=True, mode=0o700)
+            with TemporaryFile(dir=scratch) as body:
+                remaining = 0
+                async for chunk in request.stream():
+                    remaining += len(chunk)
+                    if remaining > _MAX_UPLOAD_REQUEST_BYTES:
+                        raise too_large
+                    if chunk:
+                        await run_in_threadpool(body.write, chunk)
+                await run_in_threadpool(body.seek, 0)
+
+                async def receive() -> Message:
+                    nonlocal remaining
+                    chunk = await run_in_threadpool(body.read, min(remaining, _UPLOAD_CHUNK_BYTES))
+                    remaining -= len(chunk)
+                    return {"type": "http.request", "body": chunk, "more_body": remaining > 0}
+
+                return await handler(Request(request.scope, receive=receive))
+
+        return handle
+
+
+oathnet_router = APIRouter(route_class=OathNetUploadRoute)
 
 
 def _validate_source_config(v: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -170,6 +222,7 @@ _SENSITIVE_CONFIG_EXACT_KEYS = frozenset(
     {"api_id", "api_hash", "session_path", "headers", "cookies", "authorization"}
 )
 _SENSITIVE_CONFIG_SUBSTRINGS = ("secret", "password", "api_key", "token")
+_REDACTED_CONFIG_VALUE = "***REDACTED***"
 
 
 def _has_admin_config_access(request: Request, user: User) -> bool:
@@ -184,9 +237,8 @@ def _has_admin_config_access(request: Request, user: User) -> bool:
 def _redact_sensitive_config(cfg: dict[str, Any]) -> dict[str, Any]:
     out: dict[str, Any] = {}
     for k, v in cfg.items():
-        kl = k.lower()
-        if kl in _SENSITIVE_CONFIG_EXACT_KEYS or any(sub in kl for sub in _SENSITIVE_CONFIG_SUBSTRINGS):
-            out[k] = "***REDACTED***"
+        if _sensitive_config_key(k):
+            out[k] = _REDACTED_CONFIG_VALUE
         elif isinstance(v, dict):
             out[k] = _redact_sensitive_config(v)
         else:
@@ -194,11 +246,44 @@ def _redact_sensitive_config(cfg: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _sensitive_config_key(key: str) -> bool:
+    lower = key.lower()
+    return lower in _SENSITIVE_CONFIG_EXACT_KEYS or any(part in lower for part in _SENSITIVE_CONFIG_SUBSTRINGS)
+
+
+def _restore_redacted_config(proposed: dict[str, Any], previous: dict[str, Any]) -> dict[str, Any]:
+    restored: dict[str, Any] = {}
+    for key, value in proposed.items():
+        if value == _REDACTED_CONFIG_VALUE and _sensitive_config_key(key):
+            if key in previous:
+                restored[key] = previous[key]
+        elif isinstance(value, dict) and isinstance(old := previous.get(key), dict):
+            restored[key] = _restore_redacted_config(value, old)
+        else:
+            restored[key] = value
+    return restored
+
+
 def _serialize_source(src: Source, include_config: bool) -> SourceOut:
     model = SourceOut.model_validate(src)
     if not include_config:
         return model.model_copy(update={"config": {}, "checkpoint": {}, "quota_state": {}})
-    return model.model_copy(update={"config": _redact_sensitive_config(model.config)})
+    config = _redact_sensitive_config(model.config)
+    if src.kind == SourceKind.REST_API.value:
+        try:
+            config["fields"] = RestSourceConfig.model_validate(src.config).fields
+        except ValueError:
+            pass
+    return model.model_copy(update={"config": config})
+
+
+def _validate_rest_source(kind: str, config: dict[str, Any]) -> None:
+    if kind != SourceKind.REST_API.value:
+        return
+    try:
+        RestSourceConfig.model_validate(config)
+    except ValueError as exc:
+        raise HTTPException(422, "REST source requires an HTTP(S) URL, records path, and valid field mappings") from exc
 
 
 @pipeline_router.get("/sources", response_model=list[SourceOut])
@@ -218,6 +303,7 @@ async def create_source(
     _user: User = Depends(require_roles(Role.ADMIN, scope="admin")),
     session: AsyncSession = Depends(get_session),
 ) -> SourceOut:
+    _validate_rest_source(body.kind.value, body.config)
     repo = SqlAlchemySourceRepository(session)
     if await repo.get_by_name(body.name) is not None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Source name already exists")
@@ -257,7 +343,9 @@ async def update_source(
     if body.catch_up is not None:
         src.catch_up = body.catch_up
     if body.config is not None:
-        src.config = body.config
+        config = _restore_redacted_config(body.config, src.config)
+        _validate_rest_source(src.kind, config)
+        src.config = config
     saved = await repo.save(src)
     await session.commit()
     return _serialize_source(saved, include_config=True)
@@ -292,8 +380,7 @@ async def trigger_source_run(
 ) -> PipelineRunOut:
     runner = _build_runner(request, session, settings, cipher)
     try:
-        run = await runner.run_source(source_id, trigger="manual", dry_run=False)
-        await session.commit()
+        run = await runner.run_source(source_id, trigger="manual", report_progress=True)
     except LookupError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     return PipelineRunOut.model_validate(run)
@@ -379,15 +466,28 @@ async def mark_notification_read(
     return NotificationOut.model_validate(row)
 
 
-@pipeline_router.post("/uploads/oathnet-html", response_model=PipelineRunOut)
+@oathnet_router.post("/uploads/oathnet-html", response_model=PipelineRunOut)
 async def upload_oathnet_html(
     request: Request,
     file: UploadFile = File(...),
-    _user: User = Depends(require_roles(Role.ADMIN, Role.ANALYST, scope="findings:write")),
+    user: User = Depends(require_roles(Role.ADMIN, Role.ANALYST, scope="findings:write")),
     session: AsyncSession = Depends(get_session),
     settings: Settings = Depends(get_app_settings),
     cipher: FernetPasswordCipher = Depends(get_cipher),
 ) -> PipelineRunOut:
+    filename = Path((file.filename or "").replace("\\", "/")).name
+    if Path(filename).suffix.lower() not in {".html", ".htm"}:
+        raise HTTPException(422, "Expected an OathNet HTML file")
+    filename = "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in filename)
+    if len(filename) > 255:
+        raise HTTPException(422, "Upload filename is too long")
+
+    content = await file.read(_MAX_UPLOAD_REQUEST_BYTES)
+    try:
+        upload = ManualUploadCollector.prepare_upload(content, filename, user.username)
+    except ValueError as exc:
+        raise HTTPException(422, "Expected an OathNet HTML results page") from exc
+
     src_repo = SqlAlchemySourceRepository(session)
     src = await src_repo.get_by_name("manual-upload")
     if src is None:
@@ -404,15 +504,27 @@ async def upload_oathnet_html(
                 quota_state={},
             )
         )
-        await session.flush()
+    if src.kind != SourceKind.MANUAL_UPLOAD.value:
+        raise HTTPException(409, "Manual upload source has the wrong kind")
 
-    content = await file.read()
     runner = _build_runner(request, session, settings, cipher)
     run = await runner.run_source(
         src.id,
         trigger="manual",
         dry_run=False,
-        config_override={"filename": file.filename or "upload.html", "content_bytes": content},
+        config_override={"upload": upload},
+    )
+    await SqlAlchemyAuditRepository(session).add(
+        AuditEvent(
+            actor=user.username,
+            action="manual_upload",
+            target_type="pipeline_run",
+            target_id=run.id,
+            diff={"filename": filename, "sha256": sha256(content).hexdigest(), "size_bytes": len(content)},
+        )
     )
     await session.commit()
     return PipelineRunOut.model_validate(run)
+
+
+pipeline_router.include_router(oathnet_router)

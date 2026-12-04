@@ -1,9 +1,17 @@
 import re
+import subprocess
 from dataclasses import dataclass, field
 from datetime import date, datetime
+from pathlib import Path
 from typing import Any, Protocol
 
 from app.domain.classifiers import normalize_domain_and_url
+
+
+@dataclass(frozen=True, slots=True)
+class CollectionScope:
+    company_domains: tuple[str, ...]
+    exclusion_patterns: tuple[str, ...]
 
 
 @dataclass(slots=True)
@@ -53,6 +61,8 @@ class CollectorPlugin(Protocol):
         config: dict[str, Any],
         checkpoint: dict[str, Any],
         dry_run: bool = False,
+        *,
+        scope: CollectionScope,
     ) -> CollectorResult: ...
 
 
@@ -72,6 +82,21 @@ class CollectorRegistry:
 
     def list_kinds(self) -> list[str]:
         return sorted(self._plugins.keys())
+
+
+def scan_scope_lines(target: Path, scope: CollectionScope, extra_pattern: str = "") -> list[str]:
+    if not scope.company_domains:
+        return []
+    patterns = [re.escape(domain) for domain in scope.company_domains]
+    if extra_pattern:
+        patterns.append(extra_pattern)
+    command = ["rg", "-i", "-N", "--no-heading"]
+    for pattern in patterns:
+        command.extend(("-e", pattern))
+    result = subprocess.run([*command, "--", str(target)], capture_output=True, text=True)
+    if result.returncode not in (0, 1):
+        raise RuntimeError("ripgrep scope scan failed")
+    return [line for line in result.stdout.splitlines() if line.strip()]
 
 
 def parse_ulp_line(line: str) -> tuple[str, str, str] | None:

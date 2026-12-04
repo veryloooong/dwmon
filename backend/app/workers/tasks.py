@@ -9,6 +9,7 @@ from arq.connections import RedisSettings
 from app.collectors.base import CollectorRegistry
 from app.collectors.custom.secretline import SecretlineCollector
 from app.collectors.manual_upload import ManualUploadCollector
+from app.collectors.rest_api import RestApiCollector
 from app.collectors.telegram_channel import TelegramChannelCollector
 from app.collectors.web_bs4 import WebBs4Collector
 from app.config import get_settings
@@ -34,6 +35,7 @@ def build_default_registry() -> CollectorRegistry:
     reg = CollectorRegistry()
     reg.register(WebBs4Collector())
     reg.register(ManualUploadCollector())
+    reg.register(RestApiCollector())
     reg.register(SecretlineCollector())
     reg.register(TelegramChannelCollector())
     return reg
@@ -78,8 +80,7 @@ async def run_source_job(ctx: dict[str, Any], source_id_str: str, trigger: str =
             cipher=ctx["cipher"],
             hibp=HibpRangeEnricher(),
         )
-        run = await runner.run_source(UUID(source_id_str), trigger=trigger)
-        await session.commit()
+        run = await runner.run_source(UUID(source_id_str), trigger=trigger, report_progress=True)
         return run.status
 
 

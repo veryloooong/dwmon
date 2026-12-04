@@ -10,11 +10,15 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from app.collectors.base import CollectorResult, RawObservation, parse_ulp_line
+from app.collectors.base import (
+    CollectionScope,
+    CollectorResult,
+    RawObservation,
+    parse_ulp_line,
+    scan_scope_lines,
+)
 from app.config import Settings, get_settings
 from app.domain.classifiers import matches_scope_target
-
-_DEFAULT_RG_PATTERN = r"(example\.com|example\.org|example\.net)"
 
 
 def channel_cutoff(
@@ -117,23 +121,15 @@ class TelegramChannelCollector:
         return f"msg_{msg.id}.bin"
 
     @staticmethod
-    def rg_scan(target: Path, rg_pattern: str = _DEFAULT_RG_PATTERN) -> list[str]:
-        res = subprocess.run(
-            ["rg", "-i", "-N", "--no-heading", rg_pattern, str(target)],
-            capture_output=True,
-            text=True,
-        )
-        return [ln for ln in res.stdout.splitlines() if ln.strip()]
-
-    @classmethod
     def extract_and_scan(
-        cls,
         archive: Path,
         password: str,
         channel_label: str,
         msg_date: date | None,
         msg_id: int,
-        rg_pattern: str = _DEFAULT_RG_PATTERN,
+        rg_pattern: str = "",
+        *,
+        scope: CollectionScope,
     ) -> list[RawObservation]:
         """Extract archive if compressed, rg-scan for target terms, filter by scope, and delete temp files."""
         hit_lines: list[str] = []
@@ -147,9 +143,9 @@ class TelegramChannelCollector:
                     cmd.insert(2, f"-p{password}")
                 subprocess.run(cmd, capture_output=True, text=True, timeout=1800)
                 for fpath in (p for p in ext_dir.rglob("*") if p.is_file()):
-                    hit_lines.extend(cls.rg_scan(fpath, rg_pattern=rg_pattern))
+                    hit_lines.extend(scan_scope_lines(fpath, scope, rg_pattern))
             else:
-                hit_lines.extend(cls.rg_scan(archive, rg_pattern=rg_pattern))
+                hit_lines.extend(scan_scope_lines(archive, scope, rg_pattern))
         finally:
             shutil.rmtree(ext_dir, ignore_errors=True)
             archive.unlink(missing_ok=True)
@@ -162,7 +158,7 @@ class TelegramChannelCollector:
             if not parsed:
                 continue
             host, username, pw = parsed
-            if not matches_scope_target(host, username):
+            if not matches_scope_target(host, username, scope.company_domains, scope.exclusion_patterns):
                 continue
             observations.append(
                 RawObservation(
@@ -184,6 +180,8 @@ class TelegramChannelCollector:
         config: dict[str, Any],
         checkpoint: dict[str, Any],
         dry_run: bool = False,
+        *,
+        scope: CollectionScope,
     ) -> CollectorResult:
         settings = self._settings or get_settings()
         api_id_raw = config.get("api_id") or settings.tg_api_id or os.environ.get("TG_API_ID")
@@ -202,7 +200,7 @@ class TelegramChannelCollector:
         max_days = int(config.get("max_catchup_days", 14))
         max_bytes = int(float(config.get("max_gb", 4.0)) * (1024**3))
         exclude_keywords = parse_exclude_keywords(config.get("exclude_filename_keywords"))
-        rg_pattern = str(config.get("rg_pattern") or _DEFAULT_RG_PATTERN)
+        rg_pattern = str(config.get("rg_pattern") or "")
         scratch_dir = Path(config.get("scratch_dir") or settings.scratch_dir)
 
         now = datetime.now(UTC)
@@ -281,6 +279,7 @@ class TelegramChannelCollector:
                         msg_date,
                         int(msg.id),
                         rg_pattern,
+                        scope=scope,
                     )
                     observations.extend(msg_obs)
                     seen_list.append(int(msg.id))
