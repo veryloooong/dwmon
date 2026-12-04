@@ -5,6 +5,8 @@ const newSourceCases = [
     config: { channel: "@synthetic_channel" } },
   { kind: "web_bs4", option: "Web HTML", field: "Target URL", value: "https://synthetic.example.invalid/source",
     config: { base_url: "https://synthetic.example.invalid/source", item_selector: ".record", fields: { lines: "pre" } } },
+  { kind: "secretline", option: "Secretline", field: "Target URL", value: "https://synthetic.example.invalid/api",
+    config: { base_url: "https://synthetic.example.invalid/api" } },
 ]
 
 for (const { kind, option, field, value, config } of newSourceCases) {
@@ -22,7 +24,15 @@ for (const { kind, option, field, value, config } of newSourceCases) {
     await open.click()
     const dialog = page.getByRole("dialog", { name: "New source" })
     await dialog.getByLabel("Name", { exact: true }).fill(name)
-    await choose(page, dialog.getByLabel("Source kind"), option)
+    const kinds = dialog.getByLabel("Source kind")
+    if (kind === "secretline") {
+      // The generic REST API kind has no registered collector.
+      await expect(kinds.locator('option[value="secretline"]')).toHaveCount(1)
+      await expect(kinds.locator('option[value="rest_api"]')).toHaveCount(0)
+      await kinds.selectOption(kind)
+    } else {
+      await choose(page, kinds, option)
+    }
     await dialog.getByLabel(field, { exact: true }).fill(value)
     await expect(dialog.getByLabel(field === "Channel" ? "Target URL" : "Channel", { exact: true })).toHaveCount(0)
     if (kind === "web_bs4") {
@@ -37,6 +47,43 @@ for (const { kind, option, field, value, config } of newSourceCases) {
       .toEqual([expect.objectContaining({ kind, name, cron_expr: "15 6 * * *", config: expect.objectContaining(config) })])
   })
 }
+
+test("Web HTML editing preserves the collector's nested configuration", async ({ page, api }) => {
+  const config = {
+    base_url: "https://synthetic.example.invalid/source",
+    item_selector: ".record",
+    fields: { lines: "pre", title: ".name" },
+  }
+  api.stub("GET", "/sources", () => ({ json: [{ ...source, config }] }))
+  api.stub("PATCH", `/sources/${source.id}`, ({ body }) => ({ json: { ...source, ...(body as object) } }))
+
+  await visit(page, "Sources")
+  await page.getByRole("button", { name: `Edit ${source.name}` }).click()
+  const dialog = page.getByRole("dialog", { name: `Edit ${source.name}` })
+  const baseUrl = dialog.getByLabel("Target URL", { exact: true })
+  const lines = dialog.getByLabel("Lines selector", { exact: true })
+  await expect(baseUrl).toHaveValue(config.base_url)
+  await expect(lines).toHaveValue("pre")
+  await expect(dialog.getByLabel("Item selector", { exact: true })).toHaveValue(".record")
+
+  await dialog.getByRole("button", { name: "Schema reference" }).click()
+  const schema = dialog.getByRole("region", { name: "Config schema reference" })
+  await expect(schema.getByRole("cell", { name: "base_url", exact: true })).toBeVisible()
+  await expect(schema.getByRole("cell", { name: "fields.lines", exact: true })).toBeVisible()
+
+  const nextUrl = "https://synthetic.example.invalid/updated"
+  await baseUrl.fill(nextUrl)
+  await lines.fill("pre.updated")
+  await dialog.getByRole("button", { name: "Save", exact: true }).click()
+
+  // Editing the line selector must preserve other selectors stored under fields.
+  await expect.poll(() => api.requests.some(({ method, path }) => method === "PATCH" && path === `/sources/${source.id}`)).toBe(true)
+  const patch = api.requests.find(({ method, path }) => method === "PATCH" && path === `/sources/${source.id}`)
+  expect(patch?.body).toMatchObject({
+    config: { base_url: nextUrl, item_selector: ".record", fields: { lines: "pre.updated", title: ".name" } },
+  })
+  expect(patch?.body).not.toHaveProperty(["config", "url"])
+})
 
 test("source editor previews the next five cron runs in UTC", async ({ page, api }) => {
   // Start between scheduled runs so the first expected occurrence is unambiguous.

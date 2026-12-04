@@ -48,6 +48,45 @@ test("Runs applies the selected source ID on the server", async ({ page, api }) 
   expect(api.requests.some(({ path, params }) => path === "/runs" && params.get("source_id") === secondSource.id)).toBe(true)
 })
 
+test("Runs and the top bar update as scheduled and manual runs start and finish", async ({ page, api }) => {
+  const scheduled = { ...run, trigger: "scheduled", status: "running", finished_at: null }
+  const manual = { ...secondRun, trigger: "manual", status: "running", finished_at: null }
+  let runs: (typeof run | typeof scheduled)[] = []
+  api.stub("GET", "/sources", () => ({ json: [source, secondSource] }))
+  api.stub("GET", "/runs", ({ params }) => ({ json: paginated(runs, params) }))
+  api.stub("GET", "/overview/stats", () => ({
+    json: {
+      findings_total: 3, new_findings_24h: 0, new_findings_7d: 0, quota_alerts: 0,
+      findings_by_source: [], findings_by_day: [], running_jobs: runs.filter(({ status }) => status === "running").length,
+    },
+  }))
+
+  await page.clock.install()
+  await visit(page, "Runs")
+  const table = page.getByRole("table")
+  const count = page.getByRole("status", { name: "Running jobs" })
+  await expect(table).toContainText("No pipeline runs recorded yet.")
+  await expect(count).toHaveText("0 running")
+
+  // Start both runs after the Runs page is already open.
+  runs = [scheduled, manual]
+  await page.clock.fastForward(60_000)
+  const scheduledRow = table.getByRole("row", { name: /scheduled/ })
+  const manualRow = table.getByRole("row", { name: /manual/ })
+  await expect(count).toHaveText("2 running")
+  await expect(scheduledRow).toContainText("running")
+  await expect(manualRow).toContainText("running")
+
+  runs = [
+    { ...scheduled, status: "succeeded", finished_at: run.finished_at },
+    { ...manual, status: "failed", finished_at: run.finished_at },
+  ]
+  await page.clock.fastForward(60_000)
+  await expect(count).toHaveText("0 running")
+  await expect(scheduledRow).toContainText("succeeded")
+  await expect(manualRow).toContainText("failed")
+})
+
 test("Re-run invokes the original source and navigates to the new run", async ({ page, api }) => {
   const restarted = { ...run, id: secondRun.id, trigger: "manual" }
   const triggerPath = `/sources/${source.id}/run`
