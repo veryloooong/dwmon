@@ -1,12 +1,17 @@
 import { choose, expect, findings, run, source, stages, test, visit } from "./workbench-fixture"
 
+const restSchema = {
+  records_path: "data.entries",
+  fields: { domain: "site.host", username: "account.name", breach_name: "event.name" },
+}
+
 const newSourceCases = [
   { kind: "telegram_channel", option: "Telegram channel", field: "Channel", value: "@synthetic_channel",
     config: { channel: "@synthetic_channel" } },
   { kind: "web_bs4", option: "Web HTML", field: "Target URL", value: "https://synthetic.example.invalid/source",
     config: { base_url: "https://synthetic.example.invalid/source", item_selector: ".record", fields: { lines: "pre" } } },
-  { kind: "secretline", option: "Secretline", field: "Target URL", value: "https://synthetic.example.invalid/api",
-    config: { base_url: "https://synthetic.example.invalid/api" } },
+  { kind: "rest_api", option: "REST API", field: "Target URL", value: "https://synthetic.example.invalid/api",
+    config: { url: "https://synthetic.example.invalid/api", ...restSchema } },
 ]
 
 for (const { kind, option, field, value, config } of newSourceCases) {
@@ -25,19 +30,21 @@ for (const { kind, option, field, value, config } of newSourceCases) {
     const dialog = page.getByRole("dialog", { name: "New source" })
     await dialog.getByLabel("Name", { exact: true }).fill(name)
     const kinds = dialog.getByLabel("Source kind")
-    if (kind === "secretline") {
-      // The generic REST API kind has no registered collector.
-      await expect(kinds.locator('option[value="secretline"]')).toHaveCount(1)
-      await expect(kinds.locator('option[value="rest_api"]')).toHaveCount(0)
-      await kinds.selectOption(kind)
-    } else {
-      await choose(page, kinds, option)
+    if (kind === "rest_api") {
+      const offeredKinds = await kinds.locator("option").evaluateAll((options) =>
+        options.map((entry) => (entry as HTMLOptionElement).value).filter(Boolean).sort(),
+      )
+      expect(offeredKinds).toEqual(["rest_api", "telegram_channel", "web_bs4"])
     }
+    await choose(page, kinds, option)
     await dialog.getByLabel(field, { exact: true }).fill(value)
     await expect(dialog.getByLabel(field === "Channel" ? "Target URL" : "Channel", { exact: true })).toHaveCount(0)
     if (kind === "web_bs4") {
       await dialog.getByLabel("Item selector").fill(".record")
       await dialog.getByLabel("Lines selector").fill("pre")
+    }
+    if (kind === "rest_api") {
+      await dialog.getByLabel("Collection schema").fill(JSON.stringify(restSchema))
     }
     await dialog.getByLabel("Schedule (cron)").fill("15 6 * * *")
     await dialog.getByRole("button", { name: "Create source" }).click()
@@ -45,8 +52,42 @@ for (const { kind, option, field, value, config } of newSourceCases) {
     await expect(page.getByRole("row", { name: new RegExp(name) })).toBeVisible()
     expect(api.requests.filter(({ method, path }) => method === "POST" && path === "/sources").map(({ body }) => body))
       .toEqual([expect.objectContaining({ kind, name, cron_expr: "15 6 * * *", config: expect.objectContaining(config) })])
+
+    if (kind === "rest_api") {
+      await page.getByRole("button", { name: `Edit ${name}` }).click()
+      const editor = page.getByRole("dialog", { name: `Edit ${name}` })
+      await expect(editor.getByLabel("Target URL", { exact: true })).toHaveValue(value)
+      expect(JSON.parse(await editor.getByLabel("Collection schema").inputValue())).toEqual(restSchema)
+    }
   })
 }
+
+test("Web HTML imports a declarative scraper config for review before saving", async ({ page, api }) => {
+  const config = {
+    base_url: "https://synthetic.example.invalid/imported",
+    item_selector: "article.record",
+    fields: { lines: "pre.data", title: "h2" },
+  }
+  api.stub("PATCH", `/sources/${source.id}`, ({ body }) => ({ json: { ...source, ...(body as object) } }))
+
+  await visit(page, "Sources")
+  await page.getByRole("button", { name: `Edit ${source.name}` }).click()
+  const dialog = page.getByRole("dialog", { name: `Edit ${source.name}` })
+  await dialog.getByLabel("Import scraper config").setInputFiles({
+    name: "synthetic-scraper.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(config)),
+  })
+
+  await expect(dialog.getByLabel("Target URL", { exact: true })).toHaveValue(config.base_url)
+  await expect(dialog.getByLabel("Item selector", { exact: true })).toHaveValue(config.item_selector)
+  await expect(dialog.getByLabel("Lines selector", { exact: true })).toHaveValue(config.fields.lines)
+  expect(api.requests.some(({ method, path }) => method === "PATCH" && path.startsWith("/sources/"))).toBe(false)
+
+  const save = page.waitForRequest((request) =>
+    request.method() === "PATCH" && new URL(request.url()).pathname === `/api/v1/sources/${source.id}`,
+  )
+  await dialog.getByRole("button", { name: "Save", exact: true }).click()
+  expect((await save).postDataJSON()).toMatchObject({ config })
+})
 
 test("Web HTML editing preserves the collector's nested configuration", async ({ page, api }) => {
   const config = {

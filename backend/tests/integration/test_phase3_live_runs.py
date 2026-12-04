@@ -88,16 +88,3 @@ async def test_run_is_visible_to_other_requests_during_collection(tmp_path, trig
             assert overview.json()["running_jobs"] == 0
     finally:
         await engine.dispose()
-
-
-async def test_registered_secretline_kind_can_be_created(api_app, api_client, login_as):
-    kind = "secretline"
-    assert kind in api_app.state.collector_registry.list_kinds()
-    response = await api_client.post(
-        "/api/v1/sources",
-        headers=await login_as("admin"),
-        json={"name": "synthetic-secretline", "kind": kind, "config": {"base_url": "https://example.invalid"}},
-    )
-
-    assert response.status_code == 201
-    assert response.json()["kind"] == kind

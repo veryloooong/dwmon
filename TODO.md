@@ -46,6 +46,9 @@
 - [x] Admin `Users` management (`/users`, `GET`/`POST`/`PATCH /api/v1/users`, self-disable/self-demote guard, audit logging)
 - [x] Right-side `FindingDrawer` on `AccountDetailPage` (`?finding=`, `j`/`k`/`Esc`), Findings select-all (`indeterminate`), server-side sorting (`sort_by`/`sort_dir`) on Findings and Accounts, and compact paginated Notifications with coloured severity/level pills
 - [x] Streamlined Sources actions (`Edit`/`Run`), Telegram form fields (`Channel`, `Max file size (GB)`, `Exclude filename keywords`), wrapping `Schema reference` panel, JSON array validation for `exclude_filename_keywords`, and hiding unsupported `telegram_bot` from Create/Form UI
+- [ ] Offer three options when creating a source: Telegram channel, Web HTML, and REST API. Keep Telegram collection and settings as they are. Keep OathNet upload as its existing separate action.
+- [ ] Make Web HTML the configurable replacement for the dedicated Secretline source. Keep the existing form and JSON editor, use `base_url`, `item_selector`, and `fields.lines` in the form and schema reference, and support importing a declarative JSON scraper config with CSS selectors and field mappings. Review it before saving. Defer executable script uploads pending a separate sandbox design and security review.
+- [ ] Register a generic REST API collector. Accept a target `url`, a dotted `records_path` for the JSON records array, and a `fields` mapping from supported observation fields to JSON paths within each record. Require `domain` and `username` mappings. Reject unknown and server-managed fields. Persist the URL and mapping through the Sources editor and send collected records through normal ingestion. Keep REST collection read-only.
 
 ## Phase 4 — BYOK AI Assistant
 
