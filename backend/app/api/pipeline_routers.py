@@ -166,13 +166,50 @@ def _build_runner(
     )
 
 
+_SENSITIVE_CONFIG_EXACT_KEYS = frozenset(
+    {"api_id", "api_hash", "session_path", "headers", "cookies", "authorization"}
+)
+_SENSITIVE_CONFIG_SUBSTRINGS = ("secret", "password", "api_key", "token")
+
+
+def _has_admin_config_access(request: Request, user: User) -> bool:
+    if user.role != Role.ADMIN.value:
+        return False
+    api_key_scopes = getattr(request.state, "api_key_scopes", None)
+    if api_key_scopes is not None and "admin" not in api_key_scopes and "*" not in api_key_scopes:
+        return False
+    return True
+
+
+def _redact_sensitive_config(cfg: dict[str, Any]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for k, v in cfg.items():
+        kl = k.lower()
+        if kl in _SENSITIVE_CONFIG_EXACT_KEYS or any(sub in kl for sub in _SENSITIVE_CONFIG_SUBSTRINGS):
+            out[k] = "***REDACTED***"
+        elif isinstance(v, dict):
+            out[k] = _redact_sensitive_config(v)
+        else:
+            out[k] = v
+    return out
+
+
+def _serialize_source(src: Source, include_config: bool) -> SourceOut:
+    model = SourceOut.model_validate(src)
+    if not include_config:
+        return model.model_copy(update={"config": {}, "checkpoint": {}, "quota_state": {}})
+    return model.model_copy(update={"config": _redact_sensitive_config(model.config)})
+
+
 @pipeline_router.get("/sources", response_model=list[SourceOut])
 async def list_sources(
-    _user: User = Depends(get_current_user),
+    request: Request,
+    user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_session),
 ) -> list[SourceOut]:
     rows = await SqlAlchemySourceRepository(session).list_sources()
-    return [SourceOut.model_validate(r) for r in rows]
+    include_config = _has_admin_config_access(request, user)
+    return [_serialize_source(r, include_config=include_config) for r in rows]
 
 
 @pipeline_router.post("/sources", response_model=SourceOut, status_code=status.HTTP_201_CREATED)
@@ -197,7 +234,7 @@ async def create_source(
     )
     created = await repo.create(src)
     await session.commit()
-    return SourceOut.model_validate(created)
+    return _serialize_source(created, include_config=True)
 
 
 @pipeline_router.patch("/sources/{source_id}", response_model=SourceOut)
@@ -223,7 +260,7 @@ async def update_source(
         src.config = body.config
     saved = await repo.save(src)
     await session.commit()
-    return SourceOut.model_validate(saved)
+    return _serialize_source(saved, include_config=True)
 
 
 @pipeline_router.post("/sources/{source_id}/test", response_model=PipelineRunOut)

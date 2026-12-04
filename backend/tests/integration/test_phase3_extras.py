@@ -339,3 +339,56 @@ async def test_exports_are_audited_and_rate_limited(api_app, api_client, login_a
         assert e["diff"]["row_count"] >= 1
         assert "includes_plaintext" in e["diff"]
         assert "SuperSecret99!" not in str(e["diff"])
+
+
+async def test_list_sources_redacts_config_for_non_admin_and_non_admin_api_keys(api_client, login_as):
+    admin_headers = await login_as("admin")
+    analyst_headers = await login_as("analyst")
+    viewer_headers = await login_as("viewer")
+
+    created = await api_client.post(
+        "/api/v1/sources",
+        headers=admin_headers,
+        json={
+            "name": "secret-config-source",
+            "kind": "telegram_channel",
+            "queue": "fast",
+            "enabled": True,
+            "cron_expr": "0 5 * * *",
+            "catch_up": True,
+            "config": {
+                "channel": "@example_channel_1",
+                "api_hash": "secret_hash_val",
+                "session_path": "/var/lib/dwmon/sessions/tg",
+                "headers": {"Authorization": "Bearer topsecret"},
+            },
+        },
+    )
+    assert created.status_code == 201
+
+    key_resp = await api_client.post(
+        "/api/v1/auth/api-keys",
+        headers=admin_headers,
+        json={"name": "narrow-read-key", "scopes": ["findings:read"]},
+    )
+    assert key_resp.status_code == 201
+    narrow_key_headers = {"Authorization": f"Bearer {key_resp.json()['api_key']}"}
+
+    for headers in (viewer_headers, analyst_headers, narrow_key_headers):
+        resp = await api_client.get("/api/v1/sources", headers=headers)
+        assert resp.status_code == 200
+        row = next(s for s in resp.json() if s["name"] == "secret-config-source")
+        assert row["config"] == {}
+        assert row["checkpoint"] == {}
+        assert row["quota_state"] == {}
+        assert "secret_hash_val" not in resp.text
+        assert "topsecret" not in resp.text
+
+    admin_resp = await api_client.get("/api/v1/sources", headers=admin_headers)
+    assert admin_resp.status_code == 200
+    admin_row = next(s for s in admin_resp.json() if s["name"] == "secret-config-source")
+    assert admin_row["config"]["channel"] == "@example_channel_1"
+    assert admin_row["config"]["api_hash"] == "***REDACTED***"
+    assert admin_row["config"]["headers"] == "***REDACTED***"
+    assert "secret_hash_val" not in admin_resp.text
+    assert "topsecret" not in admin_resp.text
