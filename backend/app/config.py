@@ -3,6 +3,8 @@ from functools import lru_cache
 from cryptography.fernet import Fernet
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.security.auth import DISALLOWED_JWT_SECRETS, MIN_JWT_SECRET_LENGTH
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
@@ -10,7 +12,7 @@ class Settings(BaseSettings):
     database_url: str = "postgresql+asyncpg://dwmon:dwmon_dev_password@localhost:5432/dwmon"
     redis_url: str = "redis://localhost:6379/0"
     dwmon_encryption_key: str = ""
-    dwmon_jwt_secret: str = "dev-insecure-jwt-secret-change-in-prod-32b"
+    dwmon_jwt_secret: str = ""
     jwt_expire_minutes: int = 480
     artifact_dir: str = "/var/lib/dwmon/artifacts"
     scratch_dir: str = "/var/lib/dwmon/scratch"
@@ -23,6 +25,14 @@ class Settings(BaseSettings):
             return self.dwmon_encryption_key.strip()
         # Fallback ephemeral dev key if unset in non-prod; prod must set DWMON_ENCRYPTION_KEY
         return Fernet.generate_key().decode("utf-8")
+
+    def resolved_jwt_secret(self) -> str:
+        secret = self.dwmon_jwt_secret.strip()
+        if not secret or len(secret) < MIN_JWT_SECRET_LENGTH or secret in DISALLOWED_JWT_SECRETS:
+            raise ValueError(
+                f"DWMON_JWT_SECRET must be set to a strong non-default secret (>= {MIN_JWT_SECRET_LENGTH} characters)"
+            )
+        return secret
 
 
 @lru_cache

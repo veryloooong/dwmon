@@ -1,6 +1,7 @@
 import pytest
 from cryptography.fernet import Fernet
 
+from app.config import Settings
 from app.domain.enums import Role
 from app.security.auth import ApiKeyService, JwtTokenProvider, PasswordHasher
 from app.security.crypto import FernetPasswordCipher
@@ -40,6 +41,33 @@ def test_jwt_token_provider() -> None:
     assert claims.sub == "user-123"
     assert claims.username == "alice"
     assert claims.role == Role.ANALYST
+
+
+@pytest.mark.parametrize(
+    "bad_secret",
+    [
+        "",
+        "short-secret-16b",
+        "a" * 31,
+        "dev-insecure-jwt-secret-change-in-prod-32b",
+        "change_me_random_hex_secret_at_least_32_bytes",
+    ],
+)
+def test_jwt_token_provider_rejects_short_and_default_secrets(bad_secret: str) -> None:
+    with pytest.raises(ValueError):
+        JwtTokenProvider(secret=bad_secret)
+
+
+def test_settings_resolved_jwt_secret_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("DWMON_JWT_SECRET", raising=False)
+    with pytest.raises(ValueError, match="DWMON_JWT_SECRET"):
+        Settings(_env_file=None).resolved_jwt_secret()
+    with pytest.raises(ValueError, match="DWMON_JWT_SECRET"):
+        Settings(_env_file=None, dwmon_jwt_secret="dev-insecure-jwt-secret-change-in-prod-32b").resolved_jwt_secret()
+    with pytest.raises(ValueError, match="DWMON_JWT_SECRET"):
+        Settings(_env_file=None, dwmon_jwt_secret="a" * 31).resolved_jwt_secret()
+    valid = "x" * 32
+    assert Settings(_env_file=None, dwmon_jwt_secret=valid).resolved_jwt_secret() == valid
 
 
 def test_api_key_service_hashes_and_verifies() -> None:

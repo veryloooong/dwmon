@@ -35,13 +35,25 @@ class PasswordHasher:
             return False
 
 
+MIN_JWT_SECRET_LENGTH = 32
+DISALLOWED_JWT_SECRETS = frozenset(
+    {
+        "dev-insecure-jwt-secret-change-in-prod-32b",
+        "change_me_random_hex_secret_at_least_32_bytes",
+    }
+)
+
+
 class JwtTokenProvider:
     """HS256 JWT issuer and validator."""
 
     def __init__(self, secret: str, expire_minutes: int = 480, algorithm: str = "HS256") -> None:
-        if len(secret) < 16:
-            raise ValueError("JWT secret must be at least 16 characters")
-        self._secret = secret
+        cleaned = secret.strip()
+        if len(cleaned) < MIN_JWT_SECRET_LENGTH:
+            raise ValueError(f"JWT secret must be at least {MIN_JWT_SECRET_LENGTH} characters")
+        if cleaned in DISALLOWED_JWT_SECRETS:
+            raise ValueError("JWT secret must not use a known default or placeholder value")
+        self._secret = cleaned
         self._expire_minutes = expire_minutes
         self._algorithm = algorithm
 

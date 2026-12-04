@@ -37,7 +37,7 @@ services:
       DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://dwmon:dwmon_dev_password@postgres:5432/dwmon}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       DWMON_ENCRYPTION_KEY: ${DWMON_ENCRYPTION_KEY:-}
-      DWMON_JWT_SECRET: ${DWMON_JWT_SECRET:-dev-insecure-jwt-secret-change-in-prod-32b}
+      DWMON_JWT_SECRET: ${DWMON_JWT_SECRET:?DWMON_JWT_SECRET must be set}
       TG_SESSION_PATH: /var/lib/dwmon/sessions/tg
     volumes:
       - ./data/artifacts:/var/lib/dwmon/artifacts
@@ -64,7 +64,7 @@ services:
       DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://dwmon:dwmon_dev_password@postgres:5432/dwmon}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       DWMON_ENCRYPTION_KEY: ${DWMON_ENCRYPTION_KEY:-}
-      DWMON_JWT_SECRET: ${DWMON_JWT_SECRET:-dev-insecure-jwt-secret-change-in-prod-32b}
+      DWMON_JWT_SECRET: ${DWMON_JWT_SECRET:?DWMON_JWT_SECRET must be set}
     depends_on:
       postgres:
         condition: service_healthy
@@ -84,7 +84,7 @@ services:
       DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://dwmon:dwmon_dev_password@postgres:5432/dwmon}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       DWMON_ENCRYPTION_KEY: ${DWMON_ENCRYPTION_KEY:-}
-      DWMON_JWT_SECRET: ${DWMON_JWT_SECRET:-dev-insecure-jwt-secret-change-in-prod-32b}
+      DWMON_JWT_SECRET: ${DWMON_JWT_SECRET:?DWMON_JWT_SECRET must be set}
       TG_SESSION_PATH: /var/lib/dwmon/sessions/tg
     volumes:
       - ./data/artifacts:/var/lib/dwmon/artifacts
@@ -109,7 +109,7 @@ services:
       DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://dwmon:dwmon_dev_password@postgres:5432/dwmon}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       DWMON_ENCRYPTION_KEY: ${DWMON_ENCRYPTION_KEY:-}
-      DWMON_JWT_SECRET: ${DWMON_JWT_SECRET:-dev-insecure-jwt-secret-change-in-prod-32b}
+      DWMON_JWT_SECRET: ${DWMON_JWT_SECRET:?DWMON_JWT_SECRET must be set}
       TG_SESSION_PATH: /var/lib/dwmon/sessions/tg
     volumes:
       - ./data/artifacts:/var/lib/dwmon/artifacts

@@ -29,11 +29,14 @@ def create_app(
     app.state.session_factory = session_factory
     app.state.redis_client = redis_client
     app.state.cipher = FernetPasswordCipher(cfg.resolved_encryption_key())
-    app.state.jwt_provider = JwtTokenProvider(cfg.dwmon_jwt_secret, expire_minutes=cfg.jwt_expire_minutes)
+    app.state.jwt_provider = JwtTokenProvider(cfg.resolved_jwt_secret(), expire_minutes=cfg.jwt_expire_minutes)
     app.state.collector_registry = build_default_registry()
     app.include_router(router)
     app.include_router(pipeline_router)
     return app
 
 
-app = create_app()
+def __getattr__(name: str) -> Any:
+    if name == "app":
+        return create_app()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

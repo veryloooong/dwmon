@@ -1,5 +1,6 @@
 import asyncio
 import json
+import secrets
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -41,7 +42,7 @@ def create_admin(
                 users=SqlAlchemyUserRepository(session),
                 api_keys=SqlAlchemyApiKeyRepository(session),
                 hasher=PasswordHasher(),
-                jwt_provider=JwtTokenProvider(cfg.dwmon_jwt_secret),
+                jwt_provider=JwtTokenProvider(cfg.resolved_jwt_secret()),
             )
             user = await svc.create_user(username, password, role)
             await session.commit()
@@ -204,9 +205,10 @@ def export_openapi(
     out: Path | None = typer.Option(None, "--out", dir_okay=False, help="Write OpenAPI JSON to file"),
 ) -> None:
     """Export FastAPI OpenAPI schema JSON offline without connecting to DB/Redis."""
+    from app.config import Settings
     from app.main import create_app
 
-    spec = create_app().openapi()
+    spec = create_app(settings=Settings(_env_file=None, dwmon_jwt_secret=secrets.token_hex(32))).openapi()
     payload = json.dumps(spec, indent=2, sort_keys=True) + "\n"
     if out is not None:
         out.parent.mkdir(parents=True, exist_ok=True)
