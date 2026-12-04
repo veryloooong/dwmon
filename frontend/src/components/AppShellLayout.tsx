@@ -40,16 +40,26 @@ import type { NotificationOut, OverviewStatsOut, Paginated } from "../api/types"
 import { useAuth } from "../auth/AuthContext"
 import { StatusPill } from "./SeverityPill"
 
-const NAV_ITEMS = [
-  { label: "Overview", to: "/", icon: LayoutDashboard },
-  { label: "Findings", to: "/findings", icon: Shield },
-  { label: "Accounts", to: "/accounts", icon: Users },
-  { label: "Runs", to: "/runs", icon: Activity },
-  { label: "Notifications", to: "/notifications", icon: Bell },
-  { label: "Sources", to: "/sources", icon: Database },
-  { label: "Users", to: "/users", icon: UserCog },
-  { label: "Settings", to: "/settings", icon: Settings },
-  { label: "Audit log", to: "/audit", icon: History },
+const NAV_SECTIONS = [
+  {
+    title: "Features",
+    items: [
+      { label: "Overview", to: "/", icon: LayoutDashboard },
+      { label: "Findings", to: "/findings", icon: Shield },
+      { label: "Accounts", to: "/accounts", icon: Users },
+      { label: "Runs", to: "/runs", icon: Activity },
+      { label: "Notifications", to: "/notifications", icon: Bell },
+    ],
+  },
+  {
+    title: "System",
+    items: [
+      { label: "Sources", to: "/sources", icon: Database },
+      { label: "Users", to: "/users", icon: UserCog },
+      { label: "Settings", to: "/settings", icon: Settings },
+      { label: "Audit log", to: "/audit", icon: History },
+    ],
+  },
 ]
 
 export function AppShellLayout({ children }: { children: ReactNode }) {
@@ -87,9 +97,12 @@ export function AppShellLayout({ children }: { children: ReactNode }) {
     await queryClient.invalidateQueries({ queryKey: ["notifications"] })
   }
 
-  const visibleNavItems = NAV_ITEMS.filter(
-    (item) => (item.to !== "/audit" && item.to !== "/users") || isAdmin,
-  )
+  const visibleNavSections = NAV_SECTIONS.map((section) => ({
+    ...section,
+    items: section.items.filter((item) => (item.to !== "/audit" && item.to !== "/users") || isAdmin),
+  })).filter((section) => section.items.length > 0)
+
+  const visibleNavItems = visibleNavSections.flatMap((section) => section.items)
 
   const spotlightActions: SpotlightActionData[] = [
     ...visibleNavItems.map((item) => ({
@@ -253,26 +266,50 @@ export function AppShellLayout({ children }: { children: ReactNode }) {
 
         <AppShell.Navbar p="xs">
           <Box style={{ display: "flex", flexDirection: "column", justifyContent: "space-between", height: "100%" }}>
-            <Box style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-              {visibleNavItems.map((item) => {
-                const active =
-                  item.to === "/" ? location.pathname === "/" : location.pathname.startsWith(item.to)
-                return (
-                  <NavLink
-                    key={item.to}
-                    component={Link}
-                    to={item.to}
-                    label={item.label}
-                    leftSection={<item.icon size={15} />}
-                    active={active}
-                    color="cyan"
-                    styles={{
-                      root: { borderRadius: 5, fontSize: 13, fontWeight: active ? 600 : 400 },
+            <Stack gap="md">
+              {visibleNavSections.map((section, idx) => (
+                <Box
+                  key={section.title}
+                  pt={idx > 0 ? "xs" : 0}
+                  style={idx > 0 ? { borderTop: "1px solid var(--dw-border)" } : undefined}
+                >
+                  <Text
+                    size="xs"
+                    fw={600}
+                    tt="uppercase"
+                    px={10}
+                    mb={4}
+                    style={{
+                      fontSize: 10.5,
+                      letterSpacing: "0.06em",
+                      color: "var(--dw-text-muted)",
                     }}
-                  />
-                )
-              })}
-            </Box>
+                  >
+                    {section.title}
+                  </Text>
+                  <Box style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+                    {section.items.map((item) => {
+                      const active =
+                        item.to === "/" ? location.pathname === "/" : location.pathname.startsWith(item.to)
+                      return (
+                        <NavLink
+                          key={item.to}
+                          component={Link}
+                          to={item.to}
+                          label={item.label}
+                          leftSection={<item.icon size={15} />}
+                          active={active}
+                          color="cyan"
+                          styles={{
+                            root: { borderRadius: 5, fontSize: 13, fontWeight: active ? 600 : 400 },
+                          }}
+                        />
+                      )
+                    })}
+                  </Box>
+                </Box>
+              ))}
+            </Stack>
 
             <Box
               pt="xs"

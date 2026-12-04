@@ -306,4 +306,9 @@ test("source modal rejects string exclude_filename_keywords and hides telegram_b
   const kindOptions = await createDialog.getByLabel("Source kind").locator("option").allTextContents()
   expect(kindOptions).toContain("Telegram channel")
   expect(kindOptions).not.toContain("Telegram bot")
+  await createDialog.getByRole("button", { name: "Cancel" }).click()
+
+  const nav = page.locator("nav")
+  await expect(nav.getByText("Features", { exact: true })).toBeVisible()
+  await expect(nav.getByText("System", { exact: true })).toBeVisible()
 })
