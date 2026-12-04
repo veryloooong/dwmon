@@ -10,6 +10,7 @@ from app.config import Settings, get_settings
 from app.db.session import create_engine_and_sessionmaker
 from app.security.auth import JwtTokenProvider
 from app.security.crypto import FernetPasswordCipher
+from app.services.export_service import SlidingWindowRateLimiter
 from app.workers.tasks import build_default_registry
 
 
@@ -30,6 +31,10 @@ def create_app(
     app.state.redis_client = redis_client
     app.state.cipher = FernetPasswordCipher(cfg.resolved_encryption_key())
     app.state.jwt_provider = JwtTokenProvider(cfg.resolved_jwt_secret(), expire_minutes=cfg.jwt_expire_minutes)
+    app.state.export_rate_limiter = SlidingWindowRateLimiter(
+        max_requests=cfg.export_rate_limit_per_minute,
+        window_seconds=60,
+    )
     app.state.collector_registry = build_default_registry()
     app.include_router(router)
     app.include_router(pipeline_router)

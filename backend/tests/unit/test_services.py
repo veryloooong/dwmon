@@ -20,7 +20,7 @@ from app.repositories.sqlalchemy import (
 from app.security.auth import JwtTokenProvider, PasswordHasher
 from app.security.crypto import FernetPasswordCipher
 from app.services.auth_service import AuthService
-from app.services.export_service import ExportService
+from app.services.export_service import ExportRowLimitExceededError, ExportService
 from app.services.migration_service import MigrationService
 from app.services.reclassify_service import ReclassifyService
 from app.services.triage_service import TriageService
@@ -221,3 +221,19 @@ async def test_migration_triage_reclassify_and_exports(db_session, tmp_path: Pat
     full_bytes = await exporter.export_xlsx_full()
     wb_full = openpyxl.load_workbook(io.BytesIO(full_bytes), read_only=True)
     assert wb_full.sheetnames == ["Leaked Credentials", "Partial Credentials", "No Password or Garbage", "Third-Party"]
+
+    # ExportService must reject exceeding max_rows instead of silently truncating.
+    capped_exporter = ExportService(findings=findings, scope_repo=scope_repo, cipher=cipher, audit=audit_repo, max_rows=1)
+    with pytest.raises(ExportRowLimitExceededError):
+        await capped_exporter.export_csv(actor="sec_admin")
+
+    # ExportService must record an audit event when audit + actor are provided.
+    audited_exporter = ExportService(findings=findings, scope_repo=scope_repo, cipher=cipher, audit=audit_repo)
+    await audited_exporter.export_csv(actor="sec_admin")
+    await db_session.commit()
+    events, _ = await audit_repo.list_events(limit=10, offset=0)
+    export_event = next(e for e in events if e.action == "export_csv")
+    assert export_event.actor == "sec_admin"
+    assert export_event.target_type == "export"
+    assert export_event.diff["includes_plaintext"] is True
+    assert export_event.diff["row_count"] >= 2

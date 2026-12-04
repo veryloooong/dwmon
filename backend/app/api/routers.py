@@ -2,7 +2,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -52,7 +52,7 @@ from app.repositories.sqlalchemy import (
 )
 from app.security.crypto import FernetPasswordCipher
 from app.services.auth_service import AuthService
-from app.services.export_service import ExportService
+from app.services.export_service import ExportRowLimitExceededError, ExportService
 from app.services.reclassify_service import ReclassifyService
 from app.services.triage_service import TriageService
 
@@ -524,18 +524,44 @@ async def list_audit_events(
     )
 
 
-@router.get("/exports/csv")
-async def export_csv(
-    _user: User = Depends(require_roles(Role.ADMIN, Role.ANALYST, scope="exports:read")),
-    session: AsyncSession = Depends(get_session),
-    cipher: FernetPasswordCipher = Depends(get_cipher),
-) -> Response:
-    svc = ExportService(
+def _enforce_export_rate_limit(request: Request, user: User) -> None:
+    limiter = getattr(request.app.state, "export_rate_limiter", None)
+    if limiter is None:
+        return
+    allowed, retry_after = limiter.check(str(user.id))
+    if not allowed:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Export rate limit exceeded; retry later",
+            headers={"Retry-After": str(retry_after)},
+        )
+
+
+def _build_export_service(request: Request, session: AsyncSession, cipher: FernetPasswordCipher) -> ExportService:
+    max_rows = getattr(getattr(request.app.state, "settings", None), "export_max_rows", 50_000)
+    return ExportService(
         findings=SqlAlchemyFindingRepository(session),
         scope_repo=SqlAlchemyScopeRepository(session),
         cipher=cipher,
+        audit=SqlAlchemyAuditRepository(session),
+        max_rows=max_rows,
     )
-    data = await svc.export_csv()
+
+
+@router.get("/exports/csv")
+async def export_csv(
+    request: Request,
+    user: User = Depends(require_roles(Role.ADMIN, Role.ANALYST, scope="exports:read")),
+    session: AsyncSession = Depends(get_session),
+    cipher: FernetPasswordCipher = Depends(get_cipher),
+) -> Response:
+    _enforce_export_rate_limit(request, user)
+    svc = _build_export_service(request, session, cipher)
+    try:
+        data = await svc.export_csv(actor=user.username)
+    except ExportRowLimitExceededError as exc:
+        raise HTTPException(status_code=status.HTTP_413_CONTENT_TOO_LARGE, detail=str(exc)) from exc
+    await session.commit()
     return Response(
         content=data,
         media_type="text/csv",
@@ -545,16 +571,18 @@ async def export_csv(
 
 @router.get("/exports/xlsx")
 async def export_xlsx_full(
-    _user: User = Depends(require_roles(Role.ADMIN, Role.ANALYST, scope="exports:read")),
+    request: Request,
+    user: User = Depends(require_roles(Role.ADMIN, Role.ANALYST, scope="exports:read")),
     session: AsyncSession = Depends(get_session),
     cipher: FernetPasswordCipher = Depends(get_cipher),
 ) -> Response:
-    svc = ExportService(
-        findings=SqlAlchemyFindingRepository(session),
-        scope_repo=SqlAlchemyScopeRepository(session),
-        cipher=cipher,
-    )
-    data = await svc.export_xlsx_full()
+    _enforce_export_rate_limit(request, user)
+    svc = _build_export_service(request, session, cipher)
+    try:
+        data = await svc.export_xlsx_full(actor=user.username)
+    except ExportRowLimitExceededError as exc:
+        raise HTTPException(status_code=status.HTTP_413_CONTENT_TOO_LARGE, detail=str(exc)) from exc
+    await session.commit()
     return Response(
         content=data,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -564,16 +592,18 @@ async def export_xlsx_full(
 
 @router.get("/exports/xlsx-redacted")
 async def export_xlsx_redacted(
-    _user: User = Depends(require_roles(Role.ADMIN, Role.ANALYST, scope="exports:read")),
+    request: Request,
+    user: User = Depends(require_roles(Role.ADMIN, Role.ANALYST, scope="exports:read")),
     session: AsyncSession = Depends(get_session),
     cipher: FernetPasswordCipher = Depends(get_cipher),
 ) -> Response:
-    svc = ExportService(
-        findings=SqlAlchemyFindingRepository(session),
-        scope_repo=SqlAlchemyScopeRepository(session),
-        cipher=cipher,
-    )
-    data = await svc.export_xlsx_redacted()
+    _enforce_export_rate_limit(request, user)
+    svc = _build_export_service(request, session, cipher)
+    try:
+        data = await svc.export_xlsx_redacted(actor=user.username)
+    except ExportRowLimitExceededError as exc:
+        raise HTTPException(status_code=status.HTTP_413_CONTENT_TOO_LARGE, detail=str(exc)) from exc
+    await session.commit()
     return Response(
         content=data,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",

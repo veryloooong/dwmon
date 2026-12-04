@@ -1,12 +1,43 @@
 import csv
 import io
+import math
+import time
+from collections import deque
 
 import openpyxl
 from openpyxl.styles import Alignment, Font, PatternFill
 
+from app.db.models import AuditEvent
 from app.domain.classifiers import is_third_party, mask_password, password_status
-from app.repositories.protocols import FindingFilter, FindingRepository, ScopeRepository
+from app.repositories.protocols import AuditRepository, FindingFilter, FindingRepository, ScopeRepository
 from app.security.crypto import PasswordCipher
+
+MAX_EXPORT_ROWS = 50_000
+
+
+class ExportRowLimitExceededError(ValueError):
+    """Raised when an export exceeds the configured maximum row cap."""
+
+
+class SlidingWindowRateLimiter:
+    """In-process per-principal sliding-window rate limiter."""
+
+    def __init__(self, max_requests: int = 10, window_seconds: int = 60) -> None:
+        self._max_requests = max_requests
+        self._window_seconds = window_seconds
+        self._hits: dict[str, deque[float]] = {}
+
+    def check(self, key: str) -> tuple[bool, int]:
+        now = time.monotonic()
+        cutoff = now - self._window_seconds
+        bucket = self._hits.setdefault(key, deque())
+        while bucket and bucket[0] <= cutoff:
+            bucket.popleft()
+        if len(bucket) >= self._max_requests:
+            retry_after = max(1, math.ceil(self._window_seconds - (now - bucket[0])))
+            return False, retry_after
+        bucket.append(now)
+        return True, 0
 
 CSV_HEADERS = ["domain", "username", "password", "date", "source", "validity", "notes"]
 FULL_WIDTHS = {"A": 28, "B": 40, "C": 32, "D": 14, "E": 30, "F": 12, "G": 110, "H": 20}
@@ -22,15 +53,47 @@ class ExportService:
         findings: FindingRepository,
         scope_repo: ScopeRepository,
         cipher: PasswordCipher,
+        audit: AuditRepository | None = None,
+        max_rows: int = MAX_EXPORT_ROWS,
     ) -> None:
         self._findings = findings
         self._scope = scope_repo
         self._cipher = cipher
+        self._audit = audit
+        self._max_rows = max_rows
+
+    async def _record_audit(
+        self,
+        actor: str | None,
+        action: str,
+        fmt: str,
+        row_count: int,
+        includes_plaintext: bool,
+    ) -> None:
+        if self._audit is None or not actor:
+            return
+        await self._audit.add(
+            AuditEvent(
+                actor=actor,
+                action=action,
+                target_type="export",
+                target_id=None,
+                diff={
+                    "format": fmt,
+                    "row_count": row_count,
+                    "includes_plaintext": includes_plaintext,
+                },
+            )
+        )
 
     async def _load_active_rows(self) -> tuple[list[dict[str, str]], tuple[str, ...]]:
         rule = await self._scope.get_or_create_default()
         company_domains = tuple(rule.company_domains)
-        findings, _ = await self._findings.list_findings(FindingFilter(limit=100_000, offset=0))
+        findings, total = await self._findings.list_findings(FindingFilter(limit=self._max_rows, offset=0))
+        if total > self._max_rows:
+            raise ExportRowLimitExceededError(
+                f"Export exceeds maximum allowed rows ({total} > {self._max_rows})"
+            )
         out: list[dict[str, str]] = []
         for f in findings:
             pw = self._cipher.decrypt(f.password_encrypted)
@@ -48,7 +111,7 @@ class ExportService:
             )
         return out, company_domains
 
-    async def export_csv(self) -> bytes:
+    async def export_csv(self, actor: str | None = None) -> bytes:
         rows, _ = await self._load_active_rows()
         rows.sort(key=lambda r: (r["username"].lower(), r["date"], r["source"], r["domain"]))
         buf = io.StringIO()
@@ -56,9 +119,10 @@ class ExportService:
         writer.writeheader()
         for row in rows:
             writer.writerow({k: row[k] for k in CSV_HEADERS})
+        await self._record_audit(actor, "export_csv", "csv", len(rows), includes_plaintext=True)
         return buf.getvalue().encode("utf-8")
 
-    async def export_xlsx_full(self) -> bytes:
+    async def export_xlsx_full(self, actor: str | None = None) -> bytes:
         rows, company_domains = await self._load_active_rows()
         groups: dict[str, list[dict[str, str]]] = {"leaked": [], "partial": [], "none": [], "third_party": []}
         for row in rows:
@@ -99,9 +163,10 @@ class ExportService:
 
         out = io.BytesIO()
         wb.save(out)
+        await self._record_audit(actor, "export_xlsx", "xlsx", len(rows), includes_plaintext=True)
         return out.getvalue()
 
-    async def export_xlsx_redacted(self) -> bytes:
+    async def export_xlsx_redacted(self, actor: str | None = None) -> bytes:
         rows, company_domains = await self._load_active_rows()
         groups: dict[str, list[dict[str, str]]] = {"leaked": [], "partial": [], "none": [], "third_party": []}
         for row in rows:
@@ -154,4 +219,5 @@ class ExportService:
 
         out = io.BytesIO()
         wb.save(out)
+        await self._record_audit(actor, "export_xlsx_redacted", "xlsx-redacted", len(rows), includes_plaintext=False)
         return out.getvalue()

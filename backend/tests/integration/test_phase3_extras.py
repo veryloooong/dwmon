@@ -312,3 +312,30 @@ async def test_sources_reject_non_list_exclude_filename_keywords(api_client, log
     )
     assert good_patch.status_code == 200
     assert good_patch.json()["config"]["exclude_filename_keywords"] == ["cards"]
+
+
+async def test_exports_are_audited_and_rate_limited(api_app, api_client, login_as):
+    analyst_headers = await login_as("analyst")
+    admin_headers = await login_as("admin")
+
+    # Tighten rate limit for deterministic test without affecting other tests.
+    api_app.state.export_rate_limiter._max_requests = 3
+
+    for path in ("/api/v1/exports/csv", "/api/v1/exports/xlsx", "/api/v1/exports/xlsx-redacted"):
+        resp = await api_client.get(path, headers=analyst_headers)
+        assert resp.status_code == 200
+
+    # 4th call within the window must be rate-limited.
+    limited = await api_client.get("/api/v1/exports/csv", headers=analyst_headers)
+    assert limited.status_code == 429
+    assert "Retry-After" in limited.headers
+
+    audit = await api_client.get("/api/v1/audit", headers=admin_headers)
+    assert audit.status_code == 200
+    export_events = [e for e in audit.json()["items"] if e["target_type"] == "export"]
+    assert {e["action"] for e in export_events} == {"export_csv", "export_xlsx", "export_xlsx_redacted"}
+    for e in export_events:
+        assert e["actor"] == "analyst"
+        assert e["diff"]["row_count"] >= 1
+        assert "includes_plaintext" in e["diff"]
+        assert "SuperSecret99!" not in str(e["diff"])

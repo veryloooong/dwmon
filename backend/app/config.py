@@ -14,6 +14,8 @@ class Settings(BaseSettings):
     dwmon_encryption_key: str = ""
     dwmon_jwt_secret: str = ""
     jwt_expire_minutes: int = 480
+    export_max_rows: int = 50_000
+    export_rate_limit_per_minute: int = 10
     artifact_dir: str = "/var/lib/dwmon/artifacts"
     scratch_dir: str = "/var/lib/dwmon/scratch"
     tg_api_id: int | None = None
