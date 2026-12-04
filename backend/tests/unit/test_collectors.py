@@ -390,3 +390,23 @@ async def test_telegram_collect_rejects_string_exclude_filename_keywords(tmp_pat
             checkpoint={},
             dry_run=True,
         )
+
+
+def test_secretline_rejects_path_traversal_file_ids(tmp_path: Path) -> None:
+    html = """
+    <div class="file-item" data-file-id="../../sessions/tg"><a class="view-file-btn">bad1</a></div>
+    <div class="file-item" data-file-id="/etc/passwd"><a class="view-file-btn">bad2</a></div>
+    <div class="file-item" data-file-id="a/b"><a class="view-file-btn">bad3</a></div>
+    <div class="file-item" data-file-id=".."><a class="view-file-btn">bad4</a></div>
+    <div class="file-item" data-file-id="100045"><a class="view-file-btn">good_dump</a></div>
+    <div class="file-item" data-file-id="abc_123-x"><a class="view-file-btn">good_dump_2</a></div>
+    """
+    rows, _ = SecretlineCollector.parse_index_page(html)
+    assert [r["file_id"] for r in rows] == ["100045", "abc_123-x"]
+
+    for bad_id in ("../../sessions/tg", "/etc/passwd", "a/b", "..", "", "bad id"):
+        with pytest.raises(ValueError, match="file_id"):
+            SecretlineCollector._safe_download_dest(tmp_path, bad_id)
+
+    safe_dest = SecretlineCollector._safe_download_dest(tmp_path, "100045")
+    assert safe_dest == (tmp_path / "100045.txt").resolve()

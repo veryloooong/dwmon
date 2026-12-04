@@ -48,14 +48,28 @@ class SecretlineCollector:
         a, op, b = int(q.group(1)), q.group(2), int(q.group(3))
         return tok.group(1), str(a + b if op == "+" else a - b)
 
-    @staticmethod
-    def parse_index_page(page_html: str, page: int = 1) -> tuple[list[dict[str, Any]], int]:
+    _SAFE_FILE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+
+    @classmethod
+    def _safe_download_dest(cls, dl_dir: Path, file_id: str) -> Path:
+        if not cls._SAFE_FILE_ID_RE.fullmatch(file_id):
+            raise ValueError(f"Unsafe Secretline file_id: {file_id!r}")
+        base = dl_dir.resolve()
+        dest = (base / f"{file_id}.txt").resolve()
+        if dest.parent != base:
+            raise ValueError(f"Download path escaped scratch directory for file_id: {file_id!r}")
+        return dest
+
+    @classmethod
+    def parse_index_page(cls, page_html: str, page: int = 1) -> tuple[list[dict[str, Any]], int]:
         soup = BeautifulSoup(page_html, "lxml")
         pages = [int(x) for x in re.findall(r"[?&]page=(\d+)", page_html)]
         max_page = max(pages) if pages else page
         rows: list[dict[str, Any]] = []
         for card in soup.select("div.file-item[data-file-id]"):
-            fid = str(card.get("data-file-id", ""))
+            fid = str(card.get("data-file-id", "")).strip()
+            if not cls._SAFE_FILE_ID_RE.fullmatch(fid):
+                continue
             title_el = card.select_one(".view-file-btn")
             title = re.sub(r"\s+", " ", title_el.get_text(" ", strip=True)) if title_el else ""
             is_vip = "file-item--vip" in (card.get("class") or []) or bool(re.search(r"\[vip\]", title, re.IGNORECASE))
@@ -296,7 +310,7 @@ class SecretlineCollector:
                 seen_list.append(fid)
                 continue
 
-            dest = dl_dir / f"{fid}.txt"
+            dest = self._safe_download_dest(dl_dir, fid)
             try:
                 ok = self._downloader(mirrors, dest, max_bytes)
                 if not ok:
