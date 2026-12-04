@@ -1,5 +1,19 @@
 import { account, expect, findings, notification, paginated, signIn, test, visit } from "./workbench-fixture"
 
+test("admin can quick-jump to a System view from the grouped sidebar", async ({ page, api }) => {
+  await signIn(page)
+  const nav = page.getByRole("navigation")
+  await expect(nav.getByText("Features", { exact: true })).toBeVisible()
+  await expect(nav.getByText("System", { exact: true })).toBeVisible()
+
+  // Quick jump must include routes from the second group after the sidebar is split.
+  await page.getByRole("button", { name: /Quick jump/ }).click()
+  await page.getByPlaceholder("Jump to view or filter...").fill("Audit log")
+  await page.getByRole("button", { name: /^Audit log/ }).click()
+  await expect(page.getByRole("heading", { name: "Audit log", exact: true })).toBeVisible()
+  await expect.poll(() => api.requests.some(({ path }) => path === "/audit")).toBe(true)
+})
+
 test("admin user management tab creates and disables users", async ({ page, api }) => {
   const users = [
     { id: account.id, username: "fixture-user", role: "admin", active: true },
@@ -95,6 +109,23 @@ test("notifications are paginated and highlight error/critical tags in danger co
 
 test.describe("read-only workbench", () => {
   test.use({ role: "read_only" })
+
+  test("read-only Quick jump hides admin views and still opens Sources", async ({ page, api }) => {
+    await signIn(page)
+    await page.getByRole("button", { name: /Quick jump/ }).click()
+    const search = page.getByPlaceholder("Jump to view or filter...")
+
+    // Search each admin route so result limits cannot hide an unauthorized action.
+    for (const label of ["Users", "Audit log"]) {
+      await search.fill(label)
+      await expect(page.getByText("No matching views...")).toBeVisible()
+    }
+
+    await search.fill("Sources")
+    await page.getByRole("button", { name: /^Sources/ }).click()
+    await expect(page.getByRole("heading", { name: "Sources", exact: true })).toBeVisible()
+    expect(api.requests.some(({ path }) => path === "/users" || path === "/audit")).toBe(false)
+  })
 
   test("direct Users URL does not load user data", async ({ page, api }) => {
     await signIn(page)
@@ -306,9 +337,4 @@ test("source modal rejects string exclude_filename_keywords and hides telegram_b
   const kindOptions = await createDialog.getByLabel("Source kind").locator("option").allTextContents()
   expect(kindOptions).toContain("Telegram channel")
   expect(kindOptions).not.toContain("Telegram bot")
-  await createDialog.getByRole("button", { name: "Cancel" }).click()
-
-  const nav = page.locator("nav")
-  await expect(nav.getByText("Features", { exact: true })).toBeVisible()
-  await expect(nav.getByText("System", { exact: true })).toBeVisible()
 })
