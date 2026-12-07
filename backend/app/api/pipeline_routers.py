@@ -1,20 +1,16 @@
 import asyncio
-from collections.abc import Awaitable, Callable
 from datetime import datetime
 from hashlib import sha256
 from pathlib import Path
-from tempfile import TemporaryFile
 from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile, status
-from fastapi.responses import Response, StreamingResponse
-from fastapi.routing import APIRoute
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.ext.asyncio import AsyncSession
-from starlette.concurrency import run_in_threadpool
-from starlette.types import Message
 
+from app.api.bounded_upload import MAX_UPLOAD_REQUEST_BYTES, BoundedUploadRoute
 from app.api.deps import get_app_settings, get_cipher, get_session, require_roles
 from app.collectors.base import CollectorRegistry
 from app.collectors.manual_upload import ManualUploadCollector
@@ -36,53 +32,13 @@ from app.repositories.sqlalchemy import (
     SqlAlchemySourceRepository,
 )
 from app.security.crypto import FernetPasswordCipher
+from app.services.collector_scripts import ScriptBinding, approved_script
 from app.services.notification_service import NotificationService
 from app.services.retention_service import ArtifactRetentionService
 
 pipeline_router = APIRouter(prefix="/api/v1")
 
-_MAX_UPLOAD_REQUEST_BYTES = 1024 * 1024
-_UPLOAD_CHUNK_BYTES = 64 * 1024
-
-
-class OathNetUploadRoute(APIRoute):
-    def get_route_handler(self) -> Callable[[Request], Awaitable[Response]]:
-        handler = super().get_route_handler()
-
-        async def handle(request: Request) -> Response:
-            too_large = HTTPException(413, "Upload request exceeds 1 MiB")
-            declared_size = request.headers.get("content-length")
-            if declared_size is not None:
-                if not declared_size.isascii() or not declared_size.isdecimal() or len(declared_size) > 20:
-                    raise HTTPException(400, "Invalid Content-Length")
-                if int(declared_size) > _MAX_UPLOAD_REQUEST_BYTES:
-                    raise too_large
-
-            # Enforce the limit before FastAPI parses multipart data, including streams without Content-Length.
-            scratch = Path(request.app.state.settings.scratch_dir)
-            await run_in_threadpool(scratch.mkdir, parents=True, exist_ok=True, mode=0o700)
-            with TemporaryFile(dir=scratch) as body:
-                remaining = 0
-                async for chunk in request.stream():
-                    remaining += len(chunk)
-                    if remaining > _MAX_UPLOAD_REQUEST_BYTES:
-                        raise too_large
-                    if chunk:
-                        await run_in_threadpool(body.write, chunk)
-                await run_in_threadpool(body.seek, 0)
-
-                async def receive() -> Message:
-                    nonlocal remaining
-                    chunk = await run_in_threadpool(body.read, min(remaining, _UPLOAD_CHUNK_BYTES))
-                    remaining -= len(chunk)
-                    return {"type": "http.request", "body": chunk, "more_body": remaining > 0}
-
-                return await handler(Request(request.scope, receive=receive))
-
-        return handle
-
-
-oathnet_router = APIRouter(route_class=OathNetUploadRoute)
+oathnet_router = APIRouter(route_class=BoundedUploadRoute)
 
 
 def _validate_source_config(v: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -286,6 +242,25 @@ def _validate_rest_source(kind: str, config: dict[str, Any]) -> None:
         raise HTTPException(422, "REST source requires an HTTP(S) URL, records path, and valid field mappings") from exc
 
 
+async def _validate_script_binding(
+    session: AsyncSession, kind: str, config: dict[str, Any], actor: User, source_id: UUID,
+) -> None:
+    if kind != SourceKind.SCRIPTED.value:
+        return
+    try:
+        binding = ScriptBinding.model_validate(config)
+    except ValueError as exc:
+        raise HTTPException(422, "Scripted source requires an approved version ID") from exc
+    try:
+        version = await approved_script(session, binding)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    await SqlAlchemyAuditRepository(session).add(AuditEvent(
+        actor=actor.username, action="collector_script_bound", target_type="source", target_id=source_id,
+        diff={"version_id": str(version.id), "sha256": version.sha256},
+    ))
+
+
 @pipeline_router.get("/sources", response_model=list[SourceOut])
 async def list_sources(
     request: Request,
@@ -319,6 +294,7 @@ async def create_source(
         quota_state={},
     )
     created = await repo.create(src)
+    await _validate_script_binding(session, src.kind, src.config, _user, src.id)
     await session.commit()
     return _serialize_source(created, include_config=True)
 
@@ -345,7 +321,14 @@ async def update_source(
     if body.config is not None:
         config = _restore_redacted_config(body.config, src.config)
         _validate_rest_source(src.kind, config)
+        if config != src.config:
+            await _validate_script_binding(session, src.kind, config, _user, src.id)
         src.config = config
+    if body.enabled is True and src.kind == SourceKind.SCRIPTED.value:
+        try:
+            await approved_script(session, ScriptBinding.model_validate(src.config))
+        except ValueError as exc:
+            raise HTTPException(409, "Enable requires an approved script version") from exc
     saved = await repo.save(src)
     await session.commit()
     return _serialize_source(saved, include_config=True)
@@ -482,7 +465,7 @@ async def upload_oathnet_html(
     if len(filename) > 255:
         raise HTTPException(422, "Upload filename is too long")
 
-    content = await file.read(_MAX_UPLOAD_REQUEST_BYTES)
+    content = await file.read(MAX_UPLOAD_REQUEST_BYTES)
     try:
         upload = ManualUploadCollector.prepare_upload(content, filename, user.username)
     except ValueError as exc:

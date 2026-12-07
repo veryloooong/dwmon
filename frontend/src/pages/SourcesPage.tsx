@@ -21,6 +21,7 @@ import { useNavigate } from "react-router-dom"
 import { apiFetch } from "../api/client"
 import type { PipelineRunOut, RunStageOut, SourceOut } from "../api/types"
 import { useAuth } from "../auth/AuthContext"
+import { CollectorScriptsModal, useCollectorScripts } from "../components/CollectorScriptsModal"
 import { OathnetUploadModal } from "../components/OathnetUploadModal"
 import { StatusPill } from "../components/SeverityPill"
 import { getNextCronRuns } from "../utils/cron"
@@ -45,8 +46,9 @@ const SOURCE_KIND_LABELS: Record<string, string> = {
   web_bs4: "Web HTML",
   rest_api: "REST API",
   manual_upload: "Manual upload",
+  scripted: "Scripted",
 }
-const CREATE_SOURCE_KINDS = ["telegram_channel", "web_bs4", "rest_api"] as const
+const CREATE_SOURCE_KINDS = ["telegram_channel", "web_bs4", "rest_api", "scripted"] as const
 
 function objectValue(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === "object" && !Array.isArray(value)
@@ -108,6 +110,8 @@ export function SourcesPage() {
   })
 
   const [uploadOpen, setUploadOpen] = useState(false)
+  const [scriptsOpen, setScriptsOpen] = useState(false)
+  const [newScriptVersion, setNewScriptVersion] = useState<string | null>(null)
 
   // New source modal state
   const [createOpen, setCreateOpen] = useState(false)
@@ -140,6 +144,10 @@ export function SourcesPage() {
   const [showDryRunPreview, setShowDryRunPreview] = useState(false)
   const [saving, setSaving] = useState(false)
   const [testing, setTesting] = useState(false)
+  const scriptVersions = useCollectorScripts(isAdmin && ((createOpen && newKind === "scripted") || editing?.kind === "scripted"))
+  const approvedScripts = (scriptVersions.data ?? []).filter((item) => item.status === "approved").map((item) => ({
+    value: item.id, label: `${item.name} · ${item.sha256.slice(0, 12)}`,
+  }))
 
   const openEditor = (src: SourceOut) => {
     const initial: SourceDraft = {
@@ -265,6 +273,8 @@ export function SourcesPage() {
         }
       } else if (newKind === "rest_api") {
         config = { url: newBaseUrl.trim(), ...parseCollectionSchema(newCollectionSchema) }
+      } else if (newKind === "scripted") {
+        config = { version_id: newScriptVersion }
       }
       await apiFetch<SourceOut>("/sources", {
         method: "POST",
@@ -272,7 +282,7 @@ export function SourcesPage() {
           name: newName.trim(),
           kind: newKind,
           queue: newQueue,
-          enabled: true,
+          enabled: newKind !== "scripted",
           cron_expr: newCron.trim(),
           catch_up: true,
           config,
@@ -281,6 +291,7 @@ export function SourcesPage() {
       await queryClient.invalidateQueries({ queryKey: ["sources"] })
       setCreateOpen(false)
       setNewName("")
+      setNewScriptVersion(null)
       setNewChannel("")
       setNewBaseUrl("")
       setNewItemSelector("")
@@ -355,9 +366,12 @@ export function SourcesPage() {
             </Button>
           )}
           {isAdmin && (
-            <Button size="xs" color="cyan" leftSection={<Plus size={13} />} onClick={() => setCreateOpen(true)}>
-              New source
-            </Button>
+            <>
+              <Button size="xs" variant="default" onClick={() => setScriptsOpen(true)}>Collector scripts</Button>
+              <Button size="xs" color="cyan" leftSection={<Plus size={13} />} onClick={() => setCreateOpen(true)}>
+                New source
+              </Button>
+            </>
           )}
         </Group>
       </Group>
@@ -424,6 +438,7 @@ export function SourcesPage() {
         </table>
       </div>
 
+      {isAdmin && <CollectorScriptsModal opened={scriptsOpen} onClose={() => setScriptsOpen(false)} />}
       <Modal opened={createOpen} onClose={() => setCreateOpen(false)} title="New source" size="md">
         <Stack gap="sm">
           <TextInput label="Name" value={newName} onChange={(e) => setNewName(e.currentTarget.value)} />
@@ -496,6 +511,9 @@ export function SourcesPage() {
               />
             </>
           )}
+          {newKind === "scripted" && (
+            <Select label="Approved script version" data={approvedScripts} value={newScriptVersion} onChange={setNewScriptVersion} />
+          )}
 
           <TextInput
             label="Schedule (cron)"
@@ -514,7 +532,7 @@ export function SourcesPage() {
             <Button variant="default" onClick={() => setCreateOpen(false)}>
               Cancel
             </Button>
-            <Button color="cyan" loading={creating} disabled={!newName.trim()} onClick={() => void handleCreateSource()}>
+            <Button color="cyan" loading={creating} disabled={!newName.trim() || (newKind === "scripted" && !newScriptVersion)} onClick={() => void handleCreateSource()}>
               Create source
             </Button>
           </Group>
@@ -555,6 +573,13 @@ export function SourcesPage() {
                           </time>
                         ))}
                       </Stack>
+                    ) : editing.kind === "scripted" ? (
+                      <Select
+                        label="Approved script version"
+                        data={approvedScripts}
+                        value={typeof draft.config.version_id === "string" ? draft.config.version_id : null}
+                        onChange={(value) => { if (value) updateDraft({ config: { version_id: value } }) }}
+                      />
                     ) : (
                       <Text size="xs" c="dimmed">
                         Invalid cron expression

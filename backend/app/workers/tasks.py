@@ -5,14 +5,17 @@ from uuid import UUID
 import redis.asyncio as aioredis
 from arq import cron
 from arq.connections import RedisSettings
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.collectors.base import CollectorRegistry
 from app.collectors.custom.secretline import SecretlineCollector
 from app.collectors.manual_upload import ManualUploadCollector
 from app.collectors.rest_api import RestApiCollector
+from app.collectors.scripted import ScriptedCollector
 from app.collectors.telegram_channel import TelegramChannelCollector
 from app.collectors.web_bs4 import WebBs4Collector
-from app.config import get_settings
+from app.config import Settings, get_settings
+from app.db.models import Source
 from app.db.session import create_engine_and_sessionmaker
 from app.enrichers.hibp import HibpRangeEnricher
 from app.pipeline.runner import PipelineRunner
@@ -31,11 +34,12 @@ from app.services.notification_service import NotificationService
 from app.services.retention_service import ArtifactRetentionService
 
 
-def build_default_registry() -> CollectorRegistry:
+def build_default_registry(settings: Settings, factory: async_sessionmaker[AsyncSession]) -> CollectorRegistry:
     reg = CollectorRegistry()
     reg.register(WebBs4Collector())
     reg.register(ManualUploadCollector())
     reg.register(RestApiCollector())
+    reg.register(ScriptedCollector(settings, factory))
     reg.register(SecretlineCollector())
     reg.register(TelegramChannelCollector())
     return reg
@@ -49,7 +53,7 @@ async def startup(ctx: dict[str, Any]) -> None:
     ctx["session_factory"] = factory
     ctx["redis_client"] = aioredis.from_url(cfg.redis_url, decode_responses=True)
     ctx["cipher"] = FernetPasswordCipher(cfg.resolved_encryption_key())
-    ctx["registry"] = build_default_registry()
+    ctx["registry"] = build_default_registry(cfg, factory)
 
 
 async def shutdown(ctx: dict[str, Any]) -> None:
@@ -60,7 +64,12 @@ async def shutdown(ctx: dict[str, Any]) -> None:
 async def run_source_job(ctx: dict[str, Any], source_id_str: str, trigger: str = "scheduled") -> str:
     cfg = ctx["settings"]
     factory = ctx["session_factory"]
+    source_id = UUID(source_id_str)
     async with factory() as session:
+        if trigger == "scheduled":
+            source = await session.get(Source, source_id)
+            if source is None or not source.enabled:
+                return "skipped"
         runner = PipelineRunner(
             session=session,
             registry=ctx["registry"],
@@ -80,7 +89,7 @@ async def run_source_job(ctx: dict[str, Any], source_id_str: str, trigger: str =
             cipher=ctx["cipher"],
             hibp=HibpRangeEnricher(),
         )
-        run = await runner.run_source(UUID(source_id_str), trigger=trigger, report_progress=True)
+        run = await runner.run_source(source_id, trigger=trigger, report_progress=True)
         return run.status
 
 

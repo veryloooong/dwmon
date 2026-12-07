@@ -43,6 +43,7 @@ services:
       - ./data/artifacts:/var/lib/dwmon/artifacts
       - ./data/scratch:/var/lib/dwmon/scratch
       - ./sessions:/var/lib/dwmon/sessions
+      - script_runner_sock:/run/dwmon-script-runner:ro
     ports:
       - "8000:8000"
     depends_on:
@@ -90,6 +91,7 @@ services:
       - ./data/artifacts:/var/lib/dwmon/artifacts
       - ./data/scratch:/var/lib/dwmon/scratch
       - ./sessions:/var/lib/dwmon/sessions
+      - script_runner_sock:/run/dwmon-script-runner:ro
     depends_on:
       postgres:
         condition: service_healthy
@@ -115,11 +117,52 @@ services:
       - ./data/artifacts:/var/lib/dwmon/artifacts
       - ./data/scratch:/var/lib/dwmon/scratch
       - ./sessions:/var/lib/dwmon/sessions
+      - script_runner_sock:/run/dwmon-script-runner:ro
     depends_on:
       postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
+
+  script-sandbox:
+    build:
+      context: ./backend
+      dockerfile: script-sandbox.Dockerfile
+    restart: unless-stopped
+    network_mode: "none"
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 32
+    mem_limit: 512m
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    volumes:
+      - script_sandbox_sock:/run/dwmon-script-sandbox
+
+  script-broker:
+    build:
+      context: ./backend
+      dockerfile: script-broker.Dockerfile
+    restart: unless-stopped
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 32
+    mem_limit: 512m
+    environment:
+      DWMON_COOKIES_FILE: /run/dwmon-secrets/readonly-cookies.json
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    volumes:
+      - script_runner_sock:/run/dwmon-script-runner
+      - script_sandbox_sock:/run/dwmon-script-sandbox
+      - ./data/script-broker-scratch:/var/lib/dwmon-script-broker
+      - ./secrets:/run/dwmon-secrets:ro
+    depends_on:
+      - script-sandbox
 
   ui:
     build:
@@ -130,3 +173,7 @@ services:
       - "3000:80"
     depends_on:
       - api
+
+volumes:
+  script_runner_sock:
+  script_sandbox_sock:

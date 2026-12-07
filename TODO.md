@@ -52,7 +52,9 @@
 - [x] Offer Telegram channel, Web HTML, and REST API when creating a source. Keep OathNet upload as a separate action.
 - [x] Support declarative Web HTML configs in the form, JSON editor, and schema reference. Import JSON with CSS selectors and field mappings into the editor for review before saving.
 - [x] Register a read-only REST API collector. Save the URL, records path, and field mappings through the Sources editor. Require `domain` and `username`, reject unknown and server-managed fields, and use normal ingestion.
-- [ ] Validate a declarative Web HTML configuration against the dedicated Secretline source before switching the production source. Executable scraper scripts require a separate sandbox design and security review.
+- [x] Add a separate Scripted source with two-admin approval, Bubblewrap isolation, an HTTPS fetch broker, and a passive Secretline adapter.
+- [x] Verify Bubblewrap isolation and compare passive Secretline discovery on a shared synthetic fixture.
+- [ ] Verify parity on authorized production inputs. Roll out the host runner and switch the source after parity sign-off and explicit worker rollout approval.
 
 ## Phase 4 — BYOK AI Assistant
 

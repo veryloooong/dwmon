@@ -38,6 +38,7 @@ class Severity(StrEnum):
 
 
 class SourceKind(StrEnum):
+    SCRIPTED = "scripted"
     TELEGRAM_CHANNEL = "telegram_channel"
     TELEGRAM_BOT = "telegram_bot"
     WEB_BS4 = "web_bs4"

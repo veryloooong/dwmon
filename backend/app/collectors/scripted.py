@@ -1,0 +1,115 @@
+import asyncio
+import tempfile
+from contextlib import suppress
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, BinaryIO
+
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app.collectors.base import CollectionScope, CollectorResult, RawObservation
+from app.collectors.custom.secretline import SecretlineCollector
+from app.config import Settings
+from app.domain.enums import SourceKind
+from app.script_runtime.protocol import CHUNK_SIZE, CONTROL_LIMIT, ITEM_ID, MAX_ITEMS, FetchPolicy
+from app.script_runtime.runner import read_frame, write_frame
+from app.services.collector_scripts import ScriptBinding, approved_script
+
+_MAX_LINE_BYTES = 8 * 1024
+_MAX_FINDINGS = 25_000
+
+
+def _bounded_lines(content: BinaryIO):
+    while line := content.readline(_MAX_LINE_BYTES + 1):
+        if len(line) > _MAX_LINE_BYTES:
+            while line and not line.endswith(b"\n"):
+                line = content.readline(_MAX_LINE_BYTES + 1)
+            continue
+        yield line.decode("utf-8", errors="replace")
+
+
+def _scan(content: BinaryIO, file_id: str, scope: CollectionScope, max_matches: int) -> list[RawObservation]:
+    observations: list[RawObservation] = []
+    for line in _bounded_lines(content):
+        observations.extend(SecretlineCollector.parse_hit_lines([line], file_id, file_id, scope=scope))
+        if len(observations) > max_matches:
+            raise ValueError("Scripted collection exceeded the observation limit")
+    return observations
+
+
+class ScriptedCollector:
+    kind = SourceKind.SCRIPTED.value
+
+    def __init__(self, settings: Settings, factory: async_sessionmaker[AsyncSession]) -> None:
+        self.settings = settings
+        self.factory = factory
+
+    async def collect(
+        self, config: dict[str, Any], checkpoint: dict[str, Any], dry_run: bool = False, *, scope: CollectionScope,
+    ) -> CollectorResult:
+        binding = ScriptBinding.model_validate({"version_id": config.get("version_id")})
+        seen = [str(item) for item in (checkpoint.get("seen_ids") or [])][-2_000:]
+        async with self.factory() as session:
+            version = await approved_script(session, binding)
+            policy = FetchPolicy.model_validate(version.policy)
+
+        observations: list[RawObservation] = []
+        fetched: list[str] = []
+        received = 0
+        try:
+            async with asyncio.timeout(policy.timeout_seconds + 15):
+                reader, writer = await asyncio.open_unix_connection(self.settings.script_runner_socket, limit=CONTROL_LIMIT)
+                try:
+                    await write_frame(writer, {
+                        "code": version.code, "sha256": version.sha256, "policy": policy.model_dump(),
+                        "seen_ids": seen, "dry_run": dry_run,
+                    })
+                    while True:
+                        frame = await read_frame(reader)
+                        if frame.get("status") == "done":
+                            skipped, planned = frame.get("skipped"), frame.get("items")
+                            ignored = frame.get("ignored", [])
+                            if type(skipped) is not int or type(planned) is not int or not (
+                                0 <= skipped <= 100_000 and 0 <= planned <= MAX_ITEMS
+                                and (dry_run or planned == len(fetched))
+                                and isinstance(ignored, list) and len(ignored) + planned <= MAX_ITEMS
+                                and all(isinstance(item, str) and ITEM_ID.fullmatch(item) and item not in fetched for item in ignored)
+                            ):
+                                raise ValueError("Invalid runner completion")
+                            break
+                        item_id, size = frame.get("id"), frame.get("size")
+                        if frame.get("status") != "file" or dry_run or len(fetched) >= MAX_ITEMS or not (
+                            isinstance(item_id, str) and ITEM_ID.fullmatch(item_id) and item_id not in fetched
+                            and item_id not in seen and type(size) is int and 0 <= size <= policy.max_download_bytes - received
+                        ):
+                            raise ValueError("Runner declined or returned invalid output")
+                        with tempfile.TemporaryFile(dir=Path(self.settings.scratch_dir)) as content:
+                            remaining = size
+                            while remaining:
+                                chunk = await reader.readexactly(min(remaining, CHUNK_SIZE))
+                                content.write(chunk)
+                                remaining -= len(chunk)
+                            content.seek(0)
+                            matches = await asyncio.to_thread(_scan, content, item_id, scope, _MAX_FINDINGS - len(observations))
+                        observations.extend(matches)
+                        received += size
+                        fetched.append(item_id)
+                finally:
+                    writer.close()
+                    with suppress(OSError):
+                        await writer.wait_closed()
+        except (OSError, ValueError, TimeoutError, EOFError, RecursionError):
+            raise RuntimeError("Scripted collector failed or exceeded its limits") from None
+
+        if not config.get("preserve_secretline_label"):
+            for observation in observations:
+                observation.source_label = "Scripted collector"
+        return CollectorResult(
+            observations=observations,
+            updated_checkpoint=None if dry_run else {
+                **checkpoint,
+                "seen_ids": list(dict.fromkeys([*seen, *fetched, *ignored]))[-2_000:],
+                "last_run": datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S"),
+            },
+            logs=[f"scripted items={planned} downloaded={len(fetched)} skipped={skipped} matches={len(observations)}"],
+        )

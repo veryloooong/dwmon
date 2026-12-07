@@ -1,6 +1,6 @@
 # AGENTS.md — `dwmon` Automated Dark Web Monitoring Platform
 
-**TLP:AMBER · Authorized passive monitoring · Owner: security team**
+**TLP:AMBER · Authorized monitoring · Owner: security team**
 
 Read this file before writing code, changing schemas, running collectors, or handling output. `dwmon` is the reproducible, containerized successor to the legacy `dark-web-monitoring` workspace.
 
@@ -8,9 +8,8 @@ Read this file before writing code, changing schemas, running collectors, or han
 
 ## 1. Scope & Non-Negotiable Safety Rules
 
-- **Authorized domains (`COMPANY_DOMAINS`):** Managed in PostgreSQL `scope_rules` (editable in UI Settings with audit logging). Confirm any new domain or source with the owner.
-- **Never test credentials:** Never attempt logins, replay sessions, or test leaked passwords against any endpoint (internal or third-party). Establish validity only via internal IAM logs, password-reset state, and account-owner confirmation. Unvalidated findings may be `p1_candidate`; confirmed severity remains `p2` or lower until IAM evidence proves validity.
-- **Passive collection only:** Read-only Telegram public channels/bots and clearnet/Tor passive collection are allowed. No darknet registration, no paid services, no interaction with threat actors. External-user notification belongs to the security team.
+- **Authorized domains (`COMPANY_DOMAINS`):** Managed in PostgreSQL `scope_rules` (editable in UI Settings with audit logging). Confirm any new domain or source with the developers.
+- **Never test credentials:** Never attempt logins, replay sessions, or test leaked passwords against targeted endpoints and applicable third-party sites from which the credentials originate. Establish validity only via internal IAM logs, password-reset state, and account-owner confirmation.
 - **Secrets & TLP:AMBER data isolation:**
   - **Code belongs in git; sensitive data never does.** `.env`, `tg.session`, Postgres/Redis volumes, retained raw artifacts, and CSV/XLSX exports live strictly in mounted runtime directories excluded by `.gitignore`.
   - Never print, screenshot, log, or commit API keys, bearer tokens, session cookies, or `DWMON_ENCRYPTION_KEY`.

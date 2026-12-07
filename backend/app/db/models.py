@@ -64,6 +64,20 @@ class ApiKey(Base):
     user: Mapped[User] = relationship(back_populates="api_keys")
 
 
+class CollectorScript(Base):
+    __tablename__ = "collector_scripts"
+
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
+    name: Mapped[str] = mapped_column(String(128))
+    code: Mapped[str] = mapped_column(Text)
+    sha256: Mapped[str] = mapped_column(String(64))
+    policy: Mapped[dict] = mapped_column(JSONType)
+    status: Mapped[str] = mapped_column(String(16), default="draft")
+    uploader_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"))
+    reviewer_id: Mapped[UUID | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class ScopeRule(Base):
     __tablename__ = "scope_rules"
 
@@ -91,6 +105,7 @@ class ScopeRule(Base):
 
 class Source(Base):
     __tablename__ = "sources"
+    script_rollback: Mapped[dict | None] = mapped_column(JSONType, nullable=True)
 
     id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
     name: Mapped[str] = mapped_column(String(128), unique=True, nullable=False, index=True)

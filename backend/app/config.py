@@ -18,6 +18,7 @@ class Settings(BaseSettings):
     export_rate_limit_per_minute: int = 10
     artifact_dir: str = "/var/lib/dwmon/artifacts"
     scratch_dir: str = "/var/lib/dwmon/scratch"
+    script_runner_socket: str = "/run/dwmon-script-runner/runner.sock"
     tg_api_id: int | None = None
     tg_api_hash: str = ""
     tg_session_path: str = "/var/lib/dwmon/sessions/tg"

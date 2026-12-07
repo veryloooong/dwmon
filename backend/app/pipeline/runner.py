@@ -103,6 +103,8 @@ class PipelineRunner:
             )
         )
         cfg = {**source.config, **(config_override or {})}
+        if source.kind == SourceKind.SCRIPTED.value and source.script_rollback is not None:
+            cfg["preserve_secretline_label"] = True
         rule = await self._scope.get_or_create_default()
         fetch_stage = await self._start_stage(run.id, StageName.FETCH)
         run_id = run.id

@@ -34,7 +34,7 @@ for (const { kind, option, field, value, config } of newSourceCases) {
       const offeredKinds = await kinds.locator("option").evaluateAll((options) =>
         options.map((entry) => (entry as HTMLOptionElement).value).filter(Boolean).sort(),
       )
-      expect(offeredKinds).toEqual(["rest_api", "telegram_channel", "web_bs4"])
+      expect(offeredKinds).toEqual(["rest_api", "scripted", "telegram_channel", "web_bs4"])
     }
     await choose(page, kinds, option)
     await dialog.getByLabel(field, { exact: true }).fill(value)
@@ -87,6 +87,28 @@ test("Web HTML imports a declarative scraper config for review before saving", a
   )
   await dialog.getByRole("button", { name: "Save", exact: true }).click()
   expect((await save).postDataJSON()).toMatchObject({ config })
+})
+
+test("Scripted sources pin an approved version and start paused", async ({ page, api }) => {
+  const id = "41000000-0000-4000-8000-000000000001"
+  const version = { id, name: "Reviewed fixture", sha256: "a".repeat(64), status: "approved" }
+  api.stub("GET", "/collector-scripts", () => ({ json: [version, { ...version, id: "draft", name: "Draft fixture", status: "draft" }] }))
+  api.stub("POST", "/sources", () => ({ status: 201, json: { ...source, kind: "scripted", enabled: false } }))
+
+  await visit(page, "Sources")
+  await page.getByRole("button", { name: "New source", exact: true }).click()
+  const dialog = page.getByRole("dialog", { name: "New source" })
+  await dialog.getByLabel("Name", { exact: true }).fill("Synthetic scripted source")
+  await choose(page, dialog.getByLabel("Source kind"), "Scripted")
+  const create = dialog.getByRole("button", { name: "Create source" })
+  await expect(create).toBeDisabled()
+  await dialog.getByLabel("Approved script version").click()
+  await expect(page.getByRole("option", { name: "Draft fixture", exact: false })).toHaveCount(0)
+  await page.getByRole("option", { name: /Reviewed fixture/ }).click()
+  await create.click()
+  await expect(dialog).toHaveCount(0)
+  expect(api.requests.find(({ method, path }) => method === "POST" && path === "/sources")?.body)
+    .toMatchObject({ kind: "scripted", enabled: false, config: { version_id: id } })
 })
 
 test("Web HTML editing preserves the collector's nested configuration", async ({ page, api }) => {

@@ -9,6 +9,7 @@
 
 # Runtime data, volumes, evidence, and exports (TLP:AMBER - never commit)
 data/
+secrets/
 artifacts/
 evidence/
 sessions/

@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.api.pipeline_routers import pipeline_router
 from app.api.routers import router
+from app.api.script_routers import script_router
 from app.config import Settings, get_settings
 from app.db.session import create_engine_and_sessionmaker
 from app.security.auth import JwtTokenProvider
@@ -35,9 +36,10 @@ def create_app(
         max_requests=cfg.export_rate_limit_per_minute,
         window_seconds=60,
     )
-    app.state.collector_registry = build_default_registry()
+    app.state.collector_registry = build_default_registry(cfg, session_factory)
     app.include_router(router)
     app.include_router(pipeline_router)
+    app.include_router(script_router)
     return app
 
 
