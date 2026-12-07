@@ -8,7 +8,7 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.bounded_upload import BoundedUploadRoute
-from app.api.deps import get_session, require_roles
+from app.api.deps import get_optional_user, get_session, require_roles
 from app.db.models import AuditEvent, CollectorScript, PipelineRun, Source, User
 from app.domain.enums import Role, RunStatus, SourceKind
 from app.script_runtime.protocol import SCRIPT_LIMIT, FetchPolicy, script_digest
@@ -99,18 +99,46 @@ async def get_version(version_id: UUID, _user: User = Depends(session_admin), se
     return version
 
 
+async def _deny_approve(
+    session: AsyncSession, actor: str, version_id: UUID, status_code: int, detail: str
+) -> None:
+    session.add(
+        AuditEvent(
+            actor=actor,
+            action="collector_script.approve_denied",
+            target_type="collector_script",
+            target_id=version_id,
+            diff={"status_code": status_code},
+        )
+    )
+    await session.commit()
+    raise HTTPException(status_code, detail)
+
+
 @script_router.post("/{version_id}/approve", response_model=Version)
-async def approve(version_id: UUID, body: Review, user: User = Depends(session_admin), session: AsyncSession = Depends(get_session)):
+async def approve(
+    version_id: UUID,
+    body: Review,
+    request: Request,
+    user: User | None = Depends(get_optional_user),
+    session: AsyncSession = Depends(get_session),
+):
+    if user is None:
+        await _deny_approve(session, "anonymous", version_id, 401, "Missing or invalid credentials")
+    if Role(user.role) != Role.ADMIN or getattr(request.state, "api_key_scopes", None) is not None:
+        await _deny_approve(session, user.username, version_id, 403, "Script review requires an administrator session")
     version = await get_version(version_id, user, session)
     if version.uploader_id == user.id or script_digest(version.code) != body.sha256:
-        raise HTTPException(409, "Approval requires a different administrator and the reviewed digest")
+        await _deny_approve(
+            session, user.username, version_id, 409, "Approval requires a different administrator and the reviewed digest"
+        )
     result = await session.execute(
         update(CollectorScript).where(
             CollectorScript.id == version_id, CollectorScript.status == "draft", CollectorScript.sha256 == body.sha256,
         ).values(status="approved", reviewer_id=user.id).returning(CollectorScript.id)
     )
     if result.scalar_one_or_none() is None:
-        raise HTTPException(409, "Script is no longer a reviewable draft")
+        await _deny_approve(session, user.username, version_id, 409, "Script is no longer a reviewable draft")
     _audit(session, user, "collector_script.approve", version_id, sha256=body.sha256)
     await session.commit()
     await session.refresh(version)

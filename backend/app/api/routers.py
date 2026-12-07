@@ -10,6 +10,7 @@ from app.api.deps import (
     get_auth_service,
     get_cipher,
     get_current_user,
+    get_optional_user,
     get_session,
     require_roles,
 )
@@ -155,10 +156,26 @@ async def get_overview_stats(
 
 
 @router.post("/auth/login", response_model=TokenResponse)
-async def login(body: LoginRequest, auth_svc: AuthService = Depends(get_auth_service)) -> TokenResponse:
+async def login(
+    body: LoginRequest,
+    session: AsyncSession = Depends(get_session),
+    auth_svc: AuthService = Depends(get_auth_service),
+) -> TokenResponse:
     token = await auth_svc.authenticate(body.username, body.password)
     if token is None:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid username or password")
+    user = await SqlAlchemyUserRepository(session).get_by_username(body.username)
+    if user is not None:
+        await SqlAlchemyAuditRepository(session).add(
+            AuditEvent(
+                actor=user.username,
+                action="auth.login",
+                target_type="user",
+                target_id=user.id,
+                diff={},
+            )
+        )
+        await session.commit()
     return TokenResponse(access_token=token)
 
 
@@ -183,8 +200,23 @@ async def create_api_key(
     auth_svc: AuthService = Depends(get_auth_service),
 ) -> ApiKeyCreatedOut:
     raw, row = await auth_svc.create_api_key(user.id, body.name, body.scopes, expires_at=body.expires_at)
+    out = ApiKeyCreatedOut(id=row.id, name=row.name, scopes=row.scopes, api_key=raw, expires_at=row.expires_at)
+    serialized = out.model_dump(mode="json")
+    await SqlAlchemyAuditRepository(session).add(
+        AuditEvent(
+            actor=user.username,
+            action="api_key.create",
+            target_type="api_key",
+            target_id=row.id,
+            diff={
+                "name": row.name,
+                "scopes": list(row.scopes),
+                "expires_at": serialized["expires_at"],
+            },
+        )
+    )
     await session.commit()
-    return ApiKeyCreatedOut(id=row.id, name=row.name, scopes=row.scopes, api_key=raw, expires_at=row.expires_at)
+    return out
 
 
 @router.delete("/auth/api-keys/{key_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -366,10 +398,38 @@ async def get_finding(
 @router.post("/findings/{finding_id}/reveal", response_model=RevealResponse)
 async def reveal_finding_password(
     finding_id: UUID,
-    user: User = Depends(require_roles(Role.ADMIN, Role.ANALYST, scope="findings:reveal")),
+    request: Request,
+    user: User | None = Depends(get_optional_user),
     session: AsyncSession = Depends(get_session),
     cipher: FernetPasswordCipher = Depends(get_cipher),
 ) -> RevealResponse:
+    if user is None:
+        await SqlAlchemyAuditRepository(session).add(
+            AuditEvent(
+                actor="anonymous",
+                action="password.reveal_denied",
+                target_type="finding",
+                target_id=finding_id,
+                diff={"status_code": status.HTTP_401_UNAUTHORIZED},
+            )
+        )
+        await session.commit()
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Missing or invalid credentials")
+    api_key_scopes = getattr(request.state, "api_key_scopes", None)
+    if Role(user.role) not in (Role.ADMIN, Role.ANALYST) or (
+        api_key_scopes is not None and "findings:reveal" not in api_key_scopes
+    ):
+        await SqlAlchemyAuditRepository(session).add(
+            AuditEvent(
+                actor=user.username,
+                action="password.reveal_denied",
+                target_type="finding",
+                target_id=finding_id,
+                diff={"status_code": status.HTTP_403_FORBIDDEN},
+            )
+        )
+        await session.commit()
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Insufficient permissions")
     svc = TriageService(
         session=session,
         findings=SqlAlchemyFindingRepository(session),

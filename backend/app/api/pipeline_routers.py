@@ -295,6 +295,23 @@ async def create_source(
     )
     created = await repo.create(src)
     await _validate_script_binding(session, src.kind, src.config, _user, src.id)
+    await SqlAlchemyAuditRepository(session).add(
+        AuditEvent(
+            actor=_user.username,
+            action="source.create",
+            target_type="source",
+            target_id=created.id,
+            diff={
+                "name": created.name,
+                "kind": created.kind,
+                "queue": created.queue,
+                "enabled": created.enabled,
+                "cron_expr": created.cron_expr,
+                "catch_up": created.catch_up,
+                "config": _redact_sensitive_config(created.config),
+            },
+        )
+    )
     await session.commit()
     return _serialize_source(created, include_config=True)
 
@@ -310,26 +327,45 @@ async def update_source(
     src = await repo.get_by_id(source_id)
     if src is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Source not found")
-    if body.queue is not None:
+    diff: dict[str, Any] = {}
+    if body.queue is not None and body.queue != src.queue:
+        diff["queue"] = {"from": src.queue, "to": body.queue}
         src.queue = body.queue
-    if body.enabled is not None:
+    if body.enabled is not None and body.enabled != src.enabled:
+        diff["enabled"] = {"from": src.enabled, "to": body.enabled}
         src.enabled = body.enabled
-    if body.cron_expr is not None:
+    if body.cron_expr is not None and body.cron_expr != src.cron_expr:
+        diff["cron_expr"] = {"from": src.cron_expr, "to": body.cron_expr}
         src.cron_expr = body.cron_expr
-    if body.catch_up is not None:
+    if body.catch_up is not None and body.catch_up != src.catch_up:
+        diff["catch_up"] = {"from": src.catch_up, "to": body.catch_up}
         src.catch_up = body.catch_up
     if body.config is not None:
         config = _restore_redacted_config(body.config, src.config)
         _validate_rest_source(src.kind, config)
         if config != src.config:
             await _validate_script_binding(session, src.kind, config, _user, src.id)
-        src.config = config
+            diff["config"] = {
+                "from": _redact_sensitive_config(src.config),
+                "to": _redact_sensitive_config(config),
+            }
+            src.config = config
     if body.enabled is True and src.kind == SourceKind.SCRIPTED.value:
         try:
             await approved_script(session, ScriptBinding.model_validate(src.config))
         except ValueError as exc:
             raise HTTPException(409, "Enable requires an approved script version") from exc
     saved = await repo.save(src)
+    if diff:
+        await SqlAlchemyAuditRepository(session).add(
+            AuditEvent(
+                actor=_user.username,
+                action="source.update",
+                target_type="source",
+                target_id=saved.id,
+                diff=diff,
+            )
+        )
     await session.commit()
     return _serialize_source(saved, include_config=True)
 
@@ -366,6 +402,16 @@ async def trigger_source_run(
         run = await runner.run_source(source_id, trigger="manual", report_progress=True)
     except LookupError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    await SqlAlchemyAuditRepository(session).add(
+        AuditEvent(
+            actor=_user.username,
+            action="run.trigger",
+            target_type="pipeline_run",
+            target_id=run.id,
+            diff={"source_id": str(source_id), "status": run.status},
+        )
+    )
+    await session.commit()
     return PipelineRunOut.model_validate(run)
 
 

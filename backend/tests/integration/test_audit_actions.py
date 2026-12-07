@@ -77,7 +77,6 @@ async def _audit_entries(api_client, admin):
 
 
 
-@pytest.mark.xfail(strict=True, raises=MissingAuditEntry, reason="API key creation audit is pending")
 async def test_api_key_creation_audits_metadata_without_key_material(api_client, login_as):
     admin = await login_as("admin")
     payload = {"name": "synthetic-audit-key", "scopes": ["findings:read"], "expires_at": "2040-01-01T00:00:00Z"}
@@ -103,7 +102,6 @@ def web_source_config():
     }
 
 
-@pytest.mark.xfail(strict=True, raises=MissingAuditEntry, reason="Source creation audit is pending")
 async def test_creating_source_audits_actor_and_source_without_config_secrets(api_client, login_as, web_source_config):
     admin = await login_as("admin")
     created = await api_client.post("/api/v1/sources", headers=admin, json={
@@ -116,7 +114,6 @@ async def test_creating_source_audits_actor_and_source_without_config_secrets(ap
     _expect_event(events, "source.create", "admin", "source", created.json()["id"])
 
 
-@pytest.mark.xfail(strict=True, raises=MissingAuditEntry, reason="Source update audit is pending")
 @pytest.mark.parametrize("changes", [
     {"queue": "heavy"}, {"enabled": False}, {"enabled": True}, {"cron_expr": "0 8 * * *"}, {"catch_up": False},
     {"config": {"base_url": "https://updated.example.invalid"}},
@@ -170,7 +167,6 @@ async def run_audit_source(api_app, api_client, login_as, request):
     return admin, response.json()["id"], terminal_status
 
 
-@pytest.mark.xfail(strict=True, raises=MissingAuditEntry, reason="Manual run audit is pending")
 @pytest.mark.parametrize("run_audit_source", ["succeeded", "failed"], indirect=True)
 async def test_triggering_manual_run_writes_an_audit_entry(api_client, run_audit_source):
     admin, source_id, terminal_status = run_audit_source
@@ -190,7 +186,6 @@ async def test_dry_run_adds_no_audit_entry(api_client, run_audit_source):
     assert await _audit_entries(api_client, admin) == before
 
 
-@pytest.mark.xfail(strict=True, raises=MissingAuditEntry, reason="Successful sign-in audit is pending")
 async def test_sign_in_audits_success_without_password_or_token(api_client, login_as):
     admin = await login_as("admin")
     before_ids = {row["id"] for row in await _audit_entries(api_client, admin)}
@@ -231,7 +226,6 @@ async def test_marking_notification_read_adds_no_audit_entry(api_app, api_client
     assert await _audit_entries(api_client, admin) == before
 
 
-@pytest.mark.xfail(strict=True, raises=MissingAuditEntry, reason="Denied password reveal audit is pending")
 @pytest.mark.parametrize(("actor", "status"), [("viewer", 403), ("anonymous", 401)])
 async def test_denied_password_reveal_has_a_separate_audit_action(api_client, login_as, actor, status):
     admin = await login_as("admin")
@@ -248,7 +242,6 @@ async def test_denied_password_reveal_has_a_separate_audit_action(api_client, lo
     _expect_event(events, "password.reveal_denied", actor, "finding", finding["id"])
 
 
-@pytest.mark.xfail(strict=True, raises=MissingAuditEntry, reason="Rejected script approval audit is pending")
 @pytest.mark.parametrize(("actor", "status"), [("admin", 409), ("viewer", 403), ("anonymous", 401)])
 async def test_rejected_script_approval_has_a_separate_audit_action(api_app, api_client, login_as, tmp_path, actor, status):
     api_app.state.settings.scratch_dir = str(tmp_path)

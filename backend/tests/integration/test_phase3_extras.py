@@ -74,11 +74,12 @@ async def test_password_reset_persists_and_audits_only_metadata(api_app, api_cli
     audit = await api_client.get("/api/v1/audit", headers=headers)
     assert audit.status_code == 200
     events = [event for event in audit.json()["items"] if event["target_id"] == user_id]
-    assert len(events) == 2
-    assert all(event["actor"] == "admin" and event["target_type"] == "user" for event in events)
-    assert {event["action"]: event["diff"] for event in events} == {
-        "user.create": {"username": "synthetic-reset", "role": "analyst"},
-        "user.update": {"password_reset": True},
+    assert len(events) == 3
+    assert all(event["target_type"] == "user" for event in events)
+    assert {event["action"]: (event["actor"], event["diff"]) for event in events} == {
+        "user.create": ("admin", {"username": "synthetic-reset", "role": "analyst"}),
+        "user.update": ("admin", {"password_reset": True}),
+        "auth.login": ("synthetic-reset", {}),
     }
 
 

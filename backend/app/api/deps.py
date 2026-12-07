@@ -78,6 +78,19 @@ async def get_current_user(
     return user
 
 
+async def get_optional_user(
+    request: Request,
+    creds: HTTPAuthorizationCredentials | None = Depends(_bearer),
+    session: AsyncSession = Depends(get_session),
+    jwt_provider: JwtTokenProvider = Depends(get_jwt_provider),
+    auth_svc: AuthService = Depends(get_auth_service),
+) -> User | None:
+    try:
+        return await get_current_user(request, creds, session, jwt_provider, auth_svc)
+    except HTTPException:
+        return None
+
+
 def require_roles(*allowed: Role, scope: str | tuple[str, ...] | None = None) -> Callable:
     allowed_scopes = (scope,) if isinstance(scope, str) else tuple(scope or ())
 
