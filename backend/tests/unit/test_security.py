@@ -82,7 +82,10 @@ def test_uvicorn_entrypoint_requires_jwt_secret(tmp_path: Path) -> None:
         "-c",
         "from uvicorn.importer import import_from_string; import_from_string('app.main:app')",
     ]
-    env = {"PYTHONPATH": str(Path(__file__).resolve().parents[2])}
+    env = {
+        "PYTHONPATH": str(Path(__file__).resolve().parents[2]),
+        "DWMON_ENCRYPTION_KEY": Fernet.generate_key().decode("utf-8"),
+    }
     missing = subprocess.run(command, cwd=tmp_path, env=env, capture_output=True, text=True, timeout=15)
     assert missing.returncode != 0
     assert "DWMON_JWT_SECRET must be set" in missing.stderr
@@ -90,6 +93,33 @@ def test_uvicorn_entrypoint_requires_jwt_secret(tmp_path: Path) -> None:
     env["DWMON_JWT_SECRET"] = "synthetic-entrypoint-test-value-32"
     configured = subprocess.run(command, cwd=tmp_path, env=env, capture_output=True, text=True, timeout=15)
     assert configured.returncode == 0, configured.stderr
+
+
+def test_settings_resolved_encryption_key_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("DWMON_ENCRYPTION_KEY", raising=False)
+    with pytest.raises(ValueError, match="DWMON_ENCRYPTION_KEY"):
+        Settings(_env_file=None).resolved_encryption_key()
+    with pytest.raises(ValueError, match="DWMON_ENCRYPTION_KEY"):
+        Settings(_env_file=None, dwmon_encryption_key="   ").resolved_encryption_key()
+    with pytest.raises(ValueError, match="DWMON_ENCRYPTION_KEY"):
+        Settings(_env_file=None, dwmon_encryption_key="not-a-valid-fernet-key").resolved_encryption_key()
+    valid = Fernet.generate_key().decode("utf-8")
+    assert Settings(_env_file=None, dwmon_encryption_key=valid).resolved_encryption_key() == valid
+
+
+def test_uvicorn_entrypoint_requires_encryption_key(tmp_path: Path) -> None:
+    command = [
+        sys.executable,
+        "-c",
+        "from uvicorn.importer import import_from_string; import_from_string('app.main:app')",
+    ]
+    env = {
+        "PYTHONPATH": str(Path(__file__).resolve().parents[2]),
+        "DWMON_JWT_SECRET": "synthetic-entrypoint-test-value-32",
+    }
+    missing = subprocess.run(command, cwd=tmp_path, env=env, capture_output=True, text=True, timeout=15)
+    assert missing.returncode != 0
+    assert "DWMON_ENCRYPTION_KEY" in missing.stderr
 
 
 def test_export_openapi_does_not_require_runtime_jwt_secret(tmp_path: Path) -> None:

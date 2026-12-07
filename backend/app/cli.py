@@ -205,10 +205,18 @@ def export_openapi(
     out: Path | None = typer.Option(None, "--out", dir_okay=False, help="Write OpenAPI JSON to file"),
 ) -> None:
     """Export FastAPI OpenAPI schema JSON offline without connecting to DB/Redis."""
+    from cryptography.fernet import Fernet
+
     from app.config import Settings
     from app.main import create_app
 
-    spec = create_app(settings=Settings(_env_file=None, dwmon_jwt_secret=secrets.token_hex(32))).openapi()
+    spec = create_app(
+        settings=Settings(
+            _env_file=None,
+            dwmon_encryption_key=Fernet.generate_key().decode("utf-8"),
+            dwmon_jwt_secret=secrets.token_hex(32),
+        )
+    ).openapi()
     payload = json.dumps(spec, indent=2, sort_keys=True) + "\n"
     if out is not None:
         out.parent.mkdir(parents=True, exist_ok=True)

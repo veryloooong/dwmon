@@ -24,10 +24,14 @@ class Settings(BaseSettings):
     tg_session_path: str = "/var/lib/dwmon/sessions/tg"
 
     def resolved_encryption_key(self) -> str:
-        if self.dwmon_encryption_key.strip():
-            return self.dwmon_encryption_key.strip()
-        # Fallback ephemeral dev key if unset in non-prod; prod must set DWMON_ENCRYPTION_KEY
-        return Fernet.generate_key().decode("utf-8")
+        key = self.dwmon_encryption_key.strip()
+        if not key:
+            raise ValueError("DWMON_ENCRYPTION_KEY must be set to a valid Fernet key")
+        try:
+            Fernet(key.encode("utf-8"))
+        except (ValueError, TypeError) as exc:
+            raise ValueError("DWMON_ENCRYPTION_KEY must be a valid URL-safe base64 32-byte Fernet key") from exc
+        return key
 
     def resolved_jwt_secret(self) -> str:
         secret = self.dwmon_jwt_secret.strip()
