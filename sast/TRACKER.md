@@ -1,0 +1,62 @@
+# SAST Remediation Tracker
+
+Tracks all 35 confirmed findings from [final-report.md](./final-report.md) (baseline `6584f13`, generated 2026-12-04).
+
+**Last updated:** 2026-12-07
+
+## Progress Summary
+
+| Severity | Total | Fixed | Open |
+|---|---:|---:|---:|
+| Critical | 1 | 1 | 0 |
+| High | 13 | 6 | 7 |
+| Medium | 15 | 0 | 15 |
+| Low | 6 | 1 | 5 |
+| **Total** | **35** | **8** | **27** |
+
+## Critical
+
+- [x] **#1** — Publicly known default HS256 signing secret allows full token forgery (`JWT`) — Fixed in `f2a143` (removed hardcoded default, fail-closed startup validation, `MIN_JWT_SECRET_LENGTH = 32`).
+
+## High
+
+- [ ] **#2** — Ripgrep `--pre` argument injection via unvalidated source `config` enables arbitrary binary execution (`RCE`) — `telegram_channel.py`, `secretline.py`, `pipeline_routers.py`.
+- [x] **#3** — Bulk plaintext credential export with no audit trail, no row cap, and no rate limit (`Business Logic`) — Fixed in `e0d5272` (audited `findings.export`, 50,000 row cap, sliding-window rate limit).
+- [x] **#4** — `GET /api/v1/sources` returns full Admin-only collector `config` to any authenticated principal (`IDOR / Missing Auth`) — Fixed in `8333dc3` (redacted for non-admins, secret keys stripped/masked).
+- [x] **#5** — API-key entitlement model is advisory: scopes unenforced on read routes, `expires_at` unchecked, no revocation route, `*` accepted (`IDOR / Missing Auth / Business Logic`) — Fixed in `d42d1f7` (allowlist, read-route scopes, `expires_at` enforcement, `DELETE /api/v1/auth/api-keys/{key_id}`).
+- [ ] **#6** — SSRF-01: `web_bs4` collector fetches admin-controlled URL with response read-back (`SSRF`) — `web_bs4.py`.
+- [x] **#7** — Secretline download path built from unsanitized remote `data-file-id` (`Path Traversal`) — Fixed in `3a1a27e` (`_SAFE_FILE_ID_RE`, `_safe_download_dest()`).
+- [ ] **#8** — SSRF-02: `secretline` `base_url` reaches `urllib.request.OpenerDirector.open` (`SSRF`) — `secretline.py`.
+- [ ] **#9** — SSRF-03: stored `webhook_url` used verbatim as outbound POST destination (`SSRF`) — `sinks.py`, `schemas.py`.
+- [ ] **#10** — SSRF-04: Secretline mirror downloaders (`curl`/`megadl`) fetch scraped remote URLs (`SSRF`) — `secretline.py` *(also mitigated when `secretline-free` switches to sandboxed `scripted` collector)*.
+- [ ] **#11** — Ephemeral Fernet key fallback silently destroys credential decryptability across processes and restarts (`Business Logic`) — `config.py`, `main.py`, `tasks.py`.
+- [x] **#12** — Manual upload injects fabricated findings and P1 alerts with no audit trail and no size limit (`Business Logic`) — Fixed in `4c83d6d` (bounded request size, audited `oathnet_html.upload`, unverified upload alerts suppressed).
+- [x] **#13** — Admin-configured `company_domains` ignored by severity classification and Telegram/Secretline scope filters (`Business Logic`) — Fixed in `4c83d6d` (saved scope enforced through collection and severity classification).
+- [ ] **#14** — No failure isolation between pipeline stages — one bad observation or webhook failure discards the whole run (`Business Logic`) — `runner.py`, `sinks.py`.
+
+## Medium
+
+- [ ] **#15** — Soft-deleted findings remain revealable, listable, and counted (`Business Logic / IDOR`) — `triage_service.py`, `routers.py`, `sqlalchemy.py`.
+- [ ] **#16** — `GET /api/v1/settings` discloses SIEM webhook destination and monitoring scope to every authenticated principal (`IDOR / Missing Auth`) — `routers.py`, `schemas.py`.
+- [ ] **#17** — Run stage log excerpts and SSE log stream readable by `read_only` principals (`Missing Auth`) — `pipeline_routers.py`.
+- [ ] **#18** — No JWT revocation — 8-hour tokens survive logout and admin password reset (`JWT`) — `auth.py`, `config.py`, `deps.py`.
+- [ ] **#19** — False-positive and verified-invalid findings exported as live plaintext credentials (`Business Logic`) — `export_service.py`.
+- [ ] **#20** — Notification read-state is global, writable by any authenticated principal, and unaudited (`IDOR / Missing Auth / Business Logic`) — `pipeline_routers.py`, `sqlalchemy.py`, `models.py`.
+- [ ] **#21** — No last-admin protection and no non-empty scope validation (`Business Logic`) — `routers.py`, `reclassify_service.py`.
+- [ ] **#22** — Severity / verification-status cross-field rules unenforced (`Business Logic`) — `schemas.py`, `triage_service.py`.
+- [ ] **#23** — Admin exclusion patterns are unvalidated regexes applied to untrusted content (`Business Logic`) — `reclassify_service.py`, `classifiers.py`, `runner.py`.
+- [ ] **#24** — Secretline dry run registers external accounts, and transient download failures permanently skip files (`Business Logic`) — `secretline.py`.
+- [ ] **#25** — Cron schedule not enforced for `web_bs4` sources (`Business Logic`) — `scheduler.py`, `web_bs4.py`.
+- [ ] **#26** — Cron expressions never validated server-side (`Business Logic`) — `pipeline_routers.py`, `scheduler.py`.
+- [ ] **#27** — Quota guard and 429/403 circuit breaker are dead code; `quota_alerts` never fires (`Business Logic`) — `quota.py`, `hibp.py`, `runner.py`, `routers.py`.
+- [ ] **#28** — No concurrency guard on runs of the same source (`Business Logic`) — `pipeline_routers.py`, `runner.py`.
+- [ ] **#29** — Permanently failing sources retry forever with no backoff and flood notifications (`Business Logic`) — `scheduler.py`, `runner.py`.
+
+## Low
+
+- [ ] **#30** — JWT signing secret validated by length only — weak operator-chosen secrets accepted (`JWT`) — `auth.py`.
+- [ ] **#31** — FastAPI documentation and OpenAPI schema unauthenticated and reachable on host (`Missing Auth`) — `main.py`, `docker-compose.yml`, `nginx.conf`.
+- [x] **#32** — OathNet HTML / ULP manual upload endpoint accepts any file type with no validation (`File Upload`) — Fixed in `4c83d6d` (`.html`/`.htm` extension check, filename sanitization, bounded upload size).
+- [ ] **#33** — Upload OathNet HTML — Analyst-level endpoint performs Admin-only source creation (`Missing Auth`) — `pipeline_routers.py`.
+- [ ] **#34** — Source-kind enum and collector registry disagree (`Business Logic`) — `enums.py`, `tasks.py`, `pipeline_routers.py`.
+- [ ] **#35** — Artifact retention collides on content hash and does not react to policy changes (`Business Logic`) — `retention_service.py`, `tasks.py`.
