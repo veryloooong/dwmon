@@ -84,7 +84,7 @@ async def test_health_and_auth_rbac_redaction_and_triage(api_client: AsyncClient
     audit = await api_client.get("/api/v1/audit", headers=admin_headers)
     assert audit.status_code == 200
     actions = {e["action"] for e in audit.json()["items"]}
-    assert {"reveal_password", "update_status", "soft_delete", "restore_finding"}.issubset(actions)
+    assert {"password.reveal", "finding.update_status", "finding.soft_delete", "finding.restore"}.issubset(actions)
 
     # API key auth works
     key_resp = await api_client.post(
@@ -133,7 +133,7 @@ async def test_deleted_finding_preserves_original_reason_and_audit(api_client, l
     listed = await api_client.get("/api/v1/findings?include_deleted=true", headers=headers)
     assert [row["id"] for row in listed.json()["items"]] == [finding_id]
     audit = await api_client.get("/api/v1/audit", headers=headers)
-    deletes = [event for event in audit.json()["items"] if event["action"] == "soft_delete"]
+    deletes = [event for event in audit.json()["items"] if event["action"] == "finding.soft_delete"]
     assert [(event["actor"], event["target_id"], event["diff"]) for event in deletes] == [
         ("admin", finding_id, {"reason": "Synthetic triage reason"}),
     ]
@@ -152,7 +152,7 @@ async def test_analyst_reveal_is_audited_without_password_in_diff(api_client, lo
     audit = await api_client.get("/api/v1/audit", headers=admin)
     events = audit.json()["items"]
     assert [(event["actor"], event["action"], event["target_id"]) for event in events] == [
-        ("analyst", "reveal_password", finding_id),
+        ("analyst", "password.reveal", finding_id),
     ]
     assert "UltraSecret99!" not in audit.text
 

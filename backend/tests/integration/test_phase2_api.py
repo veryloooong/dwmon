@@ -156,7 +156,7 @@ async def test_sources_runs_notifications_and_oathnet_upload(phase2_client) -> N
     assert findings.json()["items"][0]["legacy_metadata"]["uploaded_by"] == "admin"
 
     audit = await client.get("/api/v1/audit", headers=headers)
-    upload_event, = [event for event in audit.json()["items"] if event["action"] == "manual_upload"]
+    upload_event, = [event for event in audit.json()["items"] if event["action"] == "oathnet_html.upload"]
     assert upload_event["actor"] == "admin"
     assert upload_event["target_id"] == run_id
     assert upload_event["diff"] == {

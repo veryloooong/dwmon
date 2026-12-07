@@ -206,7 +206,7 @@ export const test = base.extend<{
         const previous = settings
         settings = { ...settings, ...body }
         audit.push({
-          id: "70000000-0000-4000-8000-000000000001", action: "edit_settings", actor: "fixture-user",
+          id: "70000000-0000-4000-8000-000000000001", action: "settings.edit", actor: "fixture-user",
           target_id: null, target_type: "settings", created_at: timestamp,
           diff: { artifact_retention_ttl_days: { from: previous.artifact_retention_ttl_days, to: settings.artifact_retention_ttl_days } },
         })

@@ -177,7 +177,7 @@ async def test_model_cannot_call_password_reveal_as_admin(api_client, configure_
     assert any(kind in {"delta", "error"} for kind, _ in events)
     assert all(FINDING_PASSWORD not in json.dumps(call) for call in calls)
     audit = await api_client.get("/api/v1/audit", headers=configured)
-    assert all(item["action"] != "reveal_password" for item in audit.json()["items"])
+    assert all(item["action"] != "password.reveal" for item in audit.json()["items"])
 
 
 async def test_provider_error_stream_is_sanitized(api_client, configure_assistant, provider):

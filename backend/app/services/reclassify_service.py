@@ -90,7 +90,7 @@ class ReclassifyService:
             await self._audit.add(
                 AuditEvent(
                     actor=actor,
-                    action="edit_settings",
+                    action="settings.edit",
                     target_type="settings",
                     target_id=None,
                     diff=diff,
@@ -137,7 +137,7 @@ class ReclassifyService:
         await self._audit.add(
             AuditEvent(
                 actor=actor,
-                action="reclassify_findings",
+                action="findings.reclassify",
                 target_type="settings",
                 target_id=None,
                 diff={"updated_findings": changed, "total_scanned": len(active_findings)},

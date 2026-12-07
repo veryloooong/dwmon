@@ -86,7 +86,7 @@ async def create_draft(body: Draft, user: User = Depends(session_admin), session
     )
     session.add(version)
     await session.flush()
-    _audit(session, user, "collector_script_uploaded", version.id, sha256=version.sha256)
+    _audit(session, user, "collector_script.upload", version.id, sha256=version.sha256)
     await session.commit()
     return version
 
@@ -111,7 +111,7 @@ async def approve(version_id: UUID, body: Review, user: User = Depends(session_a
     )
     if result.scalar_one_or_none() is None:
         raise HTTPException(409, "Script is no longer a reviewable draft")
-    _audit(session, user, "collector_script_approved", version_id, sha256=body.sha256)
+    _audit(session, user, "collector_script.approve", version_id, sha256=body.sha256)
     await session.commit()
     await session.refresh(version)
     return version
@@ -125,7 +125,7 @@ async def revoke(version_id: UUID, user: User = Depends(session_admin), session:
         .values(status="revoked").returning(CollectorScript.id)
     )
     if result.scalar_one_or_none() is not None:
-        _audit(session, user, "collector_script_revoked", version_id, sha256=version.sha256)
+        _audit(session, user, "collector_script.revoke", version_id, sha256=version.sha256)
     await session.commit()
     await session.refresh(version)
     return version
@@ -149,7 +149,7 @@ async def switch_secretline(
     session.add(
         AuditEvent(
             actor=user.username,
-            action="collector_script_bound",
+            action="collector_script.bind",
             target_type="source",
             target_id=source_id,
             diff={"version_id": str(version.id), "sha256": version.sha256},
@@ -170,7 +170,7 @@ async def rollback_secretline(
     session.add(
         AuditEvent(
             actor=user.username,
-            action="collector_script_rolled_back",
+            action="collector_script.rollback",
             target_type="source",
             target_id=source_id,
             diff={"version_id": str(source.config["version_id"])},

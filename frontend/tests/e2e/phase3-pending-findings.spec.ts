@@ -5,7 +5,7 @@ const pageCases = [
   { view: "Accounts", endpoint: "/accounts", row: (value: string) => ({ ...account, display_username: value }) },
   { view: "Runs", endpoint: "/runs", row: (value: string) => ({ ...run, error_summary: value }) },
   { view: "Audit log", endpoint: "/audit", row: (value: string) => ({
-    actor: value, action: "edit_settings", target_type: "settings", target_id: null,
+    actor: value, action: "settings.edit", target_type: "settings", target_id: null,
     diff: {}, created_at: "2030-01-01T10:00:00Z",
   }) },
 ]

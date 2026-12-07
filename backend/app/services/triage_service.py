@@ -36,7 +36,7 @@ class TriageService:
         await self._audit.add(
             AuditEvent(
                 actor=actor,
-                action="reveal_password",
+                action="password.reveal",
                 target_type="finding",
                 target_id=finding.id,
                 diff={"username": finding.username, "domain": finding.domain},
@@ -69,7 +69,7 @@ class TriageService:
             finding.admin_notes = admin_notes
 
         if diff:
-            action = "edit_notes" if list(diff.keys()) == ["admin_notes"] else "update_status"
+            action = "finding.edit_notes" if list(diff.keys()) == ["admin_notes"] else "finding.update_status"
             await self._audit.add(
                 AuditEvent(
                     actor=actor,
@@ -93,7 +93,7 @@ class TriageService:
             await self._audit.add(
                 AuditEvent(
                     actor=actor,
-                    action="soft_delete",
+                    action="finding.soft_delete",
                     target_type="finding",
                     target_id=finding.id,
                     diff={"reason": clean_reason},
@@ -111,7 +111,7 @@ class TriageService:
             await self._audit.add(
                 AuditEvent(
                     actor=actor,
-                    action="restore_finding",
+                    action="finding.restore",
                     target_type="finding",
                     target_id=finding.id,
                     diff={"previous_reason": prev_reason},

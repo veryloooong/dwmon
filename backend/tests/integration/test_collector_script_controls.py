@@ -55,7 +55,7 @@ async def test_script_source_text_is_returned_only_in_review_detail(api_client, 
 
     # The audit record identifies the reviewed artifact without copying its body or policy.
     (event,) = [item for item in audit.json()["items"] if item["target_id"] == version["id"]]
-    assert event["action"] == "collector_script_uploaded"
+    assert event["action"] == "collector_script.upload"
     assert event["diff"] == {"sha256": version["sha256"]}
 
 

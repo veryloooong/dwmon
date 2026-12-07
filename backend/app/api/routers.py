@@ -201,7 +201,7 @@ async def revoke_api_key(
     await SqlAlchemyAuditRepository(session).add(
         AuditEvent(
             actor=user.username,
-            action="api_key.revoked",
+            action="api_key.revoke",
             target_type="api_key",
             target_id=key_id,
             diff={"name": row.name},
@@ -239,7 +239,7 @@ async def create_user_route(
     await SqlAlchemyAuditRepository(session).add(
         AuditEvent(
             actor=admin.username,
-            action="user.created",
+            action="user.create",
             target_type="user",
             target_id=created.id,
             diff={"username": created.username, "role": created.role},
@@ -283,7 +283,7 @@ async def update_user_route(
     await SqlAlchemyAuditRepository(session).add(
         AuditEvent(
             actor=admin.username,
-            action="user.updated",
+            action="user.update",
             target_type="user",
             target_id=updated.id,
             diff=diff,

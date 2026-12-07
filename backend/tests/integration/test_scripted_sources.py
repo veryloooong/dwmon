@@ -129,11 +129,11 @@ async def test_secretline_switch_preserves_source_and_rollback_restores_config(a
     source_events = {
         e["action"]: e for e in audit if e["target_type"] == "source" and e["target_id"] == str(source.id)
     }
-    assert source_events["collector_script_bound"]["diff"] == {
+    assert source_events["collector_script.bind"]["diff"] == {
         "version_id": str(version.id),
         "sha256": version.sha256,
     }
-    assert source_events["collector_script_rolled_back"]["diff"] == {"version_id": str(version.id)}
+    assert source_events["collector_script.rollback"]["diff"] == {"version_id": str(version.id)}
 
 
 @pytest.mark.parametrize(("action", "kind"), [("switch", "secretline"), ("rollback", "scripted")])

@@ -119,7 +119,7 @@ class ExportService:
         writer.writeheader()
         for row in rows:
             writer.writerow({k: row[k] for k in CSV_HEADERS})
-        await self._record_audit(actor, "export_csv", "csv", len(rows), includes_plaintext=True)
+        await self._record_audit(actor, "findings.export", "csv", len(rows), includes_plaintext=True)
         return buf.getvalue().encode("utf-8")
 
     async def export_xlsx_full(self, actor: str | None = None) -> bytes:
@@ -163,7 +163,7 @@ class ExportService:
 
         out = io.BytesIO()
         wb.save(out)
-        await self._record_audit(actor, "export_xlsx", "xlsx", len(rows), includes_plaintext=True)
+        await self._record_audit(actor, "findings.export", "xlsx", len(rows), includes_plaintext=True)
         return out.getvalue()
 
     async def export_xlsx_redacted(self, actor: str | None = None) -> bytes:
@@ -219,5 +219,5 @@ class ExportService:
 
         out = io.BytesIO()
         wb.save(out)
-        await self._record_audit(actor, "export_xlsx_redacted", "xlsx-redacted", len(rows), includes_plaintext=False)
+        await self._record_audit(actor, "findings.export", "xlsx-redacted", len(rows), includes_plaintext=False)
         return out.getvalue()

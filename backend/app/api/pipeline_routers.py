@@ -256,7 +256,7 @@ async def _validate_script_binding(
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
     await SqlAlchemyAuditRepository(session).add(AuditEvent(
-        actor=actor.username, action="collector_script_bound", target_type="source", target_id=source_id,
+        actor=actor.username, action="collector_script.bind", target_type="source", target_id=source_id,
         diff={"version_id": str(version.id), "sha256": version.sha256},
     ))
 
@@ -430,7 +430,7 @@ async def cancel_run(
     await SqlAlchemyAuditRepository(session).add(
         AuditEvent(
             actor=user.username,
-            action="run.cancelled",
+            action="run.cancel",
             target_type="pipeline_run",
             target_id=run.id,
             diff={"source_id": str(run.source_id), "previous_status": prev_status},
@@ -555,7 +555,7 @@ async def upload_oathnet_html(
     await SqlAlchemyAuditRepository(session).add(
         AuditEvent(
             actor=user.username,
-            action="manual_upload",
+            action="oathnet_html.upload",
             target_type="pipeline_run",
             target_id=run.id,
             diff={"filename": filename, "sha256": sha256(content).hexdigest(), "size_bytes": len(content)},

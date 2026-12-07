@@ -186,7 +186,7 @@ async def test_get_run_detail_and_cancel_active_run_prevents_overwrite(tmp_path)
             async with factory() as session:
                 stored_src = await session.get(Source, source.id)
                 assert stored_src.checkpoint == {"last_msg_id": 1}
-                audit = await session.scalar(select(AuditEvent).where(AuditEvent.action == "run.cancelled"))
+                audit = await session.scalar(select(AuditEvent).where(AuditEvent.action == "run.cancel"))
                 assert audit is not None
                 assert audit.actor == "cancel-admin"
                 assert str(audit.target_id) == run_id

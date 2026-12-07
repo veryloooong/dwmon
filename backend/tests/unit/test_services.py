@@ -232,7 +232,7 @@ async def test_migration_triage_reclassify_and_exports(db_session, tmp_path: Pat
     await audited_exporter.export_csv(actor="sec_admin")
     await db_session.commit()
     events, _ = await audit_repo.list_events(limit=10, offset=0)
-    export_event = next(e for e in events if e.action == "export_csv")
+    export_event = next(e for e in events if e.action == "findings.export")
     assert export_event.actor == "sec_admin"
     assert export_event.target_type == "export"
     assert export_event.diff["includes_plaintext"] is True

@@ -77,8 +77,8 @@ async def test_password_reset_persists_and_audits_only_metadata(api_app, api_cli
     assert len(events) == 2
     assert all(event["actor"] == "admin" and event["target_type"] == "user" for event in events)
     assert {event["action"]: event["diff"] for event in events} == {
-        "user.created": {"username": "synthetic-reset", "role": "analyst"},
-        "user.updated": {"password_reset": True},
+        "user.create": {"username": "synthetic-reset", "role": "analyst"},
+        "user.update": {"password_reset": True},
     }
 
 
@@ -333,7 +333,8 @@ async def test_exports_are_audited_and_rate_limited(api_app, api_client, login_a
     audit = await api_client.get("/api/v1/audit", headers=admin_headers)
     assert audit.status_code == 200
     export_events = [e for e in audit.json()["items"] if e["target_type"] == "export"]
-    assert {e["action"] for e in export_events} == {"export_csv", "export_xlsx", "export_xlsx_redacted"}
+    assert {e["action"] for e in export_events} == {"findings.export"}
+    assert {e["diff"]["format"] for e in export_events} == {"csv", "xlsx", "xlsx-redacted"}
     for e in export_events:
         assert e["actor"] == "analyst"
         assert e["diff"]["row_count"] >= 1
@@ -474,6 +475,6 @@ async def test_api_key_scope_allowlist_enforcement_expiry_and_revocation(api_app
 
     audit = await api_client.get("/api/v1/audit", headers=admin_headers)
     assert any(
-        e["action"] == "api_key.revoked" and e["target_id"] == export_key_id
+        e["action"] == "api_key.revoke" and e["target_id"] == export_key_id
         for e in audit.json()["items"]
     )
