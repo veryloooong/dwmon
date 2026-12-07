@@ -4,7 +4,7 @@ from typing import Any, Protocol
 import httpx
 
 from app.publishers.mappers import FindingEventDTO, RunEventDTO, get_event_mapper
-from app.security.ssrf import validate_outbound_url, validate_outbound_url_syntax
+from app.security.ssrf import make_pinned_async_client, validate_outbound_url_syntax
 
 FINDINGS_STREAM = "dwmon:events:findings"
 RUNS_STREAM = "dwmon:events:runs"
@@ -40,13 +40,12 @@ class WebhookPublisher:
         self._client = http_client
 
     async def publish(self, url: str, payload: dict[str, Any]) -> None:
+        safe_url = validate_outbound_url_syntax(url, require_https=True)
         if self._client is not None:
-            safe_url = validate_outbound_url_syntax(url, require_https=True)
             resp = await self._client.post(safe_url, json=payload, timeout=15.0)
             resp.raise_for_status()
             return
-        safe_url = validate_outbound_url(url, require_https=True)
-        async with httpx.AsyncClient(timeout=15.0, follow_redirects=False) as client:
+        async with make_pinned_async_client(timeout=15.0) as client:
             resp = await client.post(safe_url, json=payload)
             resp.raise_for_status()
 

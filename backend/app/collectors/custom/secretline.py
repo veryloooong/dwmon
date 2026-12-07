@@ -25,7 +25,7 @@ from app.collectors.base import (
 )
 from app.config import get_settings
 from app.domain.classifiers import matches_scope_target
-from app.security.ssrf import validate_outbound_url, validate_outbound_url_syntax
+from app.security.ssrf import resolve_pinned_outbound_url, validate_outbound_url, validate_outbound_url_syntax
 
 _BASE_URL = "https://secretline.top"
 _ALLOWED_BASE_HOSTS = frozenset({"secretline.top", "www.secretline.top"})
@@ -218,11 +218,22 @@ class SecretlineCollector:
         ]
         if "mediafire" in mirrors:
             try:
-                mf_url = validate_outbound_url(
+                mf_url, mf_host, mf_port, mf_ip = resolve_pinned_outbound_url(
                     mirrors["mediafire"], require_https=True, allowed_hosts=_ALLOWED_MEDIAFIRE_HOSTS
                 )
                 mf = subprocess.run(
-                    ["curl", "-sSf", "--connect-timeout", "15", "--max-time", "30", "--", mf_url],
+                    [
+                        "curl",
+                        "-sSf",
+                        "--connect-timeout",
+                        "15",
+                        "--max-time",
+                        "30",
+                        "--resolve",
+                        f"{mf_host}:{mf_port}:{mf_ip}",
+                        "--",
+                        mf_url,
+                    ],
                     capture_output=True,
                     text=True,
                     timeout=35,
@@ -232,9 +243,9 @@ class SecretlineCollector:
                     dl_parsed = urllib.parse.urlsplit(m.group(1))
                     dl_host = (dl_parsed.hostname or "").lower()
                     if dl_host.endswith(".mediafire.com"):
-                        dl_url = validate_outbound_url(m.group(1), require_https=True)
+                        dl_url, dl_h, dl_p, dl_ip = resolve_pinned_outbound_url(m.group(1), require_https=True)
                         r = subprocess.run(
-                            curl_flags + ["-o", str(dest), "--", dl_url],
+                            curl_flags + ["--resolve", f"{dl_h}:{dl_p}:{dl_ip}", "-o", str(dest), "--", dl_url],
                             capture_output=True,
                             text=True,
                             timeout=130,
@@ -262,11 +273,11 @@ class SecretlineCollector:
             dest.unlink(missing_ok=True)
         if "pixeldrain" in mirrors:
             try:
-                pd_url = validate_outbound_url(
+                pd_url, pd_host, pd_port, pd_ip = resolve_pinned_outbound_url(
                     mirrors["pixeldrain"], require_https=True, allowed_hosts=_ALLOWED_PIXELDRAIN_HOSTS
                 )
                 r = subprocess.run(
-                    curl_flags + ["-o", str(dest), "--", pd_url],
+                    curl_flags + ["--resolve", f"{pd_host}:{pd_port}:{pd_ip}", "-o", str(dest), "--", pd_url],
                     capture_output=True,
                     text=True,
                     timeout=130,

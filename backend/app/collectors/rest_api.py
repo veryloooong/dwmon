@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, field_validator
 
 from app.collectors.base import CollectionScope, CollectorResult, RawObservation
 from app.domain.enums import SourceKind
-from app.security.ssrf import validate_outbound_url, validate_outbound_url_syntax
+from app.security.ssrf import make_pinned_async_client, validate_outbound_url_syntax
 
 _PATH = re.compile(r"[^.\s]+(?:\.[^.\s]+)*")
 _TEXT_LIMITS = {
@@ -68,10 +68,10 @@ class RestApiCollector:
         except ValueError:
             raise ValueError("Invalid REST source configuration") from None
 
-        safe_url = validate_outbound_url(source.url)
+        safe_url = validate_outbound_url_syntax(source.url)
         body = bytearray()
         try:
-            async with httpx.AsyncClient(timeout=30, follow_redirects=False) as client:
+            async with make_pinned_async_client(timeout=30.0) as client:
                 async with client.stream("GET", safe_url, headers={"Accept": "application/json"}) as response:
                     if response.is_error or response.is_redirect:
                         raise RuntimeError(f"REST source returned HTTP {response.status_code}")
