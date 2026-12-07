@@ -84,16 +84,40 @@ class CollectorRegistry:
         return sorted(self._plugins.keys())
 
 
+_MAX_RG_PATTERN_LENGTH = 256
+
+
+def validate_rg_pattern(pattern: object) -> str:
+    """Validate an optional ripgrep pattern against flag injection, control chars, and invalid regex."""
+    if not isinstance(pattern, str):
+        raise ValueError("config.rg_pattern must be a string")
+    stripped = pattern.strip()
+    if not stripped:
+        return ""
+    if len(stripped) > _MAX_RG_PATTERN_LENGTH:
+        raise ValueError(f"config.rg_pattern exceeds {_MAX_RG_PATTERN_LENGTH} characters")
+    if stripped.startswith("-"):
+        raise ValueError("config.rg_pattern cannot start with '-'")
+    if "\0" in stripped or "\n" in stripped or "\r" in stripped:
+        raise ValueError("config.rg_pattern cannot contain control characters")
+    try:
+        re.compile(stripped)
+    except re.error as exc:
+        raise ValueError(f"Invalid config.rg_pattern regex: {exc}") from exc
+    return stripped
+
+
 def scan_scope_lines(target: Path, scope: CollectionScope, extra_pattern: str = "") -> list[str]:
     if not scope.company_domains:
         return []
     patterns = [re.escape(domain) for domain in scope.company_domains]
-    if extra_pattern:
-        patterns.append(extra_pattern)
+    validated_extra = validate_rg_pattern(extra_pattern) if extra_pattern else ""
+    if validated_extra:
+        patterns.append(validated_extra)
     command = ["rg", "-i", "-N", "--no-heading"]
     for pattern in patterns:
         command.extend(("-e", pattern))
-    result = subprocess.run([*command, "--", str(target)], capture_output=True, text=True)
+    result = subprocess.run([*command, "--", str(target)], capture_output=True, text=True, timeout=300)
     if result.returncode not in (0, 1):
         raise RuntimeError("ripgrep scope scan failed")
     return [line for line in result.stdout.splitlines() if line.strip()]

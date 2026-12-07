@@ -138,7 +138,7 @@ class TelegramChannelCollector:
         try:
             if low.endswith((".rar", ".zip", ".7z")):
                 ext_dir.mkdir(parents=True, exist_ok=True)
-                cmd = ["7z", "x", "-y", f"-o{ext_dir}", str(archive)]
+                cmd = ["7z", "x", "-y", f"-o{ext_dir}", "--", str(archive)]
                 if password:
                     cmd.insert(2, f"-p{password}")
                 subprocess.run(cmd, capture_output=True, text=True, timeout=1800)

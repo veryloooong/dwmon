@@ -371,3 +371,29 @@ async def test_fetch_failure_is_visible_in_stages_logs_and_notifications(api_cli
     marked = await api_client.patch(f"/api/v1/notifications/{notice['id']}/read", headers=headers)
     assert marked.status_code == 200
     assert marked.json()["read"] is True
+
+
+@pytest.mark.parametrize("bad_pattern", ["--pre=/bin/sh", "-f/etc/passwd", "[invalid", 123, "a" * 300])
+async def test_sources_reject_unsafe_rg_pattern_on_create_and_update(api_client, login_as, bad_pattern):
+    headers = await login_as("admin")
+    create_bad = await api_client.post(
+        "/api/v1/sources",
+        headers=headers,
+        json={"name": "bad-rg-src", "kind": "telegram_channel", "config": {"rg_pattern": bad_pattern}},
+    )
+    assert create_bad.status_code == 422
+
+    created = await api_client.post(
+        "/api/v1/sources",
+        headers=headers,
+        json={"name": "good-rg-src", "kind": "telegram_channel", "config": {"rg_pattern": "monitored|portal-b"}},
+    )
+    assert created.status_code == 201
+    source_id = created.json()["id"]
+
+    patch_bad = await api_client.patch(
+        f"/api/v1/sources/{source_id}",
+        headers=headers,
+        json={"config": {"rg_pattern": bad_pattern}},
+    )
+    assert patch_bad.status_code == 422

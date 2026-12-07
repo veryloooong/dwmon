@@ -458,3 +458,34 @@ def test_secretline_rejects_path_traversal_file_ids(tmp_path: Path) -> None:
 
     safe_dest = SecretlineCollector._safe_download_dest(tmp_path, "100045")
     assert safe_dest == (tmp_path / "100045.txt").resolve()
+
+
+@pytest.mark.parametrize(
+    "bad_pattern",
+    [
+        "--pre=/bin/sh",
+        "-e foo",
+        "-",
+        "monitored\n--pre=sh",
+        "monitored\x00bad",
+        "[unclosed",
+        "a" * 300,
+    ],
+)
+def test_scan_scope_lines_rejects_unsafe_rg_pattern(tmp_path: Path, monkeypatch, bad_pattern: str) -> None:
+    from app.collectors.base import scan_scope_lines
+
+    called = False
+
+    def _forbid_run(*_args, **_kwargs):
+        nonlocal called
+        called = True
+        raise AssertionError("subprocess.run must not be called for invalid rg_pattern")
+
+    monkeypatch.setattr("app.collectors.base.subprocess.run", _forbid_run)
+    target = tmp_path / "dump.txt"
+    target.write_text("portal.monitored.example:alice@monitored.example:StrongPass123\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="rg_pattern"):
+        scan_scope_lines(target, CUSTOM_SCOPE, bad_pattern)
+    assert not called

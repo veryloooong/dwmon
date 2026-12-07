@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.bounded_upload import MAX_UPLOAD_REQUEST_BYTES, BoundedUploadRoute
 from app.api.deps import get_app_settings, get_cipher, get_session, require_roles
-from app.collectors.base import CollectorRegistry
+from app.collectors.base import CollectorRegistry, validate_rg_pattern
 from app.collectors.manual_upload import ManualUploadCollector
 from app.collectors.rest_api import RestSourceConfig
 from app.config import Settings
@@ -42,10 +42,14 @@ oathnet_router = APIRouter(route_class=BoundedUploadRoute)
 
 
 def _validate_source_config(v: dict[str, Any] | None) -> dict[str, Any] | None:
-    if v is not None and "exclude_filename_keywords" in v and v["exclude_filename_keywords"] is not None:
+    if v is None:
+        return None
+    if "exclude_filename_keywords" in v and v["exclude_filename_keywords"] is not None:
         val = v["exclude_filename_keywords"]
         if not isinstance(val, list) or not all(isinstance(x, str) for x in val):
             raise ValueError("config.exclude_filename_keywords must be a list of strings")
+    if "rg_pattern" in v and v["rg_pattern"] is not None:
+        validate_rg_pattern(v["rg_pattern"])
     return v
 
 

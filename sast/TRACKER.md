@@ -9,10 +9,10 @@ Tracks all 35 confirmed findings from [final-report.md](./final-report.md) (base
 | Severity | Total | Fixed | Open |
 |---|---:|---:|---:|
 | Critical | 1 | 1 | 0 |
-| High | 13 | 6 | 7 |
+| High | 13 | 7 | 6 |
 | Medium | 15 | 0 | 15 |
 | Low | 6 | 1 | 5 |
-| **Total** | **35** | **8** | **27** |
+| **Total** | **35** | **9** | **26** |
 
 ## Critical
 
@@ -20,7 +20,7 @@ Tracks all 35 confirmed findings from [final-report.md](./final-report.md) (base
 
 ## High
 
-- [ ] **#2** — Ripgrep `--pre` argument injection via unvalidated source `config` enables arbitrary binary execution (`RCE`) — `telegram_channel.py`, `secretline.py`, `pipeline_routers.py`.
+- [x] **#2** — Ripgrep `--pre` argument injection via unvalidated source `config` enables arbitrary binary execution (`RCE`) — Fixed (`validate_rg_pattern` at API + `scan_scope_lines`, `-e` + `--` on `rg`, `--` on `7z`, `timeout=300`).
 - [x] **#3** — Bulk plaintext credential export with no audit trail, no row cap, and no rate limit (`Business Logic`) — Fixed in `e0d5272` (audited `findings.export`, 50,000 row cap, sliding-window rate limit).
 - [x] **#4** — `GET /api/v1/sources` returns full Admin-only collector `config` to any authenticated principal (`IDOR / Missing Auth`) — Fixed in `8333dc3` (redacted for non-admins, secret keys stripped/masked).
 - [x] **#5** — API-key entitlement model is advisory: scopes unenforced on read routes, `expires_at` unchecked, no revocation route, `*` accepted (`IDOR / Missing Auth / Business Logic`) — Fixed in `d42d1f7` (allowlist, read-route scopes, `expires_at` enforcement, `DELETE /api/v1/auth/api-keys/{key_id}`).
