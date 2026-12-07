@@ -35,6 +35,23 @@ async def test_script_requires_independent_approval_and_rechecks_revocation(api_
     created = await api_client.post("/api/v1/sources", headers=admin, json=source)
     assert created.status_code == 201
     assert (await api_client.post(path + "/revoke", headers=review)).status_code == 200
+
+    audit = await api_client.get("/api/v1/audit", headers=admin)
+    assert audit.status_code == 200
+    events = audit.json()["items"]
+    # Review events identify the reviewer and exact version without retaining script text.
+    for action in ("collector_script.approve", "collector_script.revoke"):
+        (event,) = [row for row in events if row["action"] == action and row["target_id"] == version["id"]]
+        assert event["actor"] == "reviewer"
+        assert event["target_type"] == "collector_script"
+        assert event["diff"] == {"sha256": version["sha256"]}
+
+    (binding,) = [row for row in events if row["action"] == "collector_script.bind"]
+    assert binding["actor"] == "admin"
+    assert binding["target_type"] == "source"
+    assert binding["target_id"] == created.json()["id"]
+    assert binding["diff"] == {"version_id": version["id"], "sha256": version["sha256"]}
+
     executed = await api_client.post(f"/api/v1/sources/{created.json()['id']}/run", headers=admin)
     assert executed.json()["status"] == "failed"
     assert "approved" in executed.json()["error_summary"]

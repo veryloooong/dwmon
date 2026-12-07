@@ -88,6 +88,10 @@ async def test_run_is_visible_to_other_requests_during_collection(tmp_path, trig
             assert finished_run["status"] == terminal_status
             assert finished_run["finished_at"] is not None
             assert overview.json()["running_jobs"] == 0
+            if trigger == "scheduled":
+                audit = await client.get("/api/v1/audit")
+                assert audit.status_code == 200
+                assert not any(event["target_id"] == run["id"] for event in audit.json()["items"])
     finally:
         await engine.dispose()
 

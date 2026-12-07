@@ -150,7 +150,7 @@ async def test_analyst_reveal_is_audited_without_password_in_diff(api_client, lo
     assert reveal.json()["password"] == "UltraSecret99!"
 
     audit = await api_client.get("/api/v1/audit", headers=admin)
-    events = audit.json()["items"]
+    events = [event for event in audit.json()["items"] if event["target_id"] == finding_id]
     assert [(event["actor"], event["action"], event["target_id"]) for event in events] == [
         ("analyst", "password.reveal", finding_id),
     ]
