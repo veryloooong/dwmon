@@ -69,7 +69,7 @@ async def test_web_bs4_collector_parses_cards_and_skips_vip() -> None:
     collector = WebBs4Collector(client=client)
     res = await collector.collect(
         config={
-            "base_url": "https://example.local/",
+            "base_url": "https://example.invalid/",
             "pagination": {"param": "page", "max_pages": 1},
             "item_selector": "div.file-item[data-file-id]",
             "fields": {"id": "@data-file-id", "title": ".view-file-btn", "lines": "pre.lines"},

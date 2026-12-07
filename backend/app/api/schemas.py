@@ -5,6 +5,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.domain.enums import Role, Severity, VerificationStatus
+from app.security.ssrf import validate_outbound_url_syntax
 from app.services.auth_service import ALLOWED_API_KEY_SCOPES
 
 
@@ -176,6 +177,16 @@ class ScopeSettingsUpdateRequest(BaseModel):
     artifact_retention_max_mb: int | None = Field(default=None, ge=1, le=2048)
     artifact_retention_ttl_days: int | None = Field(default=None, ge=1, le=3650)
     output_settings: dict[str, Any] | None = None
+
+    @field_validator("output_settings")
+    @classmethod
+    def validate_output_settings(cls, v: dict[str, Any] | None) -> dict[str, Any] | None:
+        if v is None:
+            return None
+        webhook_url = v.get("webhook_url")
+        if webhook_url is not None and str(webhook_url).strip():
+            validate_outbound_url_syntax(str(webhook_url), require_https=True)
+        return v
 
 
 class ReclassifyOut(BaseModel):

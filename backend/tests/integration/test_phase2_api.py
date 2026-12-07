@@ -397,3 +397,47 @@ async def test_sources_reject_unsafe_rg_pattern_on_create_and_update(api_client,
         json={"config": {"rg_pattern": bad_pattern}},
     )
     assert patch_bad.status_code == 422
+
+
+async def test_api_rejects_ssrf_urls_in_sources_and_webhook_settings(api_client, login_as):
+    headers = await login_as("admin")
+
+    bad_web = await api_client.post(
+        "/api/v1/sources",
+        headers=headers,
+        json={
+            "name": "ssrf-web",
+            "kind": "web_bs4",
+            "config": {"base_url": "http://169.254.169.254/latest/meta-data/", "item_selector": "html"},
+        },
+    )
+    assert bad_web.status_code == 422
+
+    bad_rest = await api_client.post(
+        "/api/v1/sources",
+        headers=headers,
+        json={
+            "name": "ssrf-rest",
+            "kind": "rest_api",
+            "config": {
+                "url": "http://127.0.0.1:8000/api/v1/health",
+                "records_path": "items",
+                "fields": {"domain": "d", "username": "u"},
+            },
+        },
+    )
+    assert bad_rest.status_code == 422
+
+    bad_webhook = await api_client.patch(
+        "/api/v1/settings",
+        headers=headers,
+        json={
+            "output_settings": {
+                "redis_streams_enabled": True,
+                "webhook_enabled": True,
+                "webhook_url": "http://169.254.169.254/latest/api/token",
+                "event_schema": "dwmon",
+            }
+        },
+    )
+    assert bad_webhook.status_code == 422

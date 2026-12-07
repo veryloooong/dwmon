@@ -32,6 +32,7 @@ async def test_rest_source_maps_a_json_response_into_saved_findings(api_app, api
         })
 
     # Exercise the registered collector and real ingestion with a synthetic upstream response.
+    monkeypatch.setattr("app.security.ssrf._resolve_ips", lambda _host, _port: ["93.184.216.34"])
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", synthetic_response)
     api_app.state.redis_client = None
     headers = await login_as("admin")

@@ -7,6 +7,7 @@ import httpx
 from bs4 import BeautifulSoup
 
 from app.collectors.base import CollectionScope, CollectorResult, RawObservation, parse_ulp_line
+from app.security.ssrf import validate_outbound_url, validate_outbound_url_syntax
 
 
 class WebBs4Collector:
@@ -19,11 +20,13 @@ class WebBs4Collector:
 
     async def _fetch_text(self, url: str, headers: dict[str, str] | None = None) -> str:
         if self._client is not None:
-            resp = await self._client.get(url, headers=headers, timeout=20.0)
+            safe_url = validate_outbound_url_syntax(url)
+            resp = await self._client.get(safe_url, headers=headers, timeout=20.0)
             resp.raise_for_status()
             return resp.text
-        async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
-            resp = await client.get(url, headers=headers)
+        safe_url = validate_outbound_url(url)
+        async with httpx.AsyncClient(timeout=20.0, follow_redirects=False) as client:
+            resp = await client.get(safe_url, headers=headers)
             resp.raise_for_status()
             return resp.text
 

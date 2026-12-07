@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, field_validator
 
 from app.collectors.base import CollectionScope, CollectorResult, RawObservation
 from app.domain.enums import SourceKind
+from app.security.ssrf import validate_outbound_url, validate_outbound_url_syntax
 
 _PATH = re.compile(r"[^.\s]+(?:\.[^.\s]+)*")
 _TEXT_LIMITS = {
@@ -29,13 +30,7 @@ class RestSourceConfig(BaseModel):
     @field_validator("url")
     @classmethod
     def validate_url(cls, value: str) -> str:
-        try:
-            parsed = httpx.URL(value)
-        except (ValueError, httpx.InvalidURL):
-            raise ValueError("Expected an HTTP(S) source URL") from None
-        if parsed.scheme not in {"http", "https"} or not parsed.host or parsed.userinfo:
-            raise ValueError("Expected an HTTP(S) source URL without embedded credentials")
-        return value
+        return validate_outbound_url_syntax(value)
 
     @field_validator("records_path")
     @classmethod
@@ -73,10 +68,11 @@ class RestApiCollector:
         except ValueError:
             raise ValueError("Invalid REST source configuration") from None
 
+        safe_url = validate_outbound_url(source.url)
         body = bytearray()
         try:
             async with httpx.AsyncClient(timeout=30, follow_redirects=False) as client:
-                async with client.stream("GET", source.url, headers={"Accept": "application/json"}) as response:
+                async with client.stream("GET", safe_url, headers={"Accept": "application/json"}) as response:
                     if response.is_error or response.is_redirect:
                         raise RuntimeError(f"REST source returned HTTP {response.status_code}")
                     async for chunk in response.aiter_bytes(chunk_size=64 * 1024):

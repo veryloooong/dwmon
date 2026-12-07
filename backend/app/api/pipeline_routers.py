@@ -32,6 +32,7 @@ from app.repositories.sqlalchemy import (
     SqlAlchemySourceRepository,
 )
 from app.security.crypto import FernetPasswordCipher
+from app.security.ssrf import validate_outbound_url_syntax
 from app.services.collector_scripts import ScriptBinding, approved_script
 from app.services.notification_service import NotificationService
 from app.services.retention_service import ArtifactRetentionService
@@ -50,6 +51,8 @@ def _validate_source_config(v: dict[str, Any] | None) -> dict[str, Any] | None:
             raise ValueError("config.exclude_filename_keywords must be a list of strings")
     if "rg_pattern" in v and v["rg_pattern"] is not None:
         validate_rg_pattern(v["rg_pattern"])
+    if "base_url" in v and v["base_url"] is not None and str(v["base_url"]).strip():
+        validate_outbound_url_syntax(str(v["base_url"]))
     return v
 
 

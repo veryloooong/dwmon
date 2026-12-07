@@ -25,8 +25,13 @@ from app.collectors.base import (
 )
 from app.config import get_settings
 from app.domain.classifiers import matches_scope_target
+from app.security.ssrf import validate_outbound_url, validate_outbound_url_syntax
 
 _BASE_URL = "https://secretline.top"
+_ALLOWED_BASE_HOSTS = frozenset({"secretline.top", "www.secretline.top"})
+_ALLOWED_MEDIAFIRE_HOSTS = frozenset({"mediafire.com", "www.mediafire.com"})
+_ALLOWED_MEGA_HOSTS = frozenset({"mega.nz", "www.mega.nz"})
+_ALLOWED_PIXELDRAIN_HOSTS = frozenset({"pixeldrain.com"})
 _USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36"
 _DEFAULT_MAX_BYTES = 2 * 1024 * 1024 * 1024
 
@@ -81,18 +86,23 @@ class SecretlineCollector:
             rows.append({"file_id": fid, "title": title, "is_vip": is_vip, "page": page})
         return rows, max_page
 
-    @staticmethod
-    def extract_mirrors(page_html: str) -> dict[str, str]:
+    @classmethod
+    def extract_mirrors(cls, page_html: str) -> dict[str, str]:
         soup = BeautifulSoup(page_html, "lxml")
         links: dict[str, str] = {}
         for a in soup.select("a[href]"):
-            href = str(a.get("href", ""))
-            if "pixeldrain.com/u/" in href:
-                fid = href.rstrip("/").split("/")[-1]
-                links.setdefault("pixeldrain", f"https://pixeldrain.com/api/file/{fid}")
-            elif "mediafire.com/file/" in href:
+            href = str(a.get("href", "")).strip()
+            parsed = urllib.parse.urlsplit(href)
+            if parsed.scheme.lower() != "https" or parsed.username or parsed.password:
+                continue
+            host = (parsed.hostname or "").lower()
+            if host in _ALLOWED_PIXELDRAIN_HOSTS and parsed.path.startswith("/u/"):
+                fid = parsed.path.removeprefix("/u/").strip("/")
+                if cls._SAFE_FILE_ID_RE.fullmatch(fid):
+                    links.setdefault("pixeldrain", f"https://pixeldrain.com/api/file/{fid}")
+            elif host in _ALLOWED_MEDIAFIRE_HOSTS and parsed.path.startswith("/file/"):
                 links.setdefault("mediafire", href)
-            elif "mega.nz/" in href:
+            elif host in _ALLOWED_MEGA_HOSTS:
                 links.setdefault("mega", href)
         return links
 
@@ -153,7 +163,17 @@ class SecretlineCollector:
                         False,
                     )
                 )
-        opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
+        class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, req, fp, code, msg, headers, newurl):
+                resolved = urllib.parse.urljoin(req.full_url, newurl)
+                validate_outbound_url(resolved, require_https=True, allowed_hosts=_ALLOWED_BASE_HOSTS)
+                return super().redirect_request(req, fp, code, msg, headers, resolved)
+
+        opener = urllib.request.OpenerDirector()
+        opener.add_handler(urllib.request.HTTPSHandler())
+        opener.add_handler(_SafeRedirectHandler())
+        opener.add_handler(urllib.request.HTTPCookieProcessor(cj))
+        opener.add_handler(urllib.request.HTTPErrorProcessor())
         opener.addheaders = [("User-Agent", _USER_AGENT)]
 
         resp = opener.open(f"{base_url}/", timeout=20)
@@ -184,7 +204,7 @@ class SecretlineCollector:
     def _download_file(mirrors: dict[str, str], dest: Path, max_bytes: int) -> bool:
         curl_flags = [
             "curl",
-            "-sSLf",
+            "-sSf",
             "--connect-timeout",
             "15",
             "--speed-time",
@@ -198,34 +218,62 @@ class SecretlineCollector:
         ]
         if "mediafire" in mirrors:
             try:
+                mf_url = validate_outbound_url(
+                    mirrors["mediafire"], require_https=True, allowed_hosts=_ALLOWED_MEDIAFIRE_HOSTS
+                )
                 mf = subprocess.run(
-                    ["curl", "-sSLf", "--connect-timeout", "15", "--max-time", "30", mirrors["mediafire"]],
+                    ["curl", "-sSf", "--connect-timeout", "15", "--max-time", "30", "--", mf_url],
                     capture_output=True,
                     text=True,
                     timeout=35,
                 )
                 m = re.search(r'href="(https://download[^"]+)"', mf.stdout)
                 if m:
-                    r = subprocess.run(curl_flags + ["-o", str(dest), m.group(1)], capture_output=True, text=True, timeout=130)
-                    if r.returncode == 0 and dest.exists() and dest.stat().st_size > 0:
-                        return True
-            except subprocess.TimeoutExpired:
+                    dl_parsed = urllib.parse.urlsplit(m.group(1))
+                    dl_host = (dl_parsed.hostname or "").lower()
+                    if dl_host.endswith(".mediafire.com"):
+                        dl_url = validate_outbound_url(m.group(1), require_https=True)
+                        r = subprocess.run(
+                            curl_flags + ["-o", str(dest), "--", dl_url],
+                            capture_output=True,
+                            text=True,
+                            timeout=130,
+                        )
+                        if r.returncode == 0 and dest.exists() and dest.stat().st_size > 0:
+                            return True
+            except (subprocess.TimeoutExpired, ValueError):
                 pass
             dest.unlink(missing_ok=True)
         if "mega" in mirrors:
             try:
-                r = subprocess.run(["megadl", "--path", str(dest), mirrors["mega"]], capture_output=True, text=True, timeout=150)
+                mega_url = validate_outbound_url(
+                    mirrors["mega"], require_https=True, allowed_hosts=_ALLOWED_MEGA_HOSTS
+                )
+                r = subprocess.run(
+                    ["megadl", "--path", str(dest), "--", mega_url],
+                    capture_output=True,
+                    text=True,
+                    timeout=150,
+                )
                 if r.returncode == 0 and dest.exists() and dest.stat().st_size > 0:
                     return True
-            except subprocess.TimeoutExpired:
+            except (subprocess.TimeoutExpired, ValueError):
                 pass
             dest.unlink(missing_ok=True)
         if "pixeldrain" in mirrors:
             try:
-                r = subprocess.run(curl_flags + ["-o", str(dest), mirrors["pixeldrain"]], capture_output=True, text=True, timeout=130)
+                pd_url = validate_outbound_url(
+                    mirrors["pixeldrain"], require_https=True, allowed_hosts=_ALLOWED_PIXELDRAIN_HOSTS
+                )
+                r = subprocess.run(
+                    curl_flags + ["-o", str(dest), "--", pd_url],
+                    capture_output=True,
+                    text=True,
+                    timeout=130,
+                )
                 if r.returncode == 0 and dest.exists() and dest.stat().st_size > 0:
                     return True
-            except subprocess.TimeoutExpired:
+            except (subprocess.TimeoutExpired, ValueError):
                 pass
             dest.unlink(missing_ok=True)
         return False
@@ -237,7 +285,11 @@ class SecretlineCollector:
         dry_run: bool,
         scope: CollectionScope,
     ) -> CollectorResult:
-        base_url = str(config.get("base_url") or _BASE_URL).rstrip("/")
+        raw_base = str(config.get("base_url") or _BASE_URL).rstrip("/")
+        if self._opener_factory is self._build_authenticated_opener:
+            base_url = validate_outbound_url(raw_base, require_https=True, allowed_hosts=_ALLOWED_BASE_HOSTS)
+        else:
+            base_url = validate_outbound_url_syntax(raw_base)
         scratch_dir = Path(config.get("scratch_dir") or get_settings().scratch_dir)
         max_bytes = int(config.get("max_bytes", _DEFAULT_MAX_BYTES))
         rg_pattern = str(config.get("rg_pattern") or "")

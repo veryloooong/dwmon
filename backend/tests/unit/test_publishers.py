@@ -97,7 +97,7 @@ async def test_composite_publisher_respects_output_toggles() -> None:
         {
             "redis_streams_enabled": True,
             "webhook_enabled": True,
-            "webhook_url": "https://siem.example.local/hec",
+            "webhook_url": "https://siem.example.invalid/hec",
             "event_schema": "ecs",
         },
     )
@@ -107,7 +107,7 @@ async def test_composite_publisher_respects_output_toggles() -> None:
         {
             "redis_streams_enabled": True,
             "webhook_enabled": False,
-            "webhook_url": "https://siem.example.local/hec",
+            "webhook_url": "https://siem.example.invalid/hec",
             "event_schema": "dwmon",
         },
     )
