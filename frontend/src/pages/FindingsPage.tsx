@@ -105,6 +105,7 @@ export function FindingsPage() {
   const passwordStatus = searchParams.get("password_status") ?? ""
   const verificationStatus = searchParams.get("verification_status") ?? ""
   const sourceLabel = searchParams.get("source_label") ?? ""
+  const runId = searchParams.get("run_id") ?? ""
   const sortBy = searchParams.get("sort_by") ?? "retrieved_at"
   const sortDir = (searchParams.get("sort_dir") === "asc" ? "asc" : "desc") as "asc" | "desc"
   const includeDeleted = searchParams.get("include_deleted") === "true"
@@ -152,11 +153,12 @@ export function FindingsPage() {
     if (passwordStatus) p.set("password_status", passwordStatus)
     if (verificationStatus) p.set("verification_status", verificationStatus)
     if (sourceLabel) p.set("source_label", sourceLabel)
+    if (runId) p.set("run_id", runId)
     if (includeDeleted) p.set("include_deleted", "true")
     if (sortBy !== "retrieved_at") p.set("sort_by", sortBy)
     if (sortDir !== "desc") p.set("sort_dir", sortDir)
     return p.toString()
-  }, [severity, username, domain, identityClass, passwordStatus, verificationStatus, sourceLabel, includeDeleted, sortBy, sortDir, offset])
+  }, [severity, username, domain, identityClass, passwordStatus, verificationStatus, sourceLabel, runId, includeDeleted, sortBy, sortDir, offset])
 
   const { data, isLoading } = useQuery({
     queryKey: ["findings", queryString],
@@ -435,6 +437,16 @@ export function FindingsPage() {
           <Text size="xs" c="dimmed" className="dw-mono">
             {data ? `${data.total.toLocaleString()} total` : ""}
           </Text>
+          {runId && (
+            <Group gap={6}>
+              <Text size="xs" className="dw-mono" style={{ color: "var(--dw-sev-info)" }}>
+                run:{runId.slice(0, 8)}
+              </Text>
+              <Button size="compact-xs" variant="subtle" color="gray" onClick={() => updateParam("run_id", null)}>
+                Clear run
+              </Button>
+            </Group>
+          )}
         </Group>
 
         {canTriage && (

@@ -177,6 +177,11 @@ export const test = base.extend<{
         return respond({ account, findings: [findings[0]] })
       }
       if (method === "GET" && path === "/runs") return respond(paginated([run], params))
+      if (method === "GET" && path === `/runs/${run.id}`) return respond(run)
+      if (method === "POST" && path === `/runs/${run.id}/cancel`) {
+        if (role !== "admin") return respond({ detail: "Insufficient permissions" }, 403)
+        return respond({ ...run, status: "cancelled", finished_at: timestamp, error_summary: "Cancelled by fixture-user" })
+      }
       if (method === "GET" && path === `/runs/${run.id}/stages`) return respond(stages)
       if (method === "GET" && path === `/runs/${run.id}/logs`) {
         return stream(stages.map((stage) => `data: [${stage.stage}] ${stage.log_excerpt}\n\n`).join(""))

@@ -134,6 +134,10 @@ class PipelineRunner:
                 await self._finish_stage(stage, StageStatus.FAILED, {}, run.error_summary)
         await self._session.commit()
 
+    async def _is_cancelled(self, run: PipelineRun) -> bool:
+        await self._session.refresh(run)
+        return run.status == RunStatus.CANCELLED.value
+
     async def _execute(
         self, source: Source, run: PipelineRun, fetch_stage: RunStage, rule: ScopeRule, cfg: dict[str, Any], dry_run: bool,
     ) -> PipelineRun:
@@ -143,6 +147,8 @@ class PipelineRunner:
         try:
             plugin = self._registry.get(source.kind)
             col_res: CollectorResult = await plugin.collect(cfg, dict(source.checkpoint), dry_run=dry_run, scope=scope)
+            if await self._is_cancelled(run):
+                return run
             retained_ids: list[UUID] = []
             if not dry_run:
                 for art in col_res.artifacts:
@@ -161,6 +167,8 @@ class PipelineRunner:
                 log_excerpt="\n".join(col_res.logs),
             )
         except Exception as exc:
+            if await self._is_cancelled(run):
+                return run
             await self._finish_stage(fetch_stage, StageStatus.FAILED, {}, f"{type(exc).__name__}: {exc}")
             for st_name in (StageName.PROCESS, StageName.INGEST, StageName.OUTPUT):
                 st = await self._start_stage(run.id, st_name)

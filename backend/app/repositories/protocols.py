@@ -27,6 +27,7 @@ class FindingFilter:
     verification_status: str | None = None
     severity: str | None = None
     source_label: str | None = None
+    run_id: UUID | None = None
     include_deleted: bool = False
     sort_by: str = "retrieved_at"
     sort_dir: str = "desc"

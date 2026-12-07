@@ -28,6 +28,8 @@ const STATUS_COLORS: Record<string, string> = {
   warning: "var(--dw-sev-p2)",
   warn: "var(--dw-sev-p2)",
   partial: "var(--dw-sev-p2)",
+  cancelled: "var(--dw-sev-p2)",
+  running: "var(--dw-sev-info)",
   info: "var(--dw-sev-info)",
 }
 

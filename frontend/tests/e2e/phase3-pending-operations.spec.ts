@@ -91,6 +91,7 @@ test("Re-run invokes the original source and navigates to the new run", async ({
   const restarted = { ...run, id: secondRun.id, trigger: "manual" }
   const triggerPath = `/sources/${source.id}/run`
   api.stub("POST", triggerPath, () => ({ json: restarted }))
+  api.stub("GET", `/runs/${restarted.id}`, () => ({ json: restarted }))
   api.stub("GET", `/runs/${restarted.id}/stages`, () => ({
     json: stages.map((stage) => ({ ...stage, run_id: restarted.id })),
   }))
@@ -195,4 +196,32 @@ test("the notification bell opens an unread popover and marks a notice read in p
   await expect(popover).not.toContainText(notification.title)
   await expect(page.getByRole("heading", { name: "Overview" })).toBeVisible()
   expect(api.requests.filter(({ method, path }) => method === "PATCH" && path === markPath)).toHaveLength(1)
+})
+
+test("Run detail shows metadata, findings tab, and cancels an active run", async ({ page, api }) => {
+  let activeRun = { ...run, status: "running", finished_at: null as string | null, error_summary: null as string | null }
+  api.stub("GET", "/runs", ({ params }) => ({ json: paginated([activeRun], params) }))
+  api.stub("GET", `/runs/${run.id}`, () => ({ json: activeRun }))
+  api.stub("POST", `/runs/${run.id}/cancel`, () => {
+    activeRun = { ...activeRun, status: "cancelled", finished_at: run.finished_at, error_summary: "Cancelled by fixture-user" }
+    return { json: activeRun }
+  })
+  api.stub("GET", "/findings", ({ params }) => ({
+    json: paginated(params.get("run_id") === run.id ? [findings[0]] : findings, params),
+  }))
+
+  await visit(page, "Runs")
+  await page.getByRole("link", { name: source.name, exact: true }).click()
+
+  await expect(page.getByRole("link", { name: `Source: ${source.name}` })).toBeVisible()
+  await expect(page.getByText(activeRun.trigger)).toBeVisible()
+
+  await page.getByRole("tab", { name: /Findings \(1\)/ }).click()
+  const runFindingsTable = page.getByRole("region", { name: "Run findings" })
+  await expect(runFindingsTable).toContainText(findings[0].username)
+
+  await page.getByRole("button", { name: "Cancel run" }).click()
+  await expect(page.getByText("Cancelled by fixture-user")).toBeVisible()
+  await expect(page.getByRole("button", { name: "Cancel run" })).toHaveCount(0)
+  expect(api.requests.filter(({ method, path }) => method === "POST" && path === `/runs/${run.id}/cancel`)).toHaveLength(1)
 })

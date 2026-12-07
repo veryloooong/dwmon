@@ -1,13 +1,26 @@
 import { useEffect, useMemo, useState } from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Button, Group, NativeSelect, Stack, Tabs, Text, TextInput, Title } from "@mantine/core"
-import { ArrowLeft, Copy, Download, RotateCw } from "lucide-react"
+import { ArrowLeft, Copy, Download, ExternalLink, RotateCw, Square } from "lucide-react"
 import { Link, useNavigate, useParams } from "react-router-dom"
 
 import { apiFetch, streamRunLogs } from "../api/client"
-import type { Paginated, PipelineRunOut, RunStageOut } from "../api/types"
+import type { FindingOut, Paginated, PipelineRunOut, RunStageOut, SourceOut } from "../api/types"
 import { useAuth } from "../auth/AuthContext"
-import { StatusPill } from "../components/SeverityPill"
+import { SeverityPill, StatusPill } from "../components/SeverityPill"
+
+function formatDuration(startedAt: string, finishedAt: string | null): string {
+  const start = new Date(startedAt).getTime()
+  const end = finishedAt ? new Date(finishedAt).getTime() : Date.now()
+  if (Number.isNaN(start) || Number.isNaN(end) || end < start) return "-"
+  const secs = Math.floor((end - start) / 1000)
+  if (secs < 60) return `${secs}s`
+  const mins = Math.floor(secs / 60)
+  const remSecs = secs % 60
+  if (mins < 60) return `${mins}m ${remSecs}s`
+  const hrs = Math.floor(mins / 60)
+  return `${hrs}h ${mins % 60}m`
+}
 
 export function RunDetailPage() {
   const { runId } = useParams<{ runId: string }>()
@@ -21,23 +34,39 @@ export function RunDetailPage() {
   const [logSearch, setLogSearch] = useState("")
   const [logLevel, setLogLevel] = useState("")
   const [rerunning, setRerunning] = useState(false)
+  const [cancelling, setCancelling] = useState(false)
+  const [actionError, setActionError] = useState<string | null>(null)
 
-  const { data: runsData } = useQuery({
-    queryKey: ["runs", "lookup"],
-    queryFn: () => apiFetch<Paginated<PipelineRunOut>>("/runs?limit=100"),
+  const { data: runRecord } = useQuery({
+    queryKey: ["run", runId],
+    queryFn: () => apiFetch<PipelineRunOut>(`/runs/${runId}`),
     enabled: Boolean(runId),
+    refetchInterval: (query) =>
+      query.state.data?.status === "running" || query.state.data?.status === "queued" ? 15_000 : false,
   })
 
-  const runRecord = useMemo(
-    () => (runsData?.items ?? []).find((r) => r.id === runId) ?? null,
-    [runsData, runId],
+  const { data: sources } = useQuery({
+    queryKey: ["sources"],
+    queryFn: () => apiFetch<SourceOut[]>("/sources"),
+  })
+
+  const sourceRecord = useMemo(
+    () => (sources ?? []).find((s) => s.id === runRecord?.source_id) ?? null,
+    [sources, runRecord],
   )
 
   const { data: stages, isLoading } = useQuery({
     queryKey: ["run-stages", runId],
     queryFn: () => apiFetch<RunStageOut[]>(`/runs/${runId}/stages`),
     enabled: Boolean(runId),
-    refetchInterval: (query) => query.state.data?.some((stage) => stage.status === "running") ? 15_000 : false,
+    refetchInterval: (query) =>
+      query.state.data?.some((stage) => stage.status === "running") ? 15_000 : false,
+  })
+
+  const { data: runFindings, isLoading: findingsLoading } = useQuery({
+    queryKey: ["run-findings", runId],
+    queryFn: () => apiFetch<Paginated<FindingOut>>(`/findings?run_id=${runId}&limit=50`),
+    enabled: Boolean(runId),
   })
 
   useEffect(() => {
@@ -68,15 +97,39 @@ export function RunDetailPage() {
     })
   }, [logLines, logSearch, logLevel])
 
+  const isActiveRun = runRecord?.status === "running" || runRecord?.status === "queued"
+
   const handleRerun = async () => {
     if (!runRecord) return
     setRerunning(true)
+    setActionError(null)
     try {
       const next = await apiFetch<PipelineRunOut>(`/sources/${runRecord.source_id}/run`, { method: "POST" })
       await queryClient.invalidateQueries({ queryKey: ["runs"] })
       navigate(`/runs/${next.id}`)
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Failed to trigger re-run")
     } finally {
       setRerunning(false)
+    }
+  }
+
+  const handleCancel = async () => {
+    if (!runId) return
+    setCancelling(true)
+    setActionError(null)
+    try {
+      await apiFetch<PipelineRunOut>(`/runs/${runId}/cancel`, { method: "POST" })
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["run", runId] }),
+        queryClient.invalidateQueries({ queryKey: ["run-stages", runId] }),
+        queryClient.invalidateQueries({ queryKey: ["runs"] }),
+        queryClient.invalidateQueries({ queryKey: ["overview-stats"] }),
+      ])
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Failed to cancel run")
+    } finally {
+      setCancelling(false)
     }
   }
 
@@ -108,28 +161,129 @@ export function RunDetailPage() {
         </Link>
       </Group>
 
-      <Group justify="space-between">
-        <Title order={2} style={{ fontSize: 18 }}>
-          Run <span className="dw-mono">{runId?.slice(0, 8)}</span>
-        </Title>
-        {isAdmin && (
-          <Button
-            size="xs"
-            variant="light"
-            color="cyan"
-            leftSection={<RotateCw size={13} />}
-            loading={rerunning}
-            disabled={!runRecord}
-            onClick={() => void handleRerun()}
-          >
-            Re-run
-          </Button>
-        )}
+      <Group justify="space-between" wrap="wrap" gap="sm">
+        <Group gap="sm" align="center">
+          <Title order={2} style={{ fontSize: 18 }}>
+            Run <span className="dw-mono">{runId?.slice(0, 8)}</span>
+          </Title>
+          {runRecord && <StatusPill status={runRecord.status} />}
+        </Group>
+
+        <Group gap="xs">
+          {runRecord && (
+            <Button
+              component={Link}
+              to="/sources"
+              size="xs"
+              variant="default"
+              rightSection={<ExternalLink size={12} />}
+            >
+              {sourceRecord ? `Source: ${sourceRecord.name}` : "View source"}
+            </Button>
+          )}
+          {runId && (
+            <Button
+              component={Link}
+              to={`/findings?run_id=${runId}`}
+              size="xs"
+              variant="default"
+              rightSection={<ExternalLink size={12} />}
+            >
+              Findings ({runFindings?.total ?? 0})
+            </Button>
+          )}
+          {isAdmin && isActiveRun && (
+            <Button
+              size="xs"
+              variant="light"
+              color="red"
+              leftSection={<Square size={12} />}
+              loading={cancelling}
+              onClick={() => void handleCancel()}
+            >
+              Cancel run
+            </Button>
+          )}
+          {isAdmin && (
+            <Button
+              size="xs"
+              variant="light"
+              color="cyan"
+              leftSection={<RotateCw size={13} />}
+              loading={rerunning}
+              disabled={!runRecord}
+              onClick={() => void handleRerun()}
+            >
+              Re-run
+            </Button>
+          )}
+        </Group>
       </Group>
+
+      {runRecord && (
+        <Group
+          gap="lg"
+          wrap="wrap"
+          style={{
+            padding: "8px 12px",
+            borderRadius: 6,
+            border: "1px solid var(--dw-border)",
+            background: "var(--dw-surface)",
+            fontSize: 12,
+          }}
+        >
+          <Text size="xs">
+            <span style={{ color: "var(--dw-text-muted)" }}>Source: </span>
+            <Link to="/sources" className="dw-mono" style={{ color: "var(--dw-accent)", textDecoration: "none" }}>
+              {sourceRecord?.name ?? runRecord.source_id.slice(0, 8)}
+            </Link>
+          </Text>
+          <Text size="xs">
+            <span style={{ color: "var(--dw-text-muted)" }}>Trigger: </span>
+            <span className="dw-mono">{runRecord.trigger}</span>
+          </Text>
+          <Text size="xs">
+            <span style={{ color: "var(--dw-text-muted)" }}>Started: </span>
+            <span className="dw-mono">{new Date(runRecord.started_at).toLocaleString()}</span>
+          </Text>
+          <Text size="xs">
+            <span style={{ color: "var(--dw-text-muted)" }}>Finished: </span>
+            <span className="dw-mono">
+              {runRecord.finished_at ? new Date(runRecord.finished_at).toLocaleString() : "In progress"}
+            </span>
+          </Text>
+          <Text size="xs">
+            <span style={{ color: "var(--dw-text-muted)" }}>Duration: </span>
+            <span className="dw-mono">{formatDuration(runRecord.started_at, runRecord.finished_at)}</span>
+          </Text>
+        </Group>
+      )}
+
+      {runRecord?.error_summary && (
+        <Text
+          size="xs"
+          className="dw-mono"
+          style={{
+            padding: "8px 12px",
+            borderRadius: 6,
+            border: "1px solid var(--dw-danger)",
+            color: "var(--dw-danger)",
+          }}
+        >
+          {runRecord.error_summary}
+        </Text>
+      )}
+
+      {actionError && (
+        <Text size="xs" c="red">
+          {actionError}
+        </Text>
+      )}
 
       <Tabs value={activeTab} onChange={setActiveTab} color="cyan">
         <Tabs.List>
           <Tabs.Tab value="stages">Stages</Tabs.Tab>
+          <Tabs.Tab value="findings">Findings ({runFindings?.total ?? 0})</Tabs.Tab>
           <Tabs.Tab value="logs">Logs</Tabs.Tab>
         </Tabs.List>
 
@@ -161,6 +315,48 @@ export function RunDetailPage() {
                   <tr>
                     <td colSpan={4} style={{ color: "var(--dw-text-muted)" }}>
                       No stage records found.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </section>
+        </Tabs.Panel>
+
+        <Tabs.Panel value="findings" pt="sm">
+          <section aria-label="Run findings" className="dw-table-wrap">
+            <table className="dw-table">
+              <thead>
+                <tr>
+                  <th>Severity</th>
+                  <th>Domain</th>
+                  <th>Username</th>
+                  <th>Password</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(runFindings?.items ?? []).map((f) => (
+                  <tr
+                    key={f.id}
+                    style={{ cursor: "pointer" }}
+                    onClick={() => navigate(`/findings?run_id=${runId}&finding=${f.id}`)}
+                  >
+                    <td>
+                      <SeverityPill severity={f.severity} />
+                    </td>
+                    <td className="dw-mono">{f.domain}</td>
+                    <td className="dw-mono">{f.username}</td>
+                    <td className="dw-mono">{f.password_masked || "-"}</td>
+                    <td>
+                      <StatusPill status={f.verification_status} />
+                    </td>
+                  </tr>
+                ))}
+                {!findingsLoading && (runFindings?.items ?? []).length === 0 && (
+                  <tr>
+                    <td colSpan={5} style={{ color: "var(--dw-text-muted)" }}>
+                      No new findings recorded in this run.
                     </td>
                   </tr>
                 )}

@@ -1,12 +1,14 @@
 import asyncio
+from uuid import uuid4
 
 import pytest
 from cryptography.fernet import Fernet
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy import select
 
-from app.collectors.base import CollectorResult
+from app.collectors.base import CollectorResult, RawObservation
 from app.config import Settings
-from app.db.models import Base, ScopeRule, Source, User
+from app.db.models import AuditEvent, Base, Finding, PipelineRun, ScopeRule, Source, User
 from app.db.session import create_engine_and_sessionmaker
 from app.domain.enums import Role
 from app.main import create_app
@@ -88,3 +90,155 @@ async def test_run_is_visible_to_other_requests_during_collection(tmp_path, trig
             assert overview.json()["running_jobs"] == 0
     finally:
         await engine.dispose()
+
+
+async def test_get_run_detail_and_cancel_active_run_prevents_overwrite(tmp_path):
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    class SlowCollector:
+        kind = "telegram_channel"
+
+        async def collect(self, config, checkpoint, dry_run=False, *, scope=None):
+            entered.set()
+            await release.wait()
+            return CollectorResult(
+                observations=[
+                    RawObservation(
+                        domain="portal.monitored.example",
+                        username="alice@monitored.example",
+                        password="StrongPassword123!",
+                        source_label="Telegram: channel drop",
+                    )
+                ],
+                updated_checkpoint={"last_msg_id": 99},
+            )
+
+    settings = Settings(
+        _env_file=None,
+        database_url=f"sqlite+aiosqlite:///{tmp_path / 'cancel-run.db'}",
+        dwmon_encryption_key=Fernet.generate_key().decode(),
+        dwmon_jwt_secret="synthetic-cancel-run-test-signing-key",
+        artifact_dir=str(tmp_path / "artifacts"),
+    )
+    engine, factory = create_engine_and_sessionmaker(settings.database_url)
+    try:
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        async with factory() as session:
+            admin = User(username="cancel-admin", role=Role.ADMIN.value, password_hash="unused")
+            analyst = User(username="cancel-analyst", role=Role.ANALYST.value, password_hash="unused")
+            source = Source(name="cancel-source", kind="telegram_channel", checkpoint={"last_msg_id": 1})
+            session.add_all([admin, analyst, source, ScopeRule(output_settings={"redis_streams_enabled": False})])
+            await session.commit()
+
+        app = create_app(settings=settings, session_factory=factory, redis_client=object())
+        app.state.collector_registry.register(SlowCollector())
+        admin_token = app.state.jwt_provider.create_access_token(str(admin.id), admin.username, Role.ADMIN)
+        analyst_token = app.state.jwt_provider.create_access_token(str(analyst.id), analyst.username, Role.ANALYST)
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            admin_h = {"Authorization": f"Bearer {admin_token}"}
+            analyst_h = {"Authorization": f"Bearer {analyst_token}"}
+
+            missing = await client.get(f"/api/v1/runs/{uuid4()}", headers=admin_h)
+            assert missing.status_code == 404
+
+            running = asyncio.create_task(client.post(f"/api/v1/sources/{source.id}/run", headers=admin_h))
+            try:
+                await asyncio.wait_for(entered.wait(), timeout=5)
+                runs_resp = await client.get("/api/v1/runs", params={"source_id": str(source.id)}, headers=admin_h)
+                (run,) = runs_resp.json()["items"]
+                run_id = run["id"]
+
+                detail = await client.get(f"/api/v1/runs/{run_id}", headers=analyst_h)
+                assert detail.status_code == 200
+                assert detail.json()["id"] == run_id
+                assert detail.json()["status"] == "running"
+
+                forbidden = await client.post(f"/api/v1/runs/{run_id}/cancel", headers=analyst_h)
+                assert forbidden.status_code == 403
+
+                cancelled = await client.post(f"/api/v1/runs/{run_id}/cancel", headers=admin_h)
+                assert cancelled.status_code == 200
+                body = cancelled.json()
+                assert body["status"] == "cancelled"
+                assert body["finished_at"] is not None
+                assert "cancel-admin" in (body["error_summary"] or "")
+
+                again = await client.post(f"/api/v1/runs/{run_id}/cancel", headers=admin_h)
+                assert again.status_code == 409
+            finally:
+                release.set()
+                await asyncio.wait_for(running, timeout=5)
+
+            # In-flight runner must preserve cancelled status, skip ingest, and keep old checkpoint.
+            after = await client.get(f"/api/v1/runs/{run_id}", headers=admin_h)
+            assert after.status_code == 200
+            assert after.json()["status"] == "cancelled"
+
+            stages = (await client.get(f"/api/v1/runs/{run_id}/stages", headers=admin_h)).json()
+            assert any(st["stage"] == "fetch" and st["status"] == "cancelled" for st in stages)
+
+            findings = (await client.get("/api/v1/findings", params={"run_id": run_id}, headers=admin_h)).json()
+            assert findings["total"] == 0
+
+            async with factory() as session:
+                stored_src = await session.get(Source, source.id)
+                assert stored_src.checkpoint == {"last_msg_id": 1}
+                audit = await session.scalar(select(AuditEvent).where(AuditEvent.action == "run.cancelled"))
+                assert audit is not None
+                assert audit.actor == "cancel-admin"
+                assert str(audit.target_id) == run_id
+    finally:
+        await engine.dispose()
+
+
+async def test_findings_filter_by_run_id(api_app, api_client, login_as):
+    headers = await login_as("admin")
+    async with api_app.state.session_factory() as session:
+        src = Source(name="run-findings-src", kind="manual_upload")
+        session.add(src)
+        await session.flush()
+        run_a = PipelineRun(source_id=src.id, trigger="manual", status="succeeded")
+        run_b = PipelineRun(source_id=src.id, trigger="manual", status="succeeded")
+        session.add_all([run_a, run_b])
+        await session.flush()
+
+        from app.db.models import Account
+
+        acc = Account(username_lower="runfilter@monitored.example", display_username="runfilter@monitored.example")
+        session.add(acc)
+        await session.flush()
+        f_a = Finding(
+            dedupe_key=f"run-a-{uuid4().hex}",
+            account_id=acc.id,
+            source_id=src.id,
+            first_run_id=run_a.id,
+            domain="portal.monitored.example",
+            username="runfilter@monitored.example",
+            username_lower="runfilter@monitored.example",
+            email_domain="monitored.example",
+            identity_class="company_email",
+            source_label="Manual upload",
+        )
+        f_b = Finding(
+            dedupe_key=f"run-b-{uuid4().hex}",
+            account_id=acc.id,
+            source_id=src.id,
+            first_run_id=run_b.id,
+            domain="portal.monitored.example",
+            username="runfilter@monitored.example",
+            username_lower="runfilter@monitored.example",
+            email_domain="monitored.example",
+            identity_class="company_email",
+            source_label="Manual upload",
+        )
+        session.add_all([f_a, f_b])
+        await session.commit()
+
+    resp = await api_client.get("/api/v1/findings", params={"run_id": str(run_a.id)}, headers=headers)
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["total"] == 1
+    assert data["items"][0]["id"] == str(f_a.id)

@@ -1,5 +1,5 @@
 import asyncio
-from datetime import datetime
+from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
 from typing import Any
@@ -17,7 +17,7 @@ from app.collectors.manual_upload import ManualUploadCollector
 from app.collectors.rest_api import RestSourceConfig
 from app.config import Settings
 from app.db.models import AuditEvent, Source, User
-from app.domain.enums import Role, SourceKind
+from app.domain.enums import Role, RunStatus, SourceKind, StageStatus
 from app.enrichers.hibp import HibpRangeEnricher
 from app.pipeline.runner import PipelineRunner
 from app.publishers.sinks import CompositePublisher, RedisStreamPublisher, WebhookPublisher
@@ -384,6 +384,61 @@ async def list_runs(
         limit=limit,
         offset=offset,
     )
+
+
+@pipeline_router.get("/runs/{run_id}", response_model=PipelineRunOut)
+async def get_run(
+    run_id: UUID,
+    _user: User = Depends(require_roles(Role.ADMIN, Role.ANALYST, Role.READ_ONLY, scope=("findings:read", "admin"))),
+    session: AsyncSession = Depends(get_session),
+) -> PipelineRunOut:
+    run = await SqlAlchemyRunRepository(session).get_run(run_id)
+    if run is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found")
+    return PipelineRunOut.model_validate(run)
+
+
+@pipeline_router.post("/runs/{run_id}/cancel", response_model=PipelineRunOut)
+async def cancel_run(
+    run_id: UUID,
+    user: User = Depends(require_roles(Role.ADMIN, scope="admin")),
+    session: AsyncSession = Depends(get_session),
+) -> PipelineRunOut:
+    run_repo = SqlAlchemyRunRepository(session)
+    run = await run_repo.get_run(run_id)
+    if run is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found")
+    if run.status not in {RunStatus.RUNNING.value, RunStatus.QUEUED.value}:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Cannot cancel run in status '{run.status}'",
+        )
+    now = datetime.now(UTC)
+    prev_status = run.status
+    run.status = RunStatus.CANCELLED.value
+    run.finished_at = now
+    run.error_summary = f"Cancelled by {user.username}"
+    for stage in await run_repo.list_stages(run_id):
+        if stage.status in {StageStatus.RUNNING.value, StageStatus.PENDING.value}:
+            stage.status = StageStatus.CANCELLED.value
+            stage.finished_at = now
+            stage.log_excerpt = (
+                f"{stage.log_excerpt}\nCancelled by {user.username}".strip()
+                if stage.log_excerpt
+                else f"Cancelled by {user.username}"
+            )
+    await SqlAlchemyAuditRepository(session).add(
+        AuditEvent(
+            actor=user.username,
+            action="run.cancelled",
+            target_type="pipeline_run",
+            target_id=run.id,
+            diff={"source_id": str(run.source_id), "previous_status": prev_status},
+        )
+    )
+    await session.commit()
+    await session.refresh(run)
+    return PipelineRunOut.model_validate(run)
 
 
 @pipeline_router.get("/runs/{run_id}/stages", response_model=list[RunStageOut])

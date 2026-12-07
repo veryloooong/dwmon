@@ -302,6 +302,7 @@ async def list_findings(
     verification_status: str | None = None,
     severity: str | None = None,
     source_label: str | None = None,
+    run_id: UUID | None = None,
     include_deleted: bool = False,
     sort_by: Literal[
         "retrieved_at", "severity", "username", "domain", "verification_status", "source_label"
@@ -327,6 +328,7 @@ async def list_findings(
         verification_status=verification_status,
         severity=severity,
         source_label=source_label,
+        run_id=run_id,
         include_deleted=include_deleted,
         sort_by=sort_by,
         sort_dir=sort_dir,

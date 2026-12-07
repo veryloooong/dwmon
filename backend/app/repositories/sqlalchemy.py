@@ -170,6 +170,9 @@ class SqlAlchemyFindingRepository:
             conditions.append(Finding.severity == flt.severity)
         if flt.source_label:
             conditions.append(Finding.source_label == flt.source_label)
+        run_id = getattr(flt, "run_id", None)
+        if run_id:
+            conditions.append(Finding.first_run_id == run_id)
 
         for cond in conditions:
             stmt = stmt.where(cond)
