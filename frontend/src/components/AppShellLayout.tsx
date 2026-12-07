@@ -99,7 +99,9 @@ export function AppShellLayout({ children }: { children: ReactNode }) {
 
   const visibleNavSections = NAV_SECTIONS.map((section) => ({
     ...section,
-    items: section.items.filter((item) => (item.to !== "/audit" && item.to !== "/users") || isAdmin),
+    items: section.items.filter(
+      (item) => (item.to !== "/audit" && item.to !== "/users" && item.to !== "/settings") || isAdmin,
+    ),
   })).filter((section) => section.items.length > 0)
 
   const visibleNavItems = visibleNavSections.flatMap((section) => section.items)

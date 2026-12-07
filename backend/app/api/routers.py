@@ -350,7 +350,7 @@ async def list_findings(
     sort_dir: Literal["asc", "desc"] = "desc",
     limit: int = Query(default=50, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
-    _user: User = Depends(
+    user: User = Depends(
         require_roles(
             Role.ADMIN,
             Role.ANALYST,
@@ -360,6 +360,11 @@ async def list_findings(
     ),
     session: AsyncSession = Depends(get_session),
 ) -> PaginatedFindingsOut:
+    if include_deleted and user.role == Role.READ_ONLY.value:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Read-only users cannot view soft-deleted findings",
+        )
     flt = FindingFilter(
         domain=domain,
         username=username,
@@ -387,7 +392,7 @@ async def list_findings(
 @router.get("/findings/{finding_id}", response_model=FindingOut)
 async def get_finding(
     finding_id: UUID,
-    _user: User = Depends(
+    user: User = Depends(
         require_roles(
             Role.ADMIN,
             Role.ANALYST,
@@ -398,7 +403,7 @@ async def get_finding(
     session: AsyncSession = Depends(get_session),
 ) -> FindingOut:
     row = await SqlAlchemyFindingRepository(session).get_by_id(finding_id)
-    if row is None:
+    if row is None or (row.deleted_at is not None and user.role == Role.READ_ONLY.value):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Finding not found")
     return FindingOut.model_validate(row)
 
@@ -568,18 +573,12 @@ async def get_account(
 
 @router.get("/settings", response_model=ScopeSettingsOut)
 async def get_settings_route(
-    user: User = Depends(require_roles(Role.ADMIN, Role.ANALYST, Role.READ_ONLY, scope="admin")),
+    _user: User = Depends(require_roles(Role.ADMIN, scope="admin")),
     session: AsyncSession = Depends(get_session),
 ) -> ScopeSettingsOut:
     rule = await SqlAlchemyScopeRepository(session).get_or_create_default()
     await session.commit()
-    out = ScopeSettingsOut.model_validate(rule)
-    if user.role != Role.ADMIN.value:
-        redacted_output = dict(out.output_settings)
-        if "webhook_url" in redacted_output:
-            redacted_output["webhook_url"] = None
-        out = out.model_copy(update={"output_settings": redacted_output})
-    return out
+    return ScopeSettingsOut.model_validate(rule)
 
 
 @router.patch("/settings", response_model=ScopeSettingsOut)

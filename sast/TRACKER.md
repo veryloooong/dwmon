@@ -36,8 +36,8 @@ Tracks all 35 confirmed findings from [final-report.md](./final-report.md) (base
 
 ## Medium
 
-- [x] **#15** — Soft-deleted findings remain revealable, listable, and counted (`Business Logic / IDOR`) — Fixed (`TriageService.reveal_password` rejects soft-deleted findings with `409`).
-- [x] **#16** — `GET /api/v1/settings` discloses SIEM webhook destination and monitoring scope to every authenticated principal (`IDOR / Missing Auth`) — Fixed (`output_settings.webhook_url` redacted for non-admin callers).
+- [x] **#15** — Soft-deleted findings remain revealable, listable, and counted (`Business Logic / IDOR`) — Fixed (reveal `409`, `read_only` blocked on `include_deleted=true` [`403`] & direct GET [`404`], `account.finding_count` + `highest_severity` recomputed on soft-delete/restore).
+- [x] **#16** — `GET /api/v1/settings` discloses SIEM webhook destination and monitoring scope to every authenticated principal (`IDOR / Missing Auth`) — Fixed (`GET /api/v1/settings` restricted to `ADMIN` only, `Settings` nav hidden for non-admins).
 - [x] **#17** — Run stage log excerpts and SSE log stream readable by `read_only` principals (`Missing Auth`) — Fixed (`GET /runs/{id}/stages` and `/logs` restricted to `ADMIN` and `ANALYST`).
 - [ ] **#18** — No JWT revocation — 8-hour tokens survive logout and admin password reset (`JWT`) — `auth.py`, `config.py`, `deps.py`.
 - [x] **#19** — False-positive and verified-invalid findings exported as live plaintext credentials (`Business Logic`) — Fixed (`ExportService._load_active_rows` excludes `false_positive` and `verified_invalid`).

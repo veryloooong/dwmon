@@ -4,28 +4,44 @@ from app.db.models import PipelineRun, Source
 from app.domain.enums import VerificationStatus
 
 
-async def test_soft_deleted_finding_cannot_be_revealed(api_client, login_as):
+async def test_soft_deleted_finding_cannot_be_revealed_or_viewed_by_readonly_and_updates_account_count(
+    api_client, login_as
+):
     analyst = await login_as("analyst")
     admin = await login_as("admin")
+    viewer = await login_as("viewer")
     (finding,) = (await api_client.get("/api/v1/findings", headers=analyst)).json()["items"]
     fid = finding["id"]
+    account_id = finding["account_id"]
 
     deleted = await api_client.request(
         "DELETE", f"/api/v1/findings/{fid}", headers=analyst, json={"reason": "false lead"}
     )
     assert deleted.status_code == 200
 
+    # Soft-deleted finding cannot be revealed.
     reveal = await api_client.post(f"/api/v1/findings/{fid}/reveal", headers=analyst)
     assert reveal.status_code == 409
 
-    # Restoring re-enables reveal.
+    # Read-only viewer cannot view soft-deleted finding directly or via include_deleted=true.
+    assert (await api_client.get(f"/api/v1/findings/{fid}", headers=viewer)).status_code == 404
+    assert (
+        await api_client.get("/api/v1/findings", params={"include_deleted": "true"}, headers=viewer)
+    ).status_code == 403
+
+    # Account finding_count reflects only active findings.
+    acc_after_del = (await api_client.get(f"/api/v1/accounts/{account_id}", headers=analyst)).json()
+    assert acc_after_del["account"]["finding_count"] == 0
+
+    # Restoring re-enables reveal and restores account finding_count.
     restored = await api_client.post(f"/api/v1/findings/{fid}/restore", headers=admin)
     assert restored.status_code == 200
-    reveal_ok = await api_client.post(f"/api/v1/findings/{fid}/reveal", headers=analyst)
-    assert reveal_ok.status_code == 200
+    assert (await api_client.post(f"/api/v1/findings/{fid}/reveal", headers=analyst)).status_code == 200
+    acc_after_restore = (await api_client.get(f"/api/v1/accounts/{account_id}", headers=analyst)).json()
+    assert acc_after_restore["account"]["finding_count"] == 1
 
 
-async def test_settings_redacts_webhook_url_for_non_admins(api_client, login_as):
+async def test_settings_restricted_to_admin_only(api_client, login_as):
     admin = await login_as("admin")
     analyst = await login_as("analyst")
     viewer = await login_as("viewer")
@@ -48,8 +64,7 @@ async def test_settings_redacts_webhook_url_for_non_admins(api_client, login_as)
 
     for headers in (analyst, viewer):
         resp = await api_client.get("/api/v1/settings", headers=headers)
-        assert resp.status_code == 200
-        assert resp.json()["output_settings"].get("webhook_url") is None
+        assert resp.status_code == 403
         assert secret_hook not in resp.text
 
 

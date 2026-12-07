@@ -3,10 +3,18 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models import AuditEvent, Finding
+from app.db.models import Account, AuditEvent, Finding
 from app.domain.enums import Severity, VerificationStatus
 from app.repositories.protocols import AuditRepository, FindingRepository
 from app.security.crypto import PasswordCipher
+
+_SEVERITY_RANK = {
+    Severity.P1_CONFIRMED.value: 5,
+    Severity.P1_CANDIDATE.value: 4,
+    Severity.P2.value: 3,
+    Severity.P3.value: 2,
+    Severity.INFO.value: 1,
+}
 
 
 class TriageService:
@@ -84,6 +92,20 @@ class TriageService:
             await self._session.flush()
         return finding
 
+    async def _sync_account_stats(self, account_id: UUID) -> None:
+        account = await self._session.get(Account, account_id)
+        if account is None:
+            return
+        active = await self._findings.list_by_account(account_id, include_deleted=False)
+        account.finding_count = len(active)
+        if active:
+            account.highest_severity = max(
+                (f.severity for f in active),
+                key=lambda s: _SEVERITY_RANK.get(s, 0),
+            )
+        else:
+            account.highest_severity = Severity.INFO.value
+
     async def soft_delete_finding(self, finding_id: UUID, actor: str, reason: str) -> Finding:
         clean_reason = reason.strip()
         if not clean_reason:
@@ -92,6 +114,8 @@ class TriageService:
         if finding.deleted_at is None:
             finding.deleted_at = datetime.now(UTC)
             finding.delete_reason = clean_reason
+            await self._session.flush()
+            await self._sync_account_stats(finding.account_id)
             await self._audit.add(
                 AuditEvent(
                     actor=actor,
@@ -110,6 +134,8 @@ class TriageService:
             prev_reason = finding.delete_reason
             finding.deleted_at = None
             finding.delete_reason = None
+            await self._session.flush()
+            await self._sync_account_stats(finding.account_id)
             await self._audit.add(
                 AuditEvent(
                     actor=actor,
