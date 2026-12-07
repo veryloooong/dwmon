@@ -1,4 +1,5 @@
 from asyncio import CancelledError
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
@@ -89,6 +90,7 @@ class PipelineRunner:
         config_override: dict[str, Any] | None = None,
         *,
         report_progress: bool = False,
+        on_run_started: Callable[[UUID], Awaitable[None]] | None = None,
     ) -> PipelineRun:
         source = await self._sources.get_by_id(source_id)
         if source is None:
@@ -110,6 +112,8 @@ class PipelineRunner:
         run_id = run.id
         if report_progress:
             await self._session.commit()
+        if on_run_started is not None:
+            await on_run_started(run_id)
 
         try:
             result = await self._execute(source, run, fetch_stage, rule, cfg, dry_run)

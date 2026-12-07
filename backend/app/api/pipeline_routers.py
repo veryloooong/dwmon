@@ -1,10 +1,12 @@
 import asyncio
+import time
 from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
 from typing import Any
 from uuid import UUID
 
+from arq.constants import abort_jobs_ss
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile, status
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -454,6 +456,7 @@ async def get_run(
 @pipeline_router.post("/runs/{run_id}/cancel", response_model=PipelineRunOut)
 async def cancel_run(
     run_id: UUID,
+    request: Request,
     user: User = Depends(require_roles(Role.ADMIN, scope="admin")),
     session: AsyncSession = Depends(get_session),
 ) -> PipelineRunOut:
@@ -491,6 +494,14 @@ async def cancel_run(
     )
     await session.commit()
     await session.refresh(run)
+    redis_client = getattr(request.app.state, "redis_client", None)
+    if redis_client is not None and hasattr(redis_client, "get") and hasattr(redis_client, "zadd"):
+        try:
+            job_id = await redis_client.get(f"dwmon:run:job:{run_id}")
+            if job_id:
+                await redis_client.zadd(abort_jobs_ss, {str(job_id): int(time.time() * 1000)})
+        except Exception:
+            pass
     return PipelineRunOut.model_validate(run)
 
 

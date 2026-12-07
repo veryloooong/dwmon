@@ -89,8 +89,27 @@ async def run_source_job(ctx: dict[str, Any], source_id_str: str, trigger: str =
             cipher=ctx["cipher"],
             hibp=HibpRangeEnricher(),
         )
-        run = await runner.run_source(source_id, trigger=trigger, report_progress=True)
-        return run.status
+        redis_client = ctx.get("redis_client")
+        job_id = ctx.get("job_id")
+        tracked_key: str | None = None
+
+        async def _register_job(run_id: UUID) -> None:
+            nonlocal tracked_key
+            if job_id and redis_client is not None and hasattr(redis_client, "set"):
+                tracked_key = f"dwmon:run:job:{run_id}"
+                await redis_client.set(tracked_key, str(job_id), ex=86_400)
+
+        try:
+            run = await runner.run_source(
+                source_id, trigger=trigger, report_progress=True, on_run_started=_register_job
+            )
+            return run.status
+        finally:
+            if tracked_key and redis_client is not None and hasattr(redis_client, "delete"):
+                try:
+                    await redis_client.delete(tracked_key)
+                except Exception:
+                    pass
 
 
 async def purge_expired_artifacts_job(ctx: dict[str, Any]) -> int:
@@ -116,6 +135,7 @@ class FastWorkerSettings:
     on_shutdown = shutdown
     redis_settings = _redis_settings()
     job_timeout = 3600
+    allow_abort_jobs = True
 
 
 class HeavyWorkerSettings:
@@ -125,3 +145,4 @@ class HeavyWorkerSettings:
     on_shutdown = shutdown
     redis_settings = _redis_settings()
     job_timeout = 21_600
+    allow_abort_jobs = True

@@ -246,3 +246,91 @@ async def test_findings_filter_by_run_id(api_app, api_client, login_as):
     data = resp.json()
     assert data["total"] == 1
     assert data["items"][0]["id"] == str(f_a.id)
+
+
+async def test_cancel_run_signals_arq_abort_for_worker_job(tmp_path):
+    from arq.constants import abort_jobs_ss
+
+    from app.workers.tasks import FastWorkerSettings, HeavyWorkerSettings
+
+    assert FastWorkerSettings.allow_abort_jobs is True
+    assert HeavyWorkerSettings.allow_abort_jobs is True
+
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    class _FakeAbortRedis:
+        def __init__(self) -> None:
+            self.kv: dict[str, str] = {}
+            self.zsets: dict[str, dict[str, int]] = {}
+
+        async def set(self, key: str, value: str, ex: int | None = None) -> None:
+            self.kv[key] = value
+
+        async def get(self, key: str) -> str | None:
+            return self.kv.get(key)
+
+        async def delete(self, key: str) -> None:
+            self.kv.pop(key, None)
+
+        async def zadd(self, key: str, mapping: dict[str, int]) -> None:
+            self.zsets.setdefault(key, {}).update(mapping)
+
+    class BlockingCollector:
+        kind = "telegram_channel"
+
+        async def collect(self, config, checkpoint, dry_run=False, *, scope=None):
+            entered.set()
+            await release.wait()
+            return CollectorResult()
+
+    settings = Settings(
+        _env_file=None,
+        database_url=f"sqlite+aiosqlite:///{tmp_path / 'arq-abort.db'}",
+        dwmon_encryption_key=Fernet.generate_key().decode(),
+        dwmon_jwt_secret="synthetic-arq-abort-test-signing-key",
+        artifact_dir=str(tmp_path / "artifacts"),
+    )
+    engine, factory = create_engine_and_sessionmaker(settings.database_url)
+    fake_redis = _FakeAbortRedis()
+    try:
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        async with factory() as session:
+            admin = User(username="abort-admin", role=Role.ADMIN.value, password_hash="unused")
+            source = Source(name="abort-source", kind="telegram_channel")
+            session.add_all([admin, source, ScopeRule(output_settings={"redis_streams_enabled": False})])
+            await session.commit()
+
+        app = create_app(settings=settings, session_factory=factory, redis_client=fake_redis)
+        app.state.collector_registry.register(BlockingCollector())
+        token = app.state.jwt_provider.create_access_token(str(admin.id), admin.username, Role.ADMIN)
+        ctx = {
+            "job_id": "sched:fake-job-123",
+            "settings": settings,
+            "session_factory": factory,
+            "registry": app.state.collector_registry,
+            "cipher": app.state.cipher,
+            "redis_client": fake_redis,
+        }
+
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test", headers={"Authorization": f"Bearer {token}"}
+        ) as client:
+            running = asyncio.create_task(run_source_job(ctx, str(source.id), "scheduled"))
+            try:
+                await asyncio.wait_for(entered.wait(), timeout=5)
+                (run,) = (await client.get("/api/v1/runs", params={"source_id": str(source.id)})).json()["items"]
+                run_id = run["id"]
+                assert fake_redis.kv.get(f"dwmon:run:job:{run_id}") == "sched:fake-job-123"
+
+                res = await client.post(f"/api/v1/runs/{run_id}/cancel")
+                assert res.status_code == 200
+                assert "sched:fake-job-123" in fake_redis.zsets.get(abort_jobs_ss, {})
+            finally:
+                release.set()
+                await asyncio.wait_for(running, timeout=5)
+
+            assert f"dwmon:run:job:{run_id}" not in fake_redis.kv
+    finally:
+        await engine.dispose()
