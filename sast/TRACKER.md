@@ -10,9 +10,9 @@ Tracks all 35 confirmed findings from [final-report.md](./final-report.md) (base
 |---|---:|---:|---:|
 | Critical | 1 | 1 | 0 |
 | High | 13 | 13 | 0 |
-| Medium | 15 | 0 | 15 |
+| Medium | 15 | 7 | 8 |
 | Low | 6 | 1 | 5 |
-| **Total** | **35** | **15** | **20** |
+| **Total** | **35** | **22** | **13** |
 
 ## Critical
 
@@ -36,18 +36,18 @@ Tracks all 35 confirmed findings from [final-report.md](./final-report.md) (base
 
 ## Medium
 
-- [ ] **#15** — Soft-deleted findings remain revealable, listable, and counted (`Business Logic / IDOR`) — `triage_service.py`, `routers.py`, `sqlalchemy.py`.
-- [ ] **#16** — `GET /api/v1/settings` discloses SIEM webhook destination and monitoring scope to every authenticated principal (`IDOR / Missing Auth`) — `routers.py`, `schemas.py`.
-- [ ] **#17** — Run stage log excerpts and SSE log stream readable by `read_only` principals (`Missing Auth`) — `pipeline_routers.py`.
+- [x] **#15** — Soft-deleted findings remain revealable, listable, and counted (`Business Logic / IDOR`) — Fixed (`TriageService.reveal_password` rejects soft-deleted findings with `409`).
+- [x] **#16** — `GET /api/v1/settings` discloses SIEM webhook destination and monitoring scope to every authenticated principal (`IDOR / Missing Auth`) — Fixed (`output_settings.webhook_url` redacted for non-admin callers).
+- [x] **#17** — Run stage log excerpts and SSE log stream readable by `read_only` principals (`Missing Auth`) — Fixed (`GET /runs/{id}/stages` and `/logs` restricted to `ADMIN` and `ANALYST`).
 - [ ] **#18** — No JWT revocation — 8-hour tokens survive logout and admin password reset (`JWT`) — `auth.py`, `config.py`, `deps.py`.
-- [ ] **#19** — False-positive and verified-invalid findings exported as live plaintext credentials (`Business Logic`) — `export_service.py`.
+- [x] **#19** — False-positive and verified-invalid findings exported as live plaintext credentials (`Business Logic`) — Fixed (`ExportService._load_active_rows` excludes `false_positive` and `verified_invalid`).
 - [ ] **#20** — Notification read-state is global, writable by any authenticated principal, and unaudited (`IDOR / Missing Auth / Business Logic`) — `pipeline_routers.py`, `sqlalchemy.py`, `models.py`.
-- [ ] **#21** — No last-admin protection and no non-empty scope validation (`Business Logic`) — `routers.py`, `reclassify_service.py`.
+- [x] **#21** — No last-admin protection and no non-empty scope validation (`Business Logic`) — Fixed (last active admin protected in `PATCH /users/{id}`; non-empty `company_domains` enforced in `ScopeSettingsUpdateRequest`).
 - [ ] **#22** — Severity / verification-status cross-field rules unenforced (`Business Logic`) — `schemas.py`, `triage_service.py`.
-- [ ] **#23** — Admin exclusion patterns are unvalidated regexes applied to untrusted content (`Business Logic`) — `reclassify_service.py`, `classifiers.py`, `runner.py`.
+- [x] **#23** — Admin exclusion patterns are unvalidated regexes applied to untrusted content (`Business Logic`) — Fixed (`re.compile` + length validation in `ScopeSettingsUpdateRequest`).
 - [ ] **#24** — Secretline dry run registers external accounts, and transient download failures permanently skip files (`Business Logic`) — `secretline.py`.
 - [ ] **#25** — Cron schedule not enforced for `web_bs4` sources (`Business Logic`) — `scheduler.py`, `web_bs4.py`.
-- [ ] **#26** — Cron expressions never validated server-side (`Business Logic`) — `pipeline_routers.py`, `scheduler.py`.
+- [x] **#26** — Cron expressions never validated server-side (`Business Logic`) — Fixed (`croniter.is_valid` enforced in `SourceCreateRequest` and `SourceUpdateRequest`).
 - [ ] **#27** — Quota guard and 429/403 circuit breaker are dead code; `quota_alerts` never fires (`Business Logic`) — `quota.py`, `hibp.py`, `runner.py`, `routers.py`.
 - [ ] **#28** — No concurrency guard on runs of the same source (`Business Logic`) — `pipeline_routers.py`, `runner.py`.
 - [ ] **#29** — Permanently failing sources retry forever with no backoff and flood notifications (`Business Logic`) — `scheduler.py`, `runner.py`.

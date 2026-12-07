@@ -9,6 +9,7 @@ from openpyxl.styles import Alignment, Font, PatternFill
 
 from app.db.models import AuditEvent
 from app.domain.classifiers import is_third_party, mask_password, password_status
+from app.domain.enums import VerificationStatus
 from app.repositories.protocols import AuditRepository, FindingFilter, FindingRepository, ScopeRepository
 from app.security.crypto import PasswordCipher
 
@@ -94,8 +95,14 @@ class ExportService:
             raise ExportRowLimitExceededError(
                 f"Export exceeds maximum allowed rows ({total} > {self._max_rows})"
             )
+        excluded_statuses = {
+            VerificationStatus.FALSE_POSITIVE.value,
+            VerificationStatus.VERIFIED_INVALID.value,
+        }
         out: list[dict[str, str]] = []
         for f in findings:
+            if f.verification_status in excluded_statuses:
+                continue
             pw = self._cipher.decrypt(f.password_encrypted)
             out.append(
                 {

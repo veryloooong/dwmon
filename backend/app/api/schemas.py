@@ -1,3 +1,4 @@
+import re
 from datetime import UTC, date, datetime
 from typing import Any
 from uuid import UUID
@@ -177,6 +178,35 @@ class ScopeSettingsUpdateRequest(BaseModel):
     artifact_retention_max_mb: int | None = Field(default=None, ge=1, le=2048)
     artifact_retention_ttl_days: int | None = Field(default=None, ge=1, le=3650)
     output_settings: dict[str, Any] | None = None
+
+    @field_validator("company_domains")
+    @classmethod
+    def validate_company_domains(cls, v: list[str] | None) -> list[str] | None:
+        if v is None:
+            return None
+        cleaned = [d.strip().lower() for d in v if isinstance(d, str) and d.strip()]
+        if not cleaned:
+            raise ValueError("company_domains must contain at least one non-empty domain")
+        return cleaned
+
+    @field_validator("exclusion_patterns")
+    @classmethod
+    def validate_exclusion_patterns(cls, v: list[str] | None) -> list[str] | None:
+        if v is None:
+            return None
+        cleaned: list[str] = []
+        for pattern in v:
+            if not isinstance(pattern, str) or not pattern.strip():
+                raise ValueError("exclusion_patterns entries must be non-empty strings")
+            p = pattern.strip()
+            if len(p) > 256:
+                raise ValueError("exclusion_patterns entry exceeds 256 characters")
+            try:
+                re.compile(p, re.I)
+            except re.error as exc:
+                raise ValueError(f"Invalid exclusion regex {p!r}: {exc}") from exc
+            cleaned.append(p)
+        return cleaned
 
     @field_validator("output_settings")
     @classmethod

@@ -1,0 +1,160 @@
+from uuid import uuid4
+
+from app.db.models import PipelineRun, Source
+from app.domain.enums import VerificationStatus
+
+
+async def test_soft_deleted_finding_cannot_be_revealed(api_client, login_as):
+    analyst = await login_as("analyst")
+    admin = await login_as("admin")
+    (finding,) = (await api_client.get("/api/v1/findings", headers=analyst)).json()["items"]
+    fid = finding["id"]
+
+    deleted = await api_client.request(
+        "DELETE", f"/api/v1/findings/{fid}", headers=analyst, json={"reason": "false lead"}
+    )
+    assert deleted.status_code == 200
+
+    reveal = await api_client.post(f"/api/v1/findings/{fid}/reveal", headers=analyst)
+    assert reveal.status_code == 409
+
+    # Restoring re-enables reveal.
+    restored = await api_client.post(f"/api/v1/findings/{fid}/restore", headers=admin)
+    assert restored.status_code == 200
+    reveal_ok = await api_client.post(f"/api/v1/findings/{fid}/reveal", headers=analyst)
+    assert reveal_ok.status_code == 200
+
+
+async def test_settings_redacts_webhook_url_for_non_admins(api_client, login_as):
+    admin = await login_as("admin")
+    analyst = await login_as("analyst")
+    viewer = await login_as("viewer")
+    secret_hook = "https://siem.example.invalid/hec/secret-token-xyz"
+
+    updated = await api_client.patch(
+        "/api/v1/settings",
+        headers=admin,
+        json={
+            "output_settings": {
+                "redis_streams_enabled": True,
+                "webhook_enabled": True,
+                "webhook_url": secret_hook,
+                "event_schema": "dwmon",
+            }
+        },
+    )
+    assert updated.status_code == 200
+    assert updated.json()["output_settings"]["webhook_url"] == secret_hook
+
+    for headers in (analyst, viewer):
+        resp = await api_client.get("/api/v1/settings", headers=headers)
+        assert resp.status_code == 200
+        assert resp.json()["output_settings"].get("webhook_url") is None
+        assert secret_hook not in resp.text
+
+
+async def test_read_only_cannot_read_run_stages_or_logs(api_app, api_client, login_as):
+    viewer = await login_as("viewer")
+    analyst = await login_as("analyst")
+    async with api_app.state.session_factory() as session:
+        src = Source(name=f"ro-logs-{uuid4().hex[:6]}", kind="manual_upload")
+        session.add(src)
+        await session.flush()
+        run = PipelineRun(source_id=src.id, trigger="manual", status="succeeded")
+        session.add(run)
+        await session.commit()
+        run_id = str(run.id)
+
+    assert (await api_client.get(f"/api/v1/runs/{run_id}/stages", headers=viewer)).status_code == 403
+    assert (await api_client.get(f"/api/v1/runs/{run_id}/logs", headers=viewer)).status_code == 403
+    assert (await api_client.get(f"/api/v1/runs/{run_id}/stages", headers=analyst)).status_code == 200
+    assert (await api_client.get(f"/api/v1/runs/{run_id}/logs", headers=analyst)).status_code == 200
+
+
+async def test_exports_exclude_false_positive_and_verified_invalid_findings(api_client, login_as):
+    analyst = await login_as("analyst")
+    (finding,) = (await api_client.get("/api/v1/findings", headers=analyst)).json()["items"]
+    fid = finding["id"]
+
+    # Baseline export includes the active unverified finding.
+    before = await api_client.get("/api/v1/exports/csv", headers=analyst)
+    assert before.status_code == 200
+    assert finding["username"] in before.text
+
+    for status_val in (VerificationStatus.FALSE_POSITIVE.value, VerificationStatus.VERIFIED_INVALID.value):
+        patched = await api_client.patch(
+            f"/api/v1/findings/{fid}", headers=analyst, json={"verification_status": status_val}
+        )
+        assert patched.status_code == 200
+        exported = await api_client.get("/api/v1/exports/csv", headers=analyst)
+        assert exported.status_code == 200
+        assert finding["username"] not in exported.text
+
+
+async def test_settings_reject_empty_company_domains_and_invalid_exclusion_regex(api_client, login_as):
+    admin = await login_as("admin")
+
+    empty_domains = await api_client.patch("/api/v1/settings", headers=admin, json={"company_domains": []})
+    assert empty_domains.status_code == 422
+
+    blank_domains = await api_client.patch("/api/v1/settings", headers=admin, json={"company_domains": ["   "]})
+    assert blank_domains.status_code == 422
+
+    bad_regex = await api_client.patch(
+        "/api/v1/settings", headers=admin, json={"exclusion_patterns": ["[unterminated"]}
+    )
+    assert bad_regex.status_code == 422
+
+
+async def test_last_active_admin_cannot_be_demoted_or_deactivated(api_app, api_client, login_as):
+    admin_h = await login_as("admin")
+    # Create a second admin, deactivate the first, then verify the remaining last admin cannot be demoted.
+    second = await api_client.post(
+        "/api/v1/users",
+        headers=admin_h,
+        json={"username": "second-admin-guard", "password": "SecondAdminPass123!", "role": "admin"},
+    )
+    assert second.status_code == 201
+    second_id = second.json()["id"]
+
+    users = (await api_client.get("/api/v1/users", headers=admin_h)).json()
+    first_id = next(u["id"] for u in users if u["username"] == "admin")
+
+    # Second admin deactivates first admin -> allowed because second admin remains active.
+    login2 = await api_client.post(
+        "/api/v1/auth/login", json={"username": "second-admin-guard", "password": "SecondAdminPass123!"}
+    )
+    admin2_h = {"Authorization": f"Bearer {login2.json()['access_token']}"}
+    deact1 = await api_client.patch(f"/api/v1/users/{first_id}", headers=admin2_h, json={"active": False})
+    assert deact1.status_code == 200
+
+    # Now second-admin-guard is the only active admin; demoting or deactivating must fail.
+    assert (
+        await api_client.patch(f"/api/v1/users/{second_id}", headers=admin2_h, json={"role": "analyst"})
+    ).status_code == 400
+    assert (
+        await api_client.patch(f"/api/v1/users/{second_id}", headers=admin2_h, json={"active": False})
+    ).status_code == 400
+
+
+async def test_sources_reject_invalid_cron_expressions(api_client, login_as):
+    admin = await login_as("admin")
+    bad_create = await api_client.post(
+        "/api/v1/sources",
+        headers=admin,
+        json={"name": "bad-cron-src", "kind": "telegram_channel", "cron_expr": "not a cron"},
+    )
+    assert bad_create.status_code == 422
+
+    good = await api_client.post(
+        "/api/v1/sources",
+        headers=admin,
+        json={"name": "good-cron-src", "kind": "telegram_channel", "cron_expr": "0 5 * * *"},
+    )
+    assert good.status_code == 201
+    sid = good.json()["id"]
+
+    bad_patch = await api_client.patch(
+        f"/api/v1/sources/{sid}", headers=admin, json={"cron_expr": "99 99 * * *"}
+    )
+    assert bad_patch.status_code == 422

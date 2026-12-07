@@ -7,6 +7,7 @@ from typing import Any
 from uuid import UUID
 
 from arq.constants import abort_jobs_ss
+from croniter import croniter
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile, status
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -58,6 +59,15 @@ def _validate_source_config(v: dict[str, Any] | None) -> dict[str, Any] | None:
     return v
 
 
+def _validate_cron_expr(v: str | None) -> str | None:
+    if v is None:
+        return None
+    stripped = v.strip()
+    if not stripped or not croniter.is_valid(stripped):
+        raise ValueError(f"Invalid cron expression: {v!r}")
+    return stripped
+
+
 class SourceCreateRequest(BaseModel):
     name: str = Field(min_length=1, max_length=128)
     kind: SourceKind
@@ -66,6 +76,13 @@ class SourceCreateRequest(BaseModel):
     cron_expr: str = "0 5 * * *"
     catch_up: bool = True
     config: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("cron_expr")
+    @classmethod
+    def check_cron_expr(cls, v: str) -> str:
+        validated = _validate_cron_expr(v)
+        assert validated is not None
+        return validated
 
     @field_validator("config")
     @classmethod
@@ -81,6 +98,11 @@ class SourceUpdateRequest(BaseModel):
     cron_expr: str | None = None
     catch_up: bool | None = None
     config: dict[str, Any] | None = None
+
+    @field_validator("cron_expr")
+    @classmethod
+    def check_cron_expr(cls, v: str | None) -> str | None:
+        return _validate_cron_expr(v)
 
     @field_validator("config")
     @classmethod
@@ -508,7 +530,7 @@ async def cancel_run(
 @pipeline_router.get("/runs/{run_id}/stages", response_model=list[RunStageOut])
 async def list_run_stages(
     run_id: UUID,
-    _user: User = Depends(require_roles(Role.ADMIN, Role.ANALYST, Role.READ_ONLY, scope=("findings:read", "admin"))),
+    _user: User = Depends(require_roles(Role.ADMIN, Role.ANALYST, scope=("findings:read", "admin"))),
     session: AsyncSession = Depends(get_session),
 ) -> list[RunStageOut]:
     stages = await SqlAlchemyRunRepository(session).list_stages(run_id)
@@ -518,7 +540,7 @@ async def list_run_stages(
 @pipeline_router.get("/runs/{run_id}/logs")
 async def stream_run_logs(
     run_id: UUID,
-    _user: User = Depends(require_roles(Role.ADMIN, Role.ANALYST, Role.READ_ONLY, scope=("findings:read", "admin"))),
+    _user: User = Depends(require_roles(Role.ADMIN, Role.ANALYST, scope=("findings:read", "admin"))),
     session: AsyncSession = Depends(get_session),
 ) -> StreamingResponse:
     run_repo = SqlAlchemyRunRepository(session)

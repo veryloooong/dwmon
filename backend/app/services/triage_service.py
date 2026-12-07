@@ -32,6 +32,8 @@ class TriageService:
 
     async def reveal_password(self, finding_id: UUID, actor: str) -> str:
         finding = await self._get_or_raise(finding_id)
+        if finding.deleted_at is not None:
+            raise ValueError("Cannot reveal password of a soft-deleted finding")
         plaintext = self._cipher.decrypt(finding.password_encrypted)
         await self._audit.add(
             AuditEvent(

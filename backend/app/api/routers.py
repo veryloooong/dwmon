@@ -302,6 +302,14 @@ async def update_user_route(
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot demote your own account"
             )
+    if target.role == Role.ADMIN.value and target.active and (
+        body.active is False or (body.role is not None and body.role != Role.ADMIN)
+    ):
+        active_admins = [u for u in await repo.list_users() if u.role == Role.ADMIN.value and u.active]
+        if len(active_admins) <= 1:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot deactivate or demote the last active admin"
+            )
     diff: dict[str, str | bool] = {}
     if body.role is not None and body.role.value != target.role:
         diff["role"] = body.role.value
@@ -441,6 +449,8 @@ async def reveal_finding_password(
         await session.commit()
     except LookupError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     return RevealResponse(id=finding_id, password=plaintext)
 
 
@@ -558,12 +568,18 @@ async def get_account(
 
 @router.get("/settings", response_model=ScopeSettingsOut)
 async def get_settings_route(
-    _user: User = Depends(require_roles(Role.ADMIN, Role.ANALYST, Role.READ_ONLY, scope="admin")),
+    user: User = Depends(require_roles(Role.ADMIN, Role.ANALYST, Role.READ_ONLY, scope="admin")),
     session: AsyncSession = Depends(get_session),
 ) -> ScopeSettingsOut:
     rule = await SqlAlchemyScopeRepository(session).get_or_create_default()
     await session.commit()
-    return ScopeSettingsOut.model_validate(rule)
+    out = ScopeSettingsOut.model_validate(rule)
+    if user.role != Role.ADMIN.value:
+        redacted_output = dict(out.output_settings)
+        if "webhook_url" in redacted_output:
+            redacted_output["webhook_url"] = None
+        out = out.model_copy(update={"output_settings": redacted_output})
+    return out
 
 
 @router.patch("/settings", response_model=ScopeSettingsOut)
