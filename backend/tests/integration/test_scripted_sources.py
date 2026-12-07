@@ -1,9 +1,10 @@
 import asyncio
 import hashlib
 
+import pytest
 from sqlalchemy import select
 
-from app.db.models import CollectorScript, Source, User
+from app.db.models import CollectorScript, PipelineRun, Source, User
 from app.domain.enums import Role
 from app.script_runtime.runner import read_frame, write_frame
 
@@ -133,3 +134,41 @@ async def test_secretline_switch_preserves_source_and_rollback_restores_config(a
         "sha256": version.sha256,
     }
     assert source_events["collector_script_rolled_back"]["diff"] == {"version_id": str(version.id)}
+
+
+@pytest.mark.parametrize(("action", "kind"), [("switch", "secretline"), ("rollback", "scripted")])
+async def test_active_run_blocks_collector_type_change(api_app, api_client, login_as, action, kind):
+    headers = await login_as("admin")
+    original_config = {"base_url": "https://collection.example.test"}
+    checkpoint = {"seen_ids": ["previous-item"]}
+    async with api_app.state.session_factory() as session:
+        admin = await session.scalar(select(User).where(User.username == "admin"))
+        code = "print('{}')"
+        version = CollectorScript(
+            name="fixture", code=code, sha256=hashlib.sha256(code.encode()).hexdigest(),
+            policy={"pages": {"listing.example.test": ["/"]}, "downloads": {}},
+            uploader_id=admin.id, status="approved",
+        )
+        session.add(version)
+        await session.flush()
+        binding = {"version_id": str(version.id)}
+        config = original_config if action == "switch" else binding
+        rollback = {"config": original_config, "checkpoint": checkpoint} if action == "rollback" else None
+        source = Source(
+            name="paused-fixture", kind=kind, enabled=False, config=config,
+            checkpoint=checkpoint, script_rollback=rollback,
+        )
+        session.add(source)
+        await session.flush()
+        # Pausing a source leaves an existing run active until it finishes.
+        session.add(PipelineRun(source_id=source.id, status="running", trigger="manual"))
+        await session.commit()
+
+    path = f"/api/v1/collector-scripts/sources/{source.id}/{action}"
+    response = await api_client.post(path, headers=headers, json=binding if action == "switch" else None)
+    assert response.status_code == 409
+    async with api_app.state.session_factory() as session:
+        stored = await session.get(Source, source.id)
+        assert (stored.kind, stored.config, stored.checkpoint, stored.script_rollback) == (
+            kind, config, checkpoint, rollback,
+        )
