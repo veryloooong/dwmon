@@ -9,7 +9,7 @@ from app.collectors.base import CollectorRegistry, RawObservation
 from app.collectors.manual_upload import ManualUploadCollector
 from app.db.models import Base, Source
 from app.db.session import create_engine_and_sessionmaker
-from app.domain.enums import RunStatus
+from app.domain.enums import RunStatus, StageStatus
 from app.enrichers.hibp import HibpRangeEnricher
 from app.pipeline.runner import PipelineRunner
 from app.publishers.sinks import CompositePublisher, RedisStreamPublisher
@@ -71,7 +71,12 @@ class _FakeRedis:
 
 async def test_retention_service_stores_small_and_purges_expired(db_session, tmp_path: Path) -> None:
     repo = SqlAlchemyArtifactRepository(db_session)
-    svc = ArtifactRetentionService(session=db_session, artifacts=repo, artifact_dir=tmp_path)
+    svc = ArtifactRetentionService(
+        session=db_session,
+        artifacts=repo,
+        artifact_dir=tmp_path,
+        cipher=FernetPasswordCipher(Fernet.generate_key().decode()),
+    )
 
     small = await svc.retain_if_small(
         run_id=None,
@@ -140,6 +145,7 @@ async def test_pipeline_runner_4_stages_exclusions_hibp_and_siem_output(db_sessi
         transport=httpx.MockTransport(lambda req: httpx.Response(200, text="00000000000000000000000000000000000:1\n"))
     )
 
+    cipher = FernetPasswordCipher(Fernet.generate_key().decode())
     runner = PipelineRunner(
         session=db_session,
         registry=reg,
@@ -148,10 +154,12 @@ async def test_pipeline_runner_4_stages_exclusions_hibp_and_siem_output(db_sessi
         accounts=SqlAlchemyAccountRepository(db_session),
         findings=SqlAlchemyFindingRepository(db_session),
         scope_repo=scope_repo,
-        retention=ArtifactRetentionService(db_session, SqlAlchemyArtifactRepository(db_session), tmp_path),
+        retention=ArtifactRetentionService(
+            db_session, SqlAlchemyArtifactRepository(db_session), tmp_path, cipher=cipher
+        ),
         notifications=NotificationService(db_session, SqlAlchemyNotificationRepository(db_session)),
         publisher=CompositePublisher(redis_publisher=RedisStreamPublisher(fake_redis)),
-        cipher=FernetPasswordCipher(Fernet.generate_key().decode()),
+        cipher=cipher,
         hibp=HibpRangeEnricher(client=hibp_client),
     )
 
@@ -271,7 +279,12 @@ async def test_retention_applies_private_permissions_at_size_limit(db_session, t
     from stat import S_IMODE
 
     artifact_dir = tmp_path / "retained"
-    service = ArtifactRetentionService(db_session, SqlAlchemyArtifactRepository(db_session), artifact_dir)
+    service = ArtifactRetentionService(
+        db_session,
+        SqlAlchemyArtifactRepository(db_session),
+        artifact_dir,
+        cipher=FernetPasswordCipher(Fernet.generate_key().decode()),
+    )
     artifact = await service.retain_if_small(
         run_id=None,
         filename="../Synthetic fixture.html",
@@ -317,3 +330,150 @@ def test_scheduler_respects_catch_up_window(now, catch_up, expected):
     from app.workers.scheduler import is_source_due
 
     assert is_source_due("0 5 * * *", {"last_run": "2030-01-01 05:03:00"}, now, catch_up) is expected
+
+
+async def test_pipeline_isolates_webhook_output_failure_and_preserves_findings_and_checkpoint(
+    db_session, tmp_path: Path
+) -> None:
+    cipher = FernetPasswordCipher(Fernet.generate_key().decode())
+    src = Source(name="siem-outage-src", kind="fake_siem", queue="fast", enabled=True, config={}, checkpoint={})
+    await SqlAlchemySourceRepository(db_session).create(src)
+
+    scope_repo = SqlAlchemyScopeRepository(db_session)
+    rule = await scope_repo.get_or_create_default()
+    rule.output_settings = {
+        "redis_streams_enabled": True,
+        "webhook_enabled": True,
+        "webhook_url": "https://siem.example.invalid/events",
+        "event_schema": "dwmon",
+    }
+    await scope_repo.save(rule)
+
+    obs = [
+        RawObservation(
+            domain="portal.monitored.example",
+            username="p1user@monitored.example",
+            password="ValidPlaintextPassword99!",
+            source_label="Secretline: ulp dump",
+        )
+    ]
+    col = _FakeCollector(obs)
+    col.kind = "fake_siem"
+    reg = CollectorRegistry()
+    reg.register(col)
+
+    fake_redis = _FakeRedis()
+
+    class _FailingWebhook:
+        async def publish(self, url: str, payload: dict) -> None:
+            raise RuntimeError("SIEM HTTP 503")
+
+    class _NoopHibp:
+        async def lookup_password(self, _pw: str) -> int | None:
+            return None
+
+    runner = PipelineRunner(
+        session=db_session,
+        registry=reg,
+        sources=SqlAlchemySourceRepository(db_session),
+        runs=SqlAlchemyRunRepository(db_session),
+        accounts=SqlAlchemyAccountRepository(db_session),
+        findings=SqlAlchemyFindingRepository(db_session),
+        scope_repo=scope_repo,
+        retention=ArtifactRetentionService(
+            db_session, SqlAlchemyArtifactRepository(db_session), tmp_path / "artifacts", cipher=cipher
+        ),
+        notifications=NotificationService(db_session, SqlAlchemyNotificationRepository(db_session)),
+        publisher=CompositePublisher(
+            redis_publisher=RedisStreamPublisher(fake_redis),
+            webhook_publisher=_FailingWebhook(),
+        ),
+        cipher=cipher,
+        hibp=_NoopHibp(),
+    )
+
+    run = await runner.run_source(src.id, trigger="manual")
+    await db_session.commit()
+
+    assert run.status == RunStatus.PARTIAL.value
+    assert "SIEM HTTP 503" in (run.error_summary or "")
+    stages = {st.stage: st for st in await SqlAlchemyRunRepository(db_session).list_stages(run.id)}
+    assert stages["ingest"].status == StageStatus.SUCCEEDED.value
+    assert stages["output"].status == StageStatus.FAILED.value
+
+    # Finding, checkpoint, Redis stream event, and P1 alert must all survive the webhook failure.
+    stored_findings = await SqlAlchemyFindingRepository(db_session).list_all_active()
+    assert len(stored_findings) == 1
+    assert stored_findings[0].username == "p1user@monitored.example"
+    reloaded_src = await SqlAlchemySourceRepository(db_session).get_by_id(src.id)
+    assert reloaded_src is not None and reloaded_src.checkpoint == {"cursor": "next"}
+    assert len(fake_redis.events) >= 1
+    notifs, total_n = await SqlAlchemyNotificationRepository(db_session).list_notifications(unread_only=True)
+    assert total_n >= 2
+    assert any("p1" in n.title.lower() for n in notifs)
+    assert any("output failed" in n.title.lower() for n in notifs)
+
+
+async def test_pipeline_isolates_oversized_fields_and_invalid_exclusion_regex(
+    db_session, tmp_path: Path
+) -> None:
+    cipher = FernetPasswordCipher(Fernet.generate_key().decode())
+    src = Source(name="malformed-obs-src", kind="fake_bad", queue="fast", enabled=True, config={}, checkpoint={})
+    await SqlAlchemySourceRepository(db_session).create(src)
+
+    scope_repo = SqlAlchemyScopeRepository(db_session)
+    rule = await scope_repo.get_or_create_default()
+    rule.exclusion_patterns = ["[invalid-regex", "falsematch1"]
+    rule.output_settings = {"redis_streams_enabled": False, "webhook_enabled": False}
+    await scope_repo.save(rule)
+
+    obs = [
+        RawObservation(
+            domain=("a" * 260) + ".monitored.example",
+            username="toolongdom@monitored.example",
+            password="StrongPassword123!",
+            source_label="Secretline: ulp dump",
+        ),
+        RawObservation(
+            domain="portal.monitored.example",
+            username="longpw@monitored.example",
+            password="P" * 700,
+            source_label="Secretline: ulp dump",
+        ),
+    ]
+    col = _FakeCollector(obs)
+    col.kind = "fake_bad"
+    reg = CollectorRegistry()
+    reg.register(col)
+
+    class _NoopHibp:
+        async def lookup_password(self, _pw: str) -> int | None:
+            return None
+
+    runner = PipelineRunner(
+        session=db_session,
+        registry=reg,
+        sources=SqlAlchemySourceRepository(db_session),
+        runs=SqlAlchemyRunRepository(db_session),
+        accounts=SqlAlchemyAccountRepository(db_session),
+        findings=SqlAlchemyFindingRepository(db_session),
+        scope_repo=scope_repo,
+        retention=ArtifactRetentionService(
+            db_session, SqlAlchemyArtifactRepository(db_session), tmp_path / "artifacts", cipher=cipher
+        ),
+        notifications=NotificationService(db_session, SqlAlchemyNotificationRepository(db_session)),
+        publisher=CompositePublisher(redis_publisher=None),
+        cipher=cipher,
+        hibp=_NoopHibp(),
+    )
+
+    run = await runner.run_source(src.id, trigger="manual")
+    await db_session.commit()
+
+    assert run.status == RunStatus.SUCCEEDED.value
+    assert run.metrics["rejected"] == 1
+    assert run.metrics["new_rows"] == 1
+    stored_findings = await SqlAlchemyFindingRepository(db_session).list_all_active()
+    assert len(stored_findings) == 1
+    assert stored_findings[0].username == "longpw@monitored.example"
+    assert len(stored_findings[0].password_masked) <= 512

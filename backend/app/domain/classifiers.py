@@ -89,7 +89,12 @@ def is_excluded_match(
     exclusion_patterns: Iterable[str] = DEFAULT_EXCLUSION_PATTERNS,
 ) -> bool:
     """Return True if domain or username hits a false-positive exclusion regex."""
-    compiled = [re.compile(p, re.I) for p in exclusion_patterns]
+    compiled: list[re.Pattern[str]] = []
+    for pattern in exclusion_patterns:
+        try:
+            compiled.append(re.compile(pattern, re.I))
+        except re.error:
+            continue
     return any(rx.search(domain) or rx.search(username) for rx in compiled)
 
 

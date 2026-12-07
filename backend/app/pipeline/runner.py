@@ -191,7 +191,7 @@ class PipelineRunner:
         rejected = 0
         for obs in col_res.observations:
             norm_dom, src_url = normalize_domain_and_url(obs.domain, obs.source_url)
-            if not norm_dom or not obs.username:
+            if not norm_dom or not obs.username or len(norm_dom) > 255 or len(obs.username) > 320:
                 rejected += 1
                 continue
             if is_excluded_match(norm_dom, obs.username, scope.exclusion_patterns):
@@ -213,6 +213,7 @@ class PipelineRunner:
         created_findings: list[Finding] = []
         dupes = 0
         p1_count = 0
+        ingest_errors = 0
         seen_keys: set[str] = set()
         now = datetime.now(UTC)
         primary_art_id = retained_ids[0] if retained_ids else None
@@ -236,57 +237,63 @@ class PipelineRunner:
                     hibp_count = None
 
             uname_lower = obs.username.lower()
-            acc = await self._accounts.get_by_username_lower(uname_lower)
-            if acc is None:
-                acc = Account(
-                    username_lower=uname_lower,
-                    display_username=obs.username,
-                    email_domain=email_domain(obs.username),
-                    identity_class=ic.value,
-                    finding_count=0,
-                    highest_severity=sev.value,
-                    first_seen_at=now,
-                    last_seen_at=now,
-                )
-                await self._accounts.upsert(acc)
-            acc.finding_count += 1
-            acc.last_seen_at = now
-            if _SEVERITY_RANK.get(sev.value, 0) > _SEVERITY_RANK.get(acc.highest_severity, 0):
-                acc.highest_severity = sev.value
+            em_dom = email_domain(obs.username)[:255]
+            try:
+                async with self._session.begin_nested():
+                    acc = await self._accounts.get_by_username_lower(uname_lower)
+                    if acc is None:
+                        acc = Account(
+                            username_lower=uname_lower,
+                            display_username=obs.username,
+                            email_domain=em_dom,
+                            identity_class=ic.value,
+                            finding_count=0,
+                            highest_severity=sev.value,
+                            first_seen_at=now,
+                            last_seen_at=now,
+                        )
+                        await self._accounts.upsert(acc)
+                    acc.finding_count += 1
+                    acc.last_seen_at = now
+                    if _SEVERITY_RANK.get(sev.value, 0) > _SEVERITY_RANK.get(acc.highest_severity, 0):
+                        acc.highest_severity = sev.value
 
-            finding = Finding(
-                dedupe_key=dedupe_key,
-                account_id=acc.id,
-                source_id=source.id,
-                first_run_id=run.id,
-                artifact_id=primary_art_id,
-                domain=norm_dom,
-                login_host=obs.login_host or norm_dom,
-                source_url=src_url,
-                username=obs.username,
-                username_lower=uname_lower,
-                email_domain=email_domain(obs.username),
-                identity_class=ic.value,
-                password_status=pw_stat.value,
-                password_length=len(obs.password),
-                password_masked=mask_password(obs.password),
-                password_encrypted=self._cipher.encrypt(obs.password),
-                password_sha256_prefix=password_sha256_prefix(obs.password),
-                hibp_pwned_count=hibp_count,
-                occurred_date=obs.occurred_date,
-                discovered_at=obs.discovered_at,
-                retrieved_at=now,
-                source_label=obs.source_label,
-                raw_source_file=obs.raw_source_file,
-                breach_name=obs.breach_name,
-                victim_hash=obs.victim_hash,
-                external_record_id=obs.external_record_id,
-                legacy_metadata=obs.metadata,
-                verification_status=VerificationStatus.UNVERIFIED.value,
-                severity=sev.value,
-                admin_notes=None,
-            )
-            await self._findings.add(finding)
+                    finding = Finding(
+                        dedupe_key=dedupe_key,
+                        account_id=acc.id,
+                        source_id=source.id,
+                        first_run_id=run.id,
+                        artifact_id=primary_art_id,
+                        domain=norm_dom[:255],
+                        login_host=(obs.login_host or norm_dom)[:255],
+                        source_url=src_url,
+                        username=obs.username[:320],
+                        username_lower=uname_lower[:320],
+                        email_domain=em_dom,
+                        identity_class=ic.value,
+                        password_status=pw_stat.value,
+                        password_length=len(obs.password),
+                        password_masked=mask_password(obs.password)[:512],
+                        password_encrypted=self._cipher.encrypt(obs.password),
+                        password_sha256_prefix=password_sha256_prefix(obs.password),
+                        hibp_pwned_count=hibp_count,
+                        occurred_date=obs.occurred_date,
+                        discovered_at=obs.discovered_at,
+                        retrieved_at=now,
+                        source_label=obs.source_label[:128],
+                        raw_source_file=obs.raw_source_file[:512] if obs.raw_source_file else None,
+                        breach_name=obs.breach_name[:255] if obs.breach_name else None,
+                        victim_hash=obs.victim_hash[:128] if obs.victim_hash else None,
+                        external_record_id=obs.external_record_id[:128] if obs.external_record_id else None,
+                        legacy_metadata=obs.metadata,
+                        verification_status=VerificationStatus.UNVERIFIED.value,
+                        severity=sev.value,
+                        admin_notes=None,
+                    )
+                    await self._findings.add(finding)
+            except Exception:
+                ingest_errors += 1
+                continue
             created_findings.append(finding)
             if sev == Severity.P1_CANDIDATE:
                 p1_count += 1
@@ -296,11 +303,28 @@ class PipelineRunner:
             source.updated_at = now
             await self._sources.save(source)
 
+        publish_output = not dry_run and source.kind != SourceKind.MANUAL_UPLOAD.value
+        if publish_output:
+            for f in created_findings:
+                if f.severity == Severity.P1_CANDIDATE.value:
+                    await self._notifications.notify(
+                        level="critical",
+                        title=f"New P1 candidate: {f.username}",
+                        body=f"Exposed plaintext on {f.domain} ({f.source_label})",
+                        run_id=run.id,
+                        finding_id=f.id,
+                    )
+
         await self._finish_stage(
             ing_stage,
             StageStatus.SUCCEEDED,
-            metrics={"new_rows": len(created_findings), "dupes": dupes, "p1_candidates": p1_count},
-            log_excerpt=f"new_rows={len(created_findings)} dupes={dupes} p1_candidates={p1_count}",
+            metrics={
+                "new_rows": len(created_findings),
+                "dupes": dupes,
+                "p1_candidates": p1_count,
+                "ingest_errors": ingest_errors,
+            },
+            log_excerpt=f"new_rows={len(created_findings)} dupes={dupes} p1_candidates={p1_count} errors={ingest_errors}",
         )
 
         # Stage 4: OUTPUT
@@ -312,16 +336,20 @@ class PipelineRunner:
             "dupes": dupes,
             "p1_candidates": p1_count,
         }
+        if ingest_errors:
+            run_metrics["ingest_errors"] = ingest_errors
         if dry_run:
             run_metrics["sample"] = [
                 {
                     "domain": norm_dom,
                     "username": obs.username,
-                    "password_masked": mask_password(obs.password),
+                    "password_masked": mask_password(obs.password)[:512],
                 }
                 for obs, norm_dom, _src_url, _dk in accepted[:20]
             ]
-        publish_output = not dry_run and source.kind != SourceKind.MANUAL_UPLOAD.value
+
+        published_count = 0
+        output_errors: list[str] = []
         if publish_output:
             for f in created_findings:
                 dto = FindingEventDTO(
@@ -346,30 +374,53 @@ class PipelineRunner:
                     severity=f.severity,
                     admin_notes=f.admin_notes,
                 )
-                await self._publisher.publish_finding("dwmon.finding.created", dto, rule.output_settings)
-                if f.severity == Severity.P1_CANDIDATE.value:
-                    await self._notifications.notify(
-                        level="critical",
-                        title=f"New P1 candidate: {f.username}",
-                        body=f"Exposed plaintext on {f.domain} ({f.source_label})",
-                        run_id=run.id,
-                        finding_id=f.id,
-                    )
+                try:
+                    await self._publisher.publish_finding("dwmon.finding.created", dto, rule.output_settings)
+                    published_count += 1
+                except Exception as exc:
+                    output_errors.append(str(exc))
 
-            await self._publisher.publish_run(
-                RunEventDTO(run_id=run.id, source_name=source.name, status="succeeded", metrics=run_metrics),
-                rule.output_settings,
+            run_status_for_event = (
+                RunStatus.PARTIAL.value if (output_errors or ingest_errors) else RunStatus.SUCCEEDED.value
             )
+            try:
+                await self._publisher.publish_run(
+                    RunEventDTO(
+                        run_id=run.id,
+                        source_name=source.name,
+                        status=run_status_for_event,
+                        metrics=run_metrics,
+                    ),
+                    rule.output_settings,
+                )
+            except Exception as exc:
+                output_errors.append(str(exc))
 
-        published_count = len(created_findings) if publish_output else 0
-        await self._finish_stage(
-            out_stage,
-            StageStatus.SUCCEEDED,
-            metrics={"published": published_count},
-            log_excerpt=f"published={published_count}",
-        )
+        if output_errors:
+            summary = f"output failed ({len(output_errors)} errors): {output_errors[0]}"
+            await self._finish_stage(
+                out_stage,
+                StageStatus.FAILED,
+                metrics={"published": published_count, "errors": len(output_errors)},
+                log_excerpt=summary,
+            )
+            await self._notifications.notify(
+                level="error",
+                title=f"Source {source.name} output failed",
+                body=summary,
+                run_id=run.id,
+            )
+            run.status = RunStatus.PARTIAL.value
+            run.error_summary = summary
+        else:
+            await self._finish_stage(
+                out_stage,
+                StageStatus.SUCCEEDED,
+                metrics={"published": published_count},
+                log_excerpt=f"published={published_count}",
+            )
+            run.status = RunStatus.PARTIAL.value if ingest_errors else RunStatus.SUCCEEDED.value
 
-        run.status = RunStatus.SUCCEEDED.value
         run.finished_at = datetime.now(UTC)
         run.metrics = run_metrics
         await self._session.flush()

@@ -9,10 +9,10 @@ Tracks all 35 confirmed findings from [final-report.md](./final-report.md) (base
 | Severity | Total | Fixed | Open |
 |---|---:|---:|---:|
 | Critical | 1 | 1 | 0 |
-| High | 13 | 8 | 5 |
+| High | 13 | 9 | 4 |
 | Medium | 15 | 0 | 15 |
 | Low | 6 | 1 | 5 |
-| **Total** | **35** | **10** | **25** |
+| **Total** | **35** | **11** | **24** |
 
 ## Critical
 
@@ -32,7 +32,7 @@ Tracks all 35 confirmed findings from [final-report.md](./final-report.md) (base
 - [x] **#11** — Ephemeral Fernet key fallback silently destroys credential decryptability across processes and restarts (`Business Logic`) — Fixed (removed ephemeral fallback in `config.py`, fail-closed Fernet validation, required in `docker-compose.yml`, offline-only ephemeral key in `cli.py export-openapi`).
 - [x] **#12** — Manual upload injects fabricated findings and P1 alerts with no audit trail and no size limit (`Business Logic`) — Fixed in `4c83d6d` (bounded request size, audited `oathnet_html.upload`, unverified upload alerts suppressed).
 - [x] **#13** — Admin-configured `company_domains` ignored by severity classification and Telegram/Secretline scope filters (`Business Logic`) — Fixed in `4c83d6d` (saved scope enforced through collection and severity classification).
-- [ ] **#14** — No failure isolation between pipeline stages — one bad observation or webhook failure discards the whole run (`Business Logic`) — `runner.py`, `sinks.py`.
+- [x] **#14** — No failure isolation between pipeline stages — one bad observation or webhook failure discards the whole run (`Business Logic`) — Fixed (length validation/clamping, safe exclusion regex compile, per-row savepoint isolation, P1 alerts persisted before output, isolated Redis/Webhook sinks marking run `partial` instead of rolling back ingested data).
 
 ## Medium
 
