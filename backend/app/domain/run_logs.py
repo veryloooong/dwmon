@@ -1,4 +1,3 @@
-import re
 from enum import StrEnum
 
 
@@ -39,28 +38,3 @@ class ProgressCode(StrEnum):
             self.RATE_LIMITED, self.MIRROR_RETRY, self.MIRROR_TIMEOUT, self.PROGRESS_LIMIT,
         }
         return ("WARN" if warning else "INFO"), self.value.format(item=item, size=size, count=count)
-
-
-_COUNT = (
-    r"(?:page|cards|pages|indexed|targets|artifacts|raw_observations|records|observations|"
-    r"items|downloaded|filtered|oversized|skipped|matches|accepted|rejected|new_rows|"
-    r"dupes|p1_candidates|errors|published)=[0-9]+"
-)
-_SAFE_EXCERPT = re.compile(
-    rf"[ \t]*(?:(?:(?:REST source|scripted|secretline|Telegram) )?{_COUNT}(?: {_COUNT})*|"
-    r"Found candidate message [0-9]+ \([0-9]+ bytes\)|"
-    r"parsed [0-9]+ observations|Skipped due to fetch failure|Run interrupted before completion|"
-    r"Cancelled by operator|"
-    r"Fetch failed: (?:operation timed out|upstream HTTP [1-5][0-9]{2}|network request failed|"
-    r"collector configuration or response was invalid|collector session unavailable|"
-    r"collector runtime unavailable|an approved script version with a matching digest is required|unexpected error)|"
-    r"output failed \([0-9]+ errors\): (?:operation timed out|upstream HTTP [1-5][0-9]{2}|"
-    r"network request failed|output destination unavailable|unexpected error)|"
-    r"\[redacted\])[ \t]*"
-)
-
-
-def redact_stage_excerpt(excerpt: str) -> str:
-    """Keep known summaries, including line breaks, and discard unknown text from legacy and plugin output."""
-    return "\n".join(line if not line.strip() or _SAFE_EXCERPT.fullmatch(line) else "[redacted]"
-                     for line in excerpt.split("\n"))

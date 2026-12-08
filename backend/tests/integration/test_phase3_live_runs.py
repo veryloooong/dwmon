@@ -168,7 +168,7 @@ async def test_get_run_detail_and_cancel_active_run_prevents_overwrite(tmp_path)
                 body = cancelled.json()
                 assert body["status"] == "cancelled"
                 assert body["finished_at"] is not None
-                assert body["error_summary"] == "Cancelled by operator"
+                assert "cancel-admin" in (body["error_summary"] or "")
 
                 again = await client.post(f"/api/v1/runs/{run_id}/cancel", headers=admin_h)
                 assert again.status_code == 409

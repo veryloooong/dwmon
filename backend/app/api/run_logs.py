@@ -7,7 +7,6 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.domain.enums import RunStatus, StageStatus
-from app.domain.run_logs import redact_stage_excerpt
 from app.repositories.sqlalchemy import SqlAlchemyRunLogRepository, SqlAlchemyRunRepository
 
 _ACTIVE = {RunStatus.RUNNING.value, RunStatus.QUEUED.value}
@@ -69,7 +68,7 @@ async def run_log_events(factory: async_sessionmaker[AsyncSession], run_id: UUID
                 continue
             emitted_stages.add(stage.id)
             level = _stage_level(stage.status, stage.metrics)
-            excerpt = redact_stage_excerpt(stage.log_excerpt or "")
+            excerpt = (stage.log_excerpt or "").strip()
             summary = f"status={stage.status}"
             message = f"{summary}\n{excerpt}" if excerpt else summary
             yield _event(stage.finished_at or stage.started_at or run.started_at, stage.stage, level, message)

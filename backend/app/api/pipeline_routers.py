@@ -21,7 +21,6 @@ from app.collectors.rest_api import RestSourceConfig
 from app.config import Settings
 from app.db.models import AuditEvent, Source, User
 from app.domain.enums import Role, RunStatus, SourceKind, StageStatus
-from app.domain.run_logs import redact_stage_excerpt
 from app.enrichers.hibp import HibpRangeEnricher
 from app.pipeline.runner import PipelineRunner
 from app.publishers.sinks import CompositePublisher, RedisStreamPublisher, WebhookPublisher
@@ -135,11 +134,6 @@ class RunStageOut(BaseModel):
     metrics: dict[str, Any]
     log_excerpt: str | None
 
-    @field_validator("log_excerpt")
-    @classmethod
-    def redact_excerpt(cls, value: str | None) -> str | None:
-        return redact_stage_excerpt(value) if value is not None else None
-
 
 class PipelineRunOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
@@ -151,11 +145,6 @@ class PipelineRunOut(BaseModel):
     finished_at: datetime | None
     metrics: dict[str, Any]
     error_summary: str | None
-
-    @field_validator("error_summary")
-    @classmethod
-    def redact_error_summary(cls, value: str | None) -> str | None:
-        return redact_stage_excerpt(value) if value is not None else None
 
 
 class PaginatedRunsOut(BaseModel):
@@ -500,13 +489,16 @@ async def cancel_run(
     prev_status = run.status
     run.status = RunStatus.CANCELLED.value
     run.finished_at = now
-    run.error_summary = "Cancelled by operator"
+    run.error_summary = f"Cancelled by {user.username}"
     for stage in await run_repo.list_stages(run_id):
         if stage.status in {StageStatus.RUNNING.value, StageStatus.PENDING.value}:
             stage.status = StageStatus.CANCELLED.value
             stage.finished_at = now
-            excerpt = redact_stage_excerpt(stage.log_excerpt or "")
-            stage.log_excerpt = f"{excerpt}\nCancelled by operator" if excerpt else "Cancelled by operator"
+            stage.log_excerpt = (
+                f"{stage.log_excerpt}\nCancelled by {user.username}"
+                if stage.log_excerpt
+                else f"Cancelled by {user.username}"
+            )
     await SqlAlchemyAuditRepository(session).add(
         AuditEvent(
             actor=user.username,

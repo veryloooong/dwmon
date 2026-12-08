@@ -4,7 +4,6 @@ import json
 import httpx
 import pytest
 
-from app.collectors.base import CollectorResult
 from app.db.models import PipelineRun, RunStage, ScopeRule, Source
 from app.domain.run_logs import ProgressCode
 from app.workers.tasks import run_source_job
@@ -103,84 +102,35 @@ async def test_active_run_streams_progress_before_collection_finishes(api_app, a
         await asyncio.gather(*(task for task in (run_task, stream_task) if task is not None), return_exceptions=True)
 
 
-async def test_legacy_log_keeps_multiline_summary_and_redacts_unknown_content(api_app, api_client, login_as):
+async def test_legacy_log_keeps_multiline_summary_and_diagnostics(api_app, api_client, login_as):
     headers = await login_as("analyst")
     async with api_app.state.session_factory() as session:
         source = Source(name="synthetic-web-log-source", kind="web_bs4")
         session.add(source)
         await session.flush()
-        run = PipelineRun(source_id=source.id, trigger="manual", status="succeeded")
+        run = PipelineRun(
+            source_id=source.id,
+            trigger="manual",
+            status="succeeded",
+            error_summary="Custom diagnostic note",
+        )
         session.add(run)
         await session.flush()
         session.add(RunStage(
             run_id=run.id, stage="fetch", status="succeeded",
-            log_excerpt="page=1 cards=5\npage=2 cards=0\nSyntheticSensitiveLogValue",
+            log_excerpt="page=1 cards=5\npage=2 cards=0\nDetail line preserved",
         ))
         await session.commit()
 
     response = await api_client.get(f"/api/v1/runs/{run.id}/logs", headers=headers)
     assert response.status_code == 200
     [event] = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
-    assert "page=1 cards=5\npage=2 cards=0" in event["message"]
-    assert "SyntheticSensitiveLogValue" not in response.text
+    assert "page=1 cards=5\npage=2 cards=0\nDetail line preserved" in event["message"]
     assert event["timestamp"]
     stages = await api_client.get(f"/api/v1/runs/{run.id}/stages", headers=headers)
-    assert stages.json()[0]["log_excerpt"] == "page=1 cards=5\npage=2 cards=0\n[redacted]"
-
-
-async def test_untrusted_collector_excerpt_is_redacted_at_write(api_app, api_client, login_as):
-    class NoisyCollector:
-        kind = "web_bs4"
-
-        async def collect(self, config, checkpoint, dry_run=False, *, scope):
-            return CollectorResult(logs=["page=1 cards=2\nSyntheticSensitiveLogValue", "page=2 cards=0"])
-
-    api_app.state.collector_registry.register(NoisyCollector())
-    headers = await login_as("admin")
-    async with api_app.state.session_factory() as session:
-        source = Source(name="synthetic-noisy-source", kind="web_bs4")
-        session.add_all([source, ScopeRule(output_settings={"redis_streams_enabled": False})])
-        await session.commit()
-
-    response = await api_client.post(f"/api/v1/sources/{source.id}/run", headers=headers)
-    assert response.status_code == 200
-    stages = await api_client.get(f"/api/v1/runs/{response.json()['id']}/stages", headers=headers)
-    excerpt = stages.json()[0]["log_excerpt"]
-    assert excerpt.splitlines() == ["page=1 cards=2", "[redacted]", "page=2 cards=0"]
-
-
-async def test_legacy_run_error_summary_is_redacted_in_run_responses(api_app, api_client, login_as):
-    headers = await login_as("analyst")
-    async with api_app.state.session_factory() as session:
-        source = Source(name="synthetic-legacy-err-src", kind="web_bs4")
-        session.add(source)
-        await session.flush()
-        legacy_run = PipelineRun(
-            source_id=source.id,
-            trigger="scheduled",
-            status="failed",
-            error_summary="https://secret.example/token=LegacySecretValue123",
-        )
-        safe_run = PipelineRun(
-            source_id=source.id,
-            trigger="scheduled",
-            status="failed",
-            error_summary="Fetch failed: operation timed out",
-        )
-        session.add_all([legacy_run, safe_run])
-        await session.commit()
-
-    detail = await api_client.get(f"/api/v1/runs/{legacy_run.id}", headers=headers)
-    assert detail.status_code == 200
-    assert "LegacySecretValue123" not in detail.text
-    assert detail.json()["error_summary"] == "[redacted]"
-
-    listing = await api_client.get(f"/api/v1/runs?source_id={source.id}", headers=headers)
-    assert listing.status_code == 200
-    assert "LegacySecretValue123" not in listing.text
-    by_id = {item["id"]: item for item in listing.json()["items"]}
-    assert by_id[str(legacy_run.id)]["error_summary"] == "[redacted]"
-    assert by_id[str(safe_run.id)]["error_summary"] == "Fetch failed: operation timed out"
+    assert stages.json()[0]["log_excerpt"] == "page=1 cards=5\npage=2 cards=0\nDetail line preserved"
+    detail = await api_client.get(f"/api/v1/runs/{run.id}", headers=headers)
+    assert detail.json()["error_summary"] == "Custom diagnostic note"
 
 
 async def test_active_run_streams_completed_stages_and_classifies_ingest_errors(api_app):
@@ -227,8 +177,7 @@ async def test_active_run_streams_completed_stages_and_classifies_ingest_errors(
 
 
 async def test_telegram_dry_run_preserves_candidate_preview_in_fetch_excerpt():
-    from app.domain.run_logs import ProgressCode, redact_stage_excerpt
+    from app.domain.run_logs import ProgressCode
 
     line = ProgressCode.PREVIEW_FILE.format(item=42, size=2048)[1]
     assert line == "Found candidate message 42 (2048 bytes)"
-    assert redact_stage_excerpt(line) == line

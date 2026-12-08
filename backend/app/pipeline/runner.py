@@ -30,7 +30,7 @@ from app.domain.enums import (
     StageStatus,
     VerificationStatus,
 )
-from app.domain.run_logs import ProgressCode, redact_stage_excerpt
+from app.domain.run_logs import ProgressCode
 from app.enrichers.hibp import EnricherPlugin
 from app.publishers.mappers import FindingEventDTO, RunEventDTO
 from app.publishers.sinks import EventPublisher
@@ -490,5 +490,5 @@ class PipelineRunner:
         stage.status = status.value
         stage.finished_at = datetime.now(UTC)
         stage.metrics = metrics
-        stage.log_excerpt = redact_stage_excerpt(log_excerpt)
+        stage.log_excerpt = log_excerpt
         await self._session.flush()
