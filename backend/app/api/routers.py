@@ -10,6 +10,7 @@ from app.api.deps import (
     get_auth_service,
     get_cipher,
     get_current_user,
+    get_jwt_repository,
     get_optional_user,
     get_session,
     require_roles,
@@ -42,7 +43,7 @@ from app.api.schemas import (
 )
 from app.db.models import AuditEvent, Finding, PipelineRun, Source, User
 from app.domain.enums import Role
-from app.repositories.protocols import FindingFilter
+from app.repositories.protocols import FindingFilter, JwtRepository
 from app.repositories.sqlalchemy import (
     SqlAlchemyAccountRepository,
     SqlAlchemyApiKeyRepository,
@@ -182,6 +183,24 @@ async def login(
 @router.get("/auth/me", response_model=UserOut)
 async def me(user: User = Depends(get_current_user)) -> User:
     return user
+
+
+@router.post("/auth/logout", status_code=status.HTTP_204_NO_CONTENT)
+async def logout(
+    request: Request,
+    user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+    jwt_repository: JwtRepository = Depends(get_jwt_repository),
+) -> Response:
+    claims = getattr(request.state, "jwt_claims", None)
+    if claims is None:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="A browser session is required")
+    if await jwt_repository.revoke(claims.token_digest, datetime.fromtimestamp(claims.exp, tz=UTC)):
+        await SqlAlchemyAuditRepository(session).add(
+            AuditEvent(actor=user.username, action="auth.logout", target_type="user", target_id=user.id, diff={})
+        )
+    await session.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.get("/auth/api-keys", response_model=list[ApiKeyOut])

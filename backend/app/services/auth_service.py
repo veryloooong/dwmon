@@ -1,5 +1,5 @@
 from datetime import UTC, datetime
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from app.db.models import ApiKey, User
 from app.domain.enums import Role
@@ -52,6 +52,7 @@ class AuthService:
             user.active = active
         if password:
             user.password_hash = self._hasher.hash(password)
+            user.jwt_version = uuid4()
         return await self._users.save(user)
 
     async def authenticate(self, username: str, password: str) -> str | None:
@@ -60,7 +61,7 @@ class AuthService:
             return None
         if not self._hasher.verify(password, user.password_hash):
             return None
-        return self._jwt.create_access_token(str(user.id), user.username, Role(user.role))
+        return self._jwt.create_access_token(str(user.id), user.username, Role(user.role), jwt_version=user.jwt_version)
 
     async def create_api_key(
         self,

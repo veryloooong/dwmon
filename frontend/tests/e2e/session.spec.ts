@@ -34,13 +34,28 @@ test("a rejected login reports the error without loading protected data", async 
 })
 
 test("signing out blocks a later visit to a protected URL", async ({ page, api }) => {
+  api.stub("POST", "/auth/logout", () => ({ status: 204, body: "", contentType: "text/plain" }))
   await signIn(page)
   await page.getByRole("button", { name: "Sign out" }).click()
   await expect(page).toHaveURL(/\/login$/)
+  expect(api.requests.filter(({ method, path }) => method === "POST" && path === "/auth/logout")).toHaveLength(1)
 
   const requestCount = api.requests.length
   await page.goto("/findings")
   await expect(page.getByRole("button", { name: "Sign in" })).toBeVisible()
   await expect(page).toHaveURL(/\/login$/)
   expect(api.requests.slice(requestCount)).toEqual([])
+})
+
+test("a failed server sign-out can be retried", async ({ page, api }) => {
+  api.stub("POST", "/auth/logout", () => ({ status: 503, json: { detail: "Temporarily unavailable" } }))
+  await signIn(page)
+  const signOut = page.getByRole("button", { name: "Sign out" })
+  await signOut.click()
+  await expect(page.getByRole("alert")).toContainText("Sign-out failed")
+  await expect(signOut).toBeEnabled()
+
+  api.stub("POST", "/auth/logout", () => ({ status: 204, body: "", contentType: "text/plain" }))
+  await signOut.click()
+  await expect(page).toHaveURL(/\/login$/)
 })

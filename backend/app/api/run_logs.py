@@ -6,8 +6,10 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.domain.enums import RunStatus, StageStatus
+from app.api.deps import get_active_jwt_user
+from app.domain.enums import Role, RunStatus, StageStatus
 from app.repositories.sqlalchemy import SqlAlchemyRunLogRepository, SqlAlchemyRunRepository
+from app.security.auth import TokenClaims
 
 _ACTIVE = {RunStatus.RUNNING.value, RunStatus.QUEUED.value}
 _POLL_SECONDS = 1
@@ -34,7 +36,9 @@ def _stage_level(status: str, metrics: dict | None) -> str:
     return "INFO"
 
 
-async def run_log_events(factory: async_sessionmaker[AsyncSession], run_id: UUID) -> AsyncIterator[str]:
+async def run_log_events(
+    factory: async_sessionmaker[AsyncSession], run_id: UUID, *, jwt_claims: TokenClaims | None = None,
+) -> AsyncIterator[str]:
     log_repo = SqlAlchemyRunLogRepository(factory)
     cursor = 0
     started = False
@@ -44,6 +48,10 @@ async def run_log_events(factory: async_sessionmaker[AsyncSession], run_id: UUID
     while True:
         # Read status before progress so a terminal snapshot includes the last committed collector event.
         async with factory() as session:
+            if jwt_claims is not None:
+                user = await get_active_jwt_user(session, UUID(jwt_claims.sub), jwt_claims)
+                if user is None or user.role not in {Role.ADMIN.value, Role.ANALYST.value}:
+                    return
             runs = SqlAlchemyRunRepository(session)
             run = await runs.get_run(run_id)
             if run is None:

@@ -1,4 +1,5 @@
 from collections.abc import AsyncGenerator, Callable
+from time import time
 from uuid import UUID
 
 from fastapi import Depends, HTTPException, Request, status
@@ -8,8 +9,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import Settings
 from app.db.models import User
 from app.domain.enums import Role
+from app.repositories.jwt import SqlAlchemyJwtRepository
+from app.repositories.protocols import JwtRepository
 from app.repositories.sqlalchemy import SqlAlchemyApiKeyRepository, SqlAlchemyUserRepository
-from app.security.auth import JwtTokenProvider, PasswordHasher
+from app.security.auth import JwtTokenProvider, PasswordHasher, TokenClaims
 from app.security.crypto import FernetPasswordCipher
 from app.services.auth_service import AuthService
 
@@ -32,6 +35,16 @@ async def get_session(request: Request) -> AsyncGenerator[AsyncSession, None]:
     factory = request.app.state.session_factory
     async with factory() as session:
         yield session
+
+
+def get_jwt_repository(session: AsyncSession = Depends(get_session)) -> JwtRepository:
+    return SqlAlchemyJwtRepository(session)
+
+
+async def get_active_jwt_user(session: AsyncSession, user_id: UUID, claims: TokenClaims) -> User | None:
+    if claims.exp <= time():
+        return None
+    return await get_jwt_repository(session).get_active_user(user_id, claims.jwt_version, claims.token_digest)
 
 
 def get_auth_service(
@@ -72,9 +85,10 @@ async def get_current_user(
     except Exception as exc:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token") from exc
 
-    user = await SqlAlchemyUserRepository(session).get_by_id(user_id)
-    if user is None or not user.active:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Inactive or missing user")
+    user = await get_active_jwt_user(session, user_id, claims)
+    if user is None:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or revoked session")
+    request.state.jwt_claims = claims
     return user
 
 

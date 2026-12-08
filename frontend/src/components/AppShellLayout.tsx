@@ -67,6 +67,20 @@ export function AppShellLayout({ children }: { children: ReactNode }) {
   const [bellOpen, setBellOpen] = useState(false)
   const { colorScheme, setColorScheme } = useMantineColorScheme()
   const { user, logout, isAdmin } = useAuth()
+  const [signingOut, setSigningOut] = useState(false)
+  const [signOutFailed, setSignOutFailed] = useState(false)
+
+  const handleSignOut = async () => {
+    setSigningOut(true)
+    setSignOutFailed(false)
+    try {
+      await logout()
+    } catch {
+      setSignOutFailed(true)
+    } finally {
+      setSigningOut(false)
+    }
+  }
   const location = useLocation()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
@@ -338,10 +352,18 @@ export function AppShellLayout({ children }: { children: ReactNode }) {
                   {user?.username ?? "user"}
                 </Text>
               </Group>
-              <Button size="compact-xs" variant="subtle" color="red" onClick={logout} style={{ flexShrink: 0 }}>
+              <Button
+                size="compact-xs"
+                variant="subtle"
+                color="red"
+                loading={signingOut}
+                onClick={handleSignOut}
+                style={{ flexShrink: 0 }}
+              >
                 Sign out
               </Button>
             </Box>
+            {signOutFailed && <Text role="alert" size="xs" c="red">Sign-out failed. Try again.</Text>}
           </Box>
         </AppShell.Navbar>
 

@@ -10,9 +10,9 @@ Tracks all 35 confirmed findings from [final-report.md](./final-report.md) (base
 |---|---:|---:|---:|
 | Critical | 1 | 1 | 0 |
 | High | 13 | 13 | 0 |
-| Medium | 15 | 7 | 8 |
+| Medium | 15 | 8 | 7 |
 | Low | 6 | 2 | 4 |
-| **Total** | **35** | **23** | **12** |
+| **Total** | **35** | **24** | **11** |
 
 ## Critical
 
@@ -39,7 +39,7 @@ Tracks all 35 confirmed findings from [final-report.md](./final-report.md) (base
 - [x] **#15** — Soft-deleted findings remain revealable, listable, and counted (`Business Logic / IDOR`) — Fixed (reveal `409`, `read_only` blocked on `include_deleted=true` [`403`] & direct GET [`404`], `account.finding_count` + `highest_severity` recomputed on soft-delete/restore).
 - [x] **#16** — `GET /api/v1/settings` discloses SIEM webhook destination and monitoring scope to every authenticated principal (`IDOR / Missing Auth`) — Fixed (`GET /api/v1/settings` restricted to `ADMIN` only, `Settings` nav hidden for non-admins).
 - [x] **#17** — Run stage log excerpts and SSE log stream readable by `read_only` principals (`Missing Auth`) — Fixed (`GET /runs/{id}/stages` and `/logs` restricted to `ADMIN` and `ANALYST`).
-- [ ] **#18** — No JWT revocation — 8-hour tokens survive logout and admin password reset (`JWT`) — `auth.py`, `config.py`, `deps.py`.
+- [x] **#18** — No JWT revocation — 8-hour tokens survive logout and admin password reset (`JWT`) — Fixed (server-side logout revokes the current JWT, password resets invalidate all JWTs for the account, and active JWT-authenticated log streams recheck authorization).
 - [x] **#19** — False-positive and verified-invalid findings exported as live plaintext credentials (`Business Logic`) — Fixed (`ExportService._load_active_rows` excludes `false_positive` and `verified_invalid`).
 - [ ] **#20** — Notification read-state is global, writable by any authenticated principal, and unaudited (`IDOR / Missing Auth / Business Logic`) — `pipeline_routers.py`, `sqlalchemy.py`, `models.py`.
 - [x] **#21** — No last-admin protection and no non-empty scope validation (`Business Logic`) — Fixed (last active admin protected in `PATCH /users/{id}`; non-empty `company_domains` enforced in `ScopeSettingsUpdateRequest`).

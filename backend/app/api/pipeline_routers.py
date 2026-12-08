@@ -549,7 +549,7 @@ async def stream_run_logs(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found")
     await session.rollback()
     return StreamingResponse(
-        run_log_events(request.app.state.session_factory, run_id),
+        run_log_events(request.app.state.session_factory, run_id, jwt_claims=getattr(request.state, "jwt_claims", None)),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
     )

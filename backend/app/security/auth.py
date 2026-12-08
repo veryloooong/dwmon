@@ -3,6 +3,7 @@ import hmac
 import secrets
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from uuid import UUID, uuid4
 
 import jwt
 from argon2 import PasswordHasher as Argon2Hasher
@@ -17,6 +18,8 @@ class TokenClaims:
     username: str
     role: Role
     exp: int
+    jwt_version: UUID | None
+    token_digest: str
 
 
 class PasswordHasher:
@@ -57,12 +60,16 @@ class JwtTokenProvider:
         self._expire_minutes = expire_minutes
         self._algorithm = algorithm
 
-    def create_access_token(self, user_id: str, username: str, role: Role) -> str:
+    def create_access_token(
+        self, user_id: str, username: str, role: Role, *, jwt_version: UUID | None = None,
+    ) -> str:
         now = datetime.now(UTC)
         payload = {
             "sub": user_id,
             "username": username,
             "role": role.value,
+            "jti": str(uuid4()),
+            "ver": str(jwt_version) if jwt_version is not None else None,
             "iat": int(now.timestamp()),
             "exp": int((now + timedelta(minutes=self._expire_minutes)).timestamp()),
         }
@@ -70,11 +77,16 @@ class JwtTokenProvider:
 
     def decode_token(self, token: str) -> TokenClaims:
         data = jwt.decode(token, self._secret, algorithms=[self._algorithm])
+        version = data.get("ver")
+        # Derive the revocation key from the signed input, including for older tokens without a jti.
+        signed_input = token.rsplit(".", 1)[0]
         return TokenClaims(
             sub=str(data["sub"]),
             username=str(data["username"]),
             role=Role(data["role"]),
             exp=int(data["exp"]),
+            jwt_version=UUID(version) if version is not None else None,
+            token_digest=hashlib.sha256(signed_input.encode("ascii")).hexdigest(),
         )
 
 

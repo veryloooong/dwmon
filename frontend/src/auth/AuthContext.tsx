@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react"
 
-import { apiFetch, getStoredToken, setStoredToken } from "../api/client"
+import { apiClient, apiFetch, getStoredToken, setStoredToken } from "../api/client"
 import type { TokenResponse, UserOut } from "../api/types"
 
 interface AuthContextValue {
@@ -10,7 +10,7 @@ interface AuthContextValue {
   canTriage: boolean
   isAdmin: boolean
   login: (username: string, password: string) => Promise<void>
-  logout: () => void
+  logout: () => Promise<void>
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null)
@@ -54,9 +54,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [],
   )
 
-  const logout = useCallback(() => {
-    setStoredToken(null)
-    setUser(null)
+  const logout = useCallback(async () => {
+    const token = getStoredToken()
+    if (token) {
+      const { response } = await apiClient.POST("/api/v1/auth/logout", {
+        headers: { Authorization: `Bearer ${token}` },
+        keepalive: true,
+      })
+      if (!response.ok && response.status !== 401) throw new Error("Sign-out failed")
+    }
+    if (getStoredToken() === token) {
+      setStoredToken(null)
+      setUser(null)
+    }
   }, [])
 
   const canReveal = user?.role === "admin" || user?.role === "analyst"
