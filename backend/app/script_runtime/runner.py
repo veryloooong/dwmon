@@ -107,7 +107,7 @@ class HostRunner:
         self, code: str, seen: list[str], broker: FetchBroker
     ) -> tuple[dict[str, str], list[str], int]:
         assert self.sandbox_socket is not None
-        timeout = min(60.0, broker.remaining_time())
+        timeout = min(600.0, broker.remaining_time())
         async with asyncio.timeout(timeout):
             reader, writer = await asyncio.open_unix_connection(str(self.sandbox_socket), limit=CONTROL_LIMIT)
             try:

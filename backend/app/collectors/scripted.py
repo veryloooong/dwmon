@@ -16,7 +16,7 @@ from app.script_runtime.runner import read_frame, write_frame
 from app.services.collector_scripts import ScriptBinding, approved_script
 
 _MAX_LINE_BYTES = 8 * 1024
-_MAX_FINDINGS = 25_000
+_MAX_FINDINGS = 250_000
 
 
 def _bounded_lines(content: BinaryIO):

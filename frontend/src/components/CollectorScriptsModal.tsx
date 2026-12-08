@@ -1,5 +1,5 @@
 import { useState } from "react"
-import { Button, Code, FileInput, Group, Modal, Select, Stack, Text, Textarea, TextInput } from "@mantine/core"
+import { Button, Code, Collapse, FileInput, Group, Modal, Select, Stack, Text, Textarea, TextInput } from "@mantine/core"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 
 import { apiFetch } from "../api/client"
@@ -8,6 +8,29 @@ import { useAuth } from "../auth/AuthContext"
 
 type Version = components["schemas"]["Version"]
 type VersionDetail = components["schemas"]["VersionDetail"]
+
+const DEFAULT_POLICY = `{
+  "pages": {
+    "example.com": ["/", "/file"]
+  },
+  "downloads": {
+    "files.example.com": ["/api/file"]
+  },
+  "session_hosts": [],
+  "max_requests": 100,
+  "max_download_mb": 2048,
+  "timeout_seconds": 1800
+}`
+
+const FETCH_POLICY_SCHEMA_REF = `FetchPolicy JSON schema (HTTPS only, extra keys forbidden):
+- pages            (required) { "host": ["/prefix", ...] }   1-16 hosts, 1-16 path prefixes each
+- downloads        (required) { "host": ["/prefix", ...] }   0-16 hosts; cannot overlap pages on same host
+- session_hosts    (optional) ["host", ...]                  subset of pages keys using broker cookies (default [])
+- max_requests     (optional) integer 1 - 10,000             default 100
+- max_download_mb  (optional) integer 1 - 102,400 (100 GiB)  default 2048 (legacy max_download_bytes also accepted)
+- timeout_seconds  (optional) integer 1 - 21,600 (6 hours)   default 1800
+
+Runtime limits: script <= 512 KiB · HTML page <= 4 MiB · items <= 1,000 · findings <= 250,000`
 
 export function useCollectorScripts(enabled: boolean) {
   return useQuery({
@@ -24,7 +47,8 @@ export function CollectorScriptsModal({ opened, onClose }: { opened: boolean; on
   const [selected, setSelected] = useState<string | null>(null)
   const [name, setName] = useState("")
   const [file, setFile] = useState<File | null>(null)
-  const [policy, setPolicy] = useState('{\n  "pages": {},\n  "downloads": {}\n}')
+  const [policy, setPolicy] = useState(DEFAULT_POLICY)
+  const [schemaOpen, setSchemaOpen] = useState(false)
   const [error, setError] = useState("")
   const [busy, setBusy] = useState(false)
   const version = useQuery({
@@ -38,7 +62,7 @@ export function CollectorScriptsModal({ opened, onClose }: { opened: boolean; on
     setError("")
     try {
       if (action === "upload") {
-        if (!file || file.size > 128 * 1024) throw new Error("Choose a Python file up to 128 KiB")
+        if (!file || file.size > 512 * 1024) throw new Error("Choose a Python file up to 512 KiB")
         const code = await file.text()
         const draft = await apiFetch<Version>("/collector-scripts", {
           method: "POST", body: JSON.stringify({ name, code, policy: JSON.parse(policy) }),
@@ -66,7 +90,31 @@ export function CollectorScriptsModal({ opened, onClose }: { opened: boolean; on
       <Stack gap="sm">
         <TextInput label="Script name" value={name} onChange={(event) => setName(event.currentTarget.value)} />
         <FileInput label="Python script" accept=".py,text/x-python" value={file} onChange={setFile} />
-        <Textarea label="Fetch policy" value={policy} onChange={(event) => setPolicy(event.currentTarget.value)} minRows={4} />
+        <Stack gap={4}>
+          <Group justify="space-between" align="center">
+            <Text size="sm" fw={500}>Fetch policy</Text>
+            <Button
+              size="compact-xs"
+              variant="subtle"
+              color="cyan"
+              onClick={() => setSchemaOpen((prev) => !prev)}
+            >
+              {schemaOpen ? "Hide schema reference" : "Schema reference"}
+            </Button>
+          </Group>
+          <Collapse in={schemaOpen}>
+            <Code block style={{ whiteSpace: "pre-wrap", fontSize: 11 }}>
+              {FETCH_POLICY_SCHEMA_REF}
+            </Code>
+          </Collapse>
+          <Textarea
+            aria-label="Fetch policy"
+            value={policy}
+            onChange={(event) => setPolicy(event.currentTarget.value)}
+            minRows={6}
+            styles={{ input: { fontFamily: "var(--dw-mono, monospace)", fontSize: 12 } }}
+          />
+        </Stack>
         <Button loading={busy} disabled={!name.trim() || !file} onClick={() => void changeVersion("upload")}>Upload draft</Button>
         <Select label="Review version" value={selected} onChange={setSelected} data={(versions.data ?? []).map((item) => ({
           value: item.id, label: `${item.name} · ${item.status} · ${item.sha256.slice(0, 12)}`,

@@ -4,11 +4,11 @@ from urllib.parse import unquote, urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-SCRIPT_LIMIT = 128 * 1024
-CONTROL_LIMIT = 512 * 1024
-PAGE_LIMIT = 256 * 1024
+SCRIPT_LIMIT = 512 * 1024
+CONTROL_LIMIT = 6 * 1024 * 1024
+PAGE_LIMIT = 4 * 1024 * 1024
 CHUNK_SIZE = 64 * 1024
-MAX_ITEMS = 100
+MAX_ITEMS = 1_000
 ITEM_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 
 
@@ -36,10 +36,28 @@ class FetchPolicy(BaseModel):
 
     pages: dict[str, list[str]]
     downloads: dict[str, list[str]]
-    session_hosts: list[str] = Field(default_factory=list, max_length=16)
-    max_requests: int = Field(default=40, ge=1, le=100)
-    max_download_bytes: int = Field(default=512 * 1024**2, ge=1, le=2 * 1024**3)
-    timeout_seconds: int = Field(default=300, ge=1, le=900)
+    session_hosts: list[str] = Field(default_factory=list, max_length=64)
+    max_requests: int = Field(default=100, ge=1, le=10_000)
+    max_download_mb: int = Field(default=2_048, ge=1, le=102_400)
+    timeout_seconds: int = Field(default=1_800, ge=1, le=21_600)
+
+    @property
+    def max_download_bytes(self) -> int:
+        return self.max_download_mb * 1024 * 1024
+
+    @model_validator(mode="before")
+    @classmethod
+    def coerce_legacy_download_bytes(cls, data: object) -> object:
+        if not isinstance(data, dict):
+            return data
+        if "max_download_bytes" in data and "max_download_mb" not in data:
+            raw = data["max_download_bytes"]
+            if type(raw) is not int or raw < 1 or raw > 100 * 1024**3:
+                raise ValueError("max_download_bytes must be between 1 and 100 GiB")
+            out = {k: v for k, v in data.items() if k != "max_download_bytes"}
+            out["max_download_mb"] = max(1, (raw + 1024**2 - 1) // 1024**2)
+            return out
+        return data
 
     @field_validator("pages", "downloads")
     @classmethod

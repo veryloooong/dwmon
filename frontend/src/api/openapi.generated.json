@@ -315,7 +315,7 @@
       "Draft": {
         "properties": {
           "code": {
-            "maxLength": 131072,
+            "maxLength": 524288,
             "minLength": 1,
             "title": "Code",
             "type": "string"
@@ -351,16 +351,16 @@
             "title": "Downloads",
             "type": "object"
           },
-          "max_download_bytes": {
-            "default": 536870912,
-            "maximum": 2147483648.0,
+          "max_download_mb": {
+            "default": 2048,
+            "maximum": 102400.0,
             "minimum": 1.0,
-            "title": "Max Download Bytes",
+            "title": "Max Download Mb",
             "type": "integer"
           },
           "max_requests": {
-            "default": 40,
-            "maximum": 100.0,
+            "default": 100,
+            "maximum": 10000.0,
             "minimum": 1.0,
             "title": "Max Requests",
             "type": "integer"
@@ -379,13 +379,13 @@
             "items": {
               "type": "string"
             },
-            "maxItems": 16,
+            "maxItems": 64,
             "title": "Session Hosts",
             "type": "array"
           },
           "timeout_seconds": {
-            "default": 300,
-            "maximum": 900.0,
+            "default": 1800,
+            "maximum": 21600.0,
             "minimum": 1.0,
             "title": "Timeout Seconds",
             "type": "integer"

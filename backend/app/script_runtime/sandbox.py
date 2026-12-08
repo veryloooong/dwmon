@@ -12,9 +12,9 @@ import tempfile
 from contextlib import suppress
 from pathlib import Path
 
-SCRIPT_LIMIT = 128 * 1024
-CONTROL_LIMIT = 512 * 1024
-MAX_TIMEOUT_SECONDS = 60.0
+SCRIPT_LIMIT = 512 * 1024
+CONTROL_LIMIT = 6 * 1024 * 1024
+MAX_TIMEOUT_SECONDS = 600.0
 
 
 async def _read_frame(reader: asyncio.StreamReader) -> dict:

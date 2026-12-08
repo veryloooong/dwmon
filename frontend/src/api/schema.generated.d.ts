@@ -802,13 +802,13 @@ export interface components {
                 [key: string]: string[];
             };
             /**
-             * Max Download Bytes
-             * @default 536870912
+             * Max Download Mb
+             * @default 2048
              */
-            max_download_bytes: number;
+            max_download_mb: number;
             /**
              * Max Requests
-             * @default 40
+             * @default 100
              */
             max_requests: number;
             /** Pages */
@@ -819,7 +819,7 @@ export interface components {
             session_hosts?: string[];
             /**
              * Timeout Seconds
-             * @default 300
+             * @default 1800
              */
             timeout_seconds: number;
         };

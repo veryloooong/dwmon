@@ -181,7 +181,7 @@ async def test_host_runner_stops_cleanly_on_download_budget_and_skips_oversized_
     class _BudgetBroker:
         def __init__(self, pol, _cookies):
             self.policy = pol
-            self.remaining = pol.max_download_bytes
+            self.remaining = 100
 
         def download(self, url, dest):
             if url.endswith("/oversized"):
@@ -243,3 +243,17 @@ async def test_host_runner_stops_cleanly_on_download_budget_and_skips_oversized_
     finally:
         srv.close()
         await srv.wait_closed()
+
+
+def test_fetch_policy_accepts_max_download_mb_and_legacy_bytes():
+    from app.script_runtime.protocol import FetchPolicy
+
+    p_mb = FetchPolicy(pages={"example.com": ["/"]}, downloads={}, max_download_mb=4096)
+    assert p_mb.max_download_mb == 4096
+    assert p_mb.max_download_bytes == 4096 * 1024 * 1024
+
+    p_legacy = FetchPolicy.model_validate(
+        {"pages": {"example.com": ["/"]}, "downloads": {}, "max_download_bytes": 512 * 1024 * 1024}
+    )
+    assert p_legacy.max_download_mb == 512
+    assert p_legacy.max_download_bytes == 512 * 1024 * 1024
