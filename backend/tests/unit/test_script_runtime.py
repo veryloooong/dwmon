@@ -154,3 +154,92 @@ def test_broker_loads_cookies_from_env_file_and_ignores_missing(tmp_path, monkey
     monkeypatch.setenv("DWMON_COOKIES_FILE", str(bad))
     with pytest.raises(SystemExit):
         load_broker_cookies()
+
+
+async def test_host_runner_stops_cleanly_on_download_budget_and_skips_oversized_first_file(
+    tmp_path, monkeypatch
+):
+    import asyncio
+
+    from app.script_runtime.broker import DownloadBudgetExhausted
+    from app.script_runtime.protocol import CONTROL_LIMIT, FetchPolicy, script_digest
+    from app.script_runtime.runner import HostRunner, read_frame, write_frame
+
+    broker_scratch = tmp_path / "broker-scratch"
+    broker_scratch.mkdir()
+    runner_sock = tmp_path / "runner.sock"
+    dummy_sandbox = tmp_path / "sandbox.sock"
+
+    code = "# fixture\n"
+    policy = FetchPolicy(
+        pages={"listing.example.test": ["/"]},
+        downloads={"files.example.test": ["/f"]},
+        max_download_bytes=100,
+    )
+
+    # Case 1: item1 (60B) succeeds, item2 (60B) exceeds remaining 40B -> stop cleanly with items=1, item2 not ignored.
+    class _BudgetBroker:
+        def __init__(self, pol, _cookies):
+            self.policy = pol
+            self.remaining = pol.max_download_bytes
+
+        def download(self, url, dest):
+            if url.endswith("/oversized"):
+                raise DownloadBudgetExhausted("single file > budget")
+            if self.remaining < 60:
+                raise DownloadBudgetExhausted("budget full")
+            data = b"a" * 60
+            dest.write(data)
+            self.remaining -= len(data)
+            return len(data)
+
+    monkeypatch.setattr("app.script_runtime.runner.FetchBroker", _BudgetBroker)
+    runner = HostRunner(sandbox_socket=dummy_sandbox, scratch=broker_scratch)
+
+    async def _discover_two(_code, _seen, _broker):
+        return (
+            {"item1": "https://files.example.test/f/1", "item2": "https://files.example.test/f/2"},
+            [],
+            0,
+        )
+
+    monkeypatch.setattr(runner, "discover", _discover_two)
+    srv = await asyncio.start_unix_server(runner.handle, path=str(runner_sock), limit=CONTROL_LIMIT)
+    try:
+        r, w = await asyncio.open_unix_connection(str(runner_sock), limit=CONTROL_LIMIT)
+        await write_frame(w, {
+            "code": code, "sha256": script_digest(code), "policy": policy.model_dump(),
+            "seen_ids": [], "dry_run": False,
+        })
+        f1 = await read_frame(r)
+        assert f1 == {"status": "file", "id": "item1", "size": 60}
+        assert len(await r.readexactly(60)) == 60
+        done = await read_frame(r)
+        assert done == {"status": "done", "skipped": 0, "items": 1, "ignored": []}
+        w.close()
+        await w.wait_closed()
+
+        # Case 2: first file itself exceeds entire budget -> skip to ignored, still download item2.
+        async def _discover_oversized(_code, _seen, _broker):
+            return (
+                {"huge1": "https://files.example.test/f/oversized", "item2": "https://files.example.test/f/2"},
+                [],
+                0,
+            )
+
+        monkeypatch.setattr(runner, "discover", _discover_oversized)
+        r2, w2 = await asyncio.open_unix_connection(str(runner_sock), limit=CONTROL_LIMIT)
+        await write_frame(w2, {
+            "code": code, "sha256": script_digest(code), "policy": policy.model_dump(),
+            "seen_ids": [], "dry_run": False,
+        })
+        f2 = await read_frame(r2)
+        assert f2 == {"status": "file", "id": "item2", "size": 60}
+        assert len(await r2.readexactly(60)) == 60
+        done2 = await read_frame(r2)
+        assert done2 == {"status": "done", "skipped": 1, "items": 1, "ignored": ["huge1"]}
+        w2.close()
+        await w2.wait_closed()
+    finally:
+        srv.close()
+        await srv.wait_closed()

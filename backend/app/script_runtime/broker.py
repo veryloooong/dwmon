@@ -50,6 +50,10 @@ class PageUnavailable(ValueError):
     pass
 
 
+class DownloadBudgetExhausted(ValueError):
+    pass
+
+
 class FetchBroker:
     def __init__(self, policy: FetchPolicy, cookies: dict[str, str] | None = None) -> None:
         self.policy = policy
@@ -80,7 +84,11 @@ class FetchBroker:
     ) -> int:
         for _ in range(4):
             remaining = self.remaining_time()
-            if self.requests >= self.policy.max_requests or limit <= 0:
+            if self.requests >= self.policy.max_requests:
+                raise ValueError("Fetch budget exceeded")
+            if limit <= 0:
+                if not html_only:
+                    raise DownloadBudgetExhausted("Fetch byte limit exceeded")
                 raise ValueError("Fetch budget exceeded")
             parsed = authorized_url(url, routes)
             host = parsed.netloc
@@ -116,6 +124,10 @@ class FetchBroker:
                     raise ValueError(f"Fetch returned HTTP {response.status}")
                 if html_only and response.headers.get_content_type() not in {"text/html", "application/xhtml+xml"}:
                     raise ValueError("Discovery can read HTML pages only")
+                if not html_only:
+                    content_length = response.getheader("Content-Length")
+                    if content_length and content_length.strip().isdigit() and int(content_length.strip()) > limit:
+                        raise DownloadBudgetExhausted("Fetch byte limit exceeded")
                 size = 0
                 while True:
                     self.remaining_time()
@@ -124,6 +136,8 @@ class FetchBroker:
                         return size
                     size += len(chunk)
                     if size > limit:
+                        if not html_only:
+                            raise DownloadBudgetExhausted("Fetch byte limit exceeded")
                         raise ValueError("Fetch byte limit exceeded")
                     write(chunk)
             finally:

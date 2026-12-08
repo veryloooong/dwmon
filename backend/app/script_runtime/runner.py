@@ -8,7 +8,7 @@ import tempfile
 from contextlib import suppress
 from pathlib import Path
 
-from app.script_runtime.broker import FetchBroker, PageUnavailable, authorized_url
+from app.script_runtime.broker import DownloadBudgetExhausted, FetchBroker, PageUnavailable, authorized_url
 from app.script_runtime.protocol import (
     CHUNK_SIZE,
     CONTROL_LIMIT,
@@ -171,16 +171,28 @@ class HostRunner:
                 async with asyncio.timeout(policy.timeout_seconds):
                     broker = FetchBroker(policy, self.cookies)
                     items, ignored, skipped = await self.discover(code, seen, broker)
+                    delivered = 0
                     if request.get("dry_run") is not True:
                         for item_id, url in items.items():
                             with tempfile.TemporaryFile(dir=self.scratch) as destination:
-                                size = await asyncio.to_thread(broker.download, url, destination)
+                                try:
+                                    size = await asyncio.to_thread(broker.download, url, destination)
+                                except DownloadBudgetExhausted:
+                                    if delivered > 0:
+                                        break
+                                    ignored.append(item_id)
+                                    skipped += 1
+                                    continue
                                 await write_frame(writer, {"status": "file", "id": item_id, "size": size})
                                 destination.seek(0)
                                 while chunk := destination.read(CHUNK_SIZE):
                                     writer.write(chunk)
                                     await writer.drain()
-                    await write_frame(writer, {"status": "done", "skipped": skipped, "items": len(items), "ignored": ignored})
+                                delivered += 1
+                    reported_items = len(items) if request.get("dry_run") is True else delivered
+                    await write_frame(
+                        writer, {"status": "done", "skipped": skipped, "items": reported_items, "ignored": ignored}
+                    )
         except Exception:
             with suppress(OSError, TimeoutError):
                 async with asyncio.timeout(2):
