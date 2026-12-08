@@ -116,7 +116,7 @@ test.describe("read-only workbench", () => {
     const search = page.getByPlaceholder("Jump to view or filter...")
 
     // Search each admin route so result limits cannot hide an unauthorized action.
-    for (const label of ["Users", "Audit log"]) {
+    for (const label of ["Users", "Audit log", "Settings"]) {
       await search.fill(label)
       await expect(page.getByText("No matching views...")).toBeVisible()
     }
@@ -127,14 +127,28 @@ test.describe("read-only workbench", () => {
     expect(api.requests.some(({ path }) => path === "/users" || path === "/audit")).toBe(false)
   })
 
-  test("direct Users URL does not load user data", async ({ page, api }) => {
-    await signIn(page)
-    await expect(page.getByRole("link", { name: "Users", exact: true })).toHaveCount(0)
+  for (const [label, path] of [["Users", "/users"], ["Audit log", "/audit"], ["Settings", "/settings"]]) {
+    test(`direct ${label} URL does not load admin data`, async ({ page, api }) => {
+      await signIn(page)
+      await expect(page.getByRole("link", { name: label, exact: true })).toHaveCount(0)
 
-    // A bookmarked URL must enforce the same role restriction as the sidebar.
-    await page.goto("/users")
-    await expect(page.getByText("Admin access required.")).toBeVisible()
-    expect(api.requests.some(({ path }) => path === "/users")).toBe(false)
+      // A bookmark must enforce the same role restriction as the sidebar.
+      await page.goto(path)
+      await expect(page.getByText("Admin access required.")).toBeVisible()
+      expect(api.requests.some((request) => request.path === path)).toBe(false)
+    })
+  }
+
+  test("a read-only Findings bookmark ignores the include-deleted filter", async ({ page, api }) => {
+    await signIn(page)
+    await page.goto("/findings?include_deleted=true")
+
+    // Wait for results before checking what the bookmarked URL sent to the API.
+    await expect(page.getByRole("table")).toContainText(findings[0].username)
+    await expect(page.getByRole("checkbox", { name: "Include deleted" })).toHaveCount(0)
+    const requests = api.requests.filter(({ path }) => path === "/findings")
+    expect(requests.length).toBeGreaterThan(0)
+    expect(requests.some(({ params }) => params.has("include_deleted"))).toBe(false)
   })
 
   test("account finding deep link supports keyboard navigation without exposing analyst controls", async ({ page, api }) => {
