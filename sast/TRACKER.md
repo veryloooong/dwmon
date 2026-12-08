@@ -44,7 +44,7 @@ Tracks all 35 confirmed findings from [final-report.md](./final-report.md) (base
 - [ ] **#20** — Notification read-state is global, writable by any authenticated principal, and unaudited (`IDOR / Missing Auth / Business Logic`) — `pipeline_routers.py`, `sqlalchemy.py`, `models.py`.
 - [x] **#21** — No last-admin protection and no non-empty scope validation (`Business Logic`) — Fixed (last active admin protected in `PATCH /users/{id}`; non-empty `company_domains` enforced in `ScopeSettingsUpdateRequest`).
 - [ ] **#22** — Severity / verification-status cross-field rules unenforced (`Business Logic`) — `schemas.py`, `triage_service.py`.
-- [x] **#23** — Admin exclusion patterns are unvalidated regexes applied to untrusted content (`Business Logic`) — Fixed (`re.compile` + length validation in `ScopeSettingsUpdateRequest`).
+- [x] **#23** — Admin exclusion patterns are unvalidated regexes applied to untrusted content (`Business Logic`) — Fixed (syntax and length validation in `ScopeSettingsUpdateRequest`, with a 5 ms timeout per exclusion search in `is_excluded_match`).
 - [ ] **#24** — Secretline dry run registers external accounts, and transient download failures permanently skip files (`Business Logic`) — `secretline.py`.
 - [ ] **#25** — Cron schedule not enforced for `web_bs4` sources (`Business Logic`) — `scheduler.py`, `web_bs4.py`.
 - [x] **#26** — Cron expressions never validated server-side (`Business Logic`) — Fixed (`croniter.is_valid` enforced in `SourceCreateRequest` and `SourceUpdateRequest`).

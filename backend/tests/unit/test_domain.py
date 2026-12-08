@@ -2,6 +2,7 @@ from datetime import date
 
 import pytest
 
+from app.domain import classifiers
 from app.domain.classifiers import (
     DEFAULT_COMPANY_DOMAINS,
     DEFAULT_EXCLUSION_PATTERNS,
@@ -110,6 +111,12 @@ def test_classify_identity_and_exclusions() -> None:
         classify_identity("github.com", "user@gmail.com", DEFAULT_COMPANY_DOMAINS)
         == IdentityClass.EXTERNAL_SITE
     )
+
+
+def test_exclusion_match_with_exhausted_budget_keeps_the_observation(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(classifiers, "_EXCLUSION_MATCH_TIMEOUT_SECONDS", 0.0, raising=False)
+
+    assert matches_scope_target("identity.monitored.example", "alice", DEFAULT_COMPANY_DOMAINS, ("alice",))
 
 
 def test_classify_severity() -> None:

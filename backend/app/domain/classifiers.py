@@ -3,6 +3,8 @@ import re
 from collections.abc import Iterable
 from datetime import date
 
+import regex
+
 from app.domain.enums import IdentityClass, PasswordStatus, Severity
 
 DEFAULT_COMPANY_DOMAINS: tuple[str, ...] = (
@@ -18,6 +20,7 @@ DEFAULT_COMPANY_DOMAINS: tuple[str, ...] = (
 DEFAULT_EXCLUSION_PATTERNS: tuple[str, ...] = (
     r"(?:falsematch1|falsematch2|falsematch3)",
 )
+_EXCLUSION_MATCH_TIMEOUT_SECONDS = 0.005
 
 SENSITIVE_HOST_RE = re.compile(
     r"(?:^|\.)(?:identity|ssoauth|payroll|partner|portal|sso|adfs|admin)\.|"
@@ -89,13 +92,19 @@ def is_excluded_match(
     exclusion_patterns: Iterable[str] = DEFAULT_EXCLUSION_PATTERNS,
 ) -> bool:
     """Return True if domain or username hits a false-positive exclusion regex."""
-    compiled: list[re.Pattern[str]] = []
     for pattern in exclusion_patterns:
         try:
-            compiled.append(re.compile(pattern, re.I))
-        except re.error:
+            compiled = regex.compile(pattern, regex.IGNORECASE | regex.VERSION0)
+        except regex.error:
             continue
-    return any(rx.search(domain) or rx.search(username) for rx in compiled)
+        for value in (domain, username):
+            try:
+                if compiled.search(value, timeout=_EXCLUSION_MATCH_TIMEOUT_SECONDS) is not None:
+                    return True
+            except TimeoutError:
+                # Keep evaluating other matches and require a positive match to exclude an observation.
+                continue
+    return False
 
 
 def matches_scope_target(

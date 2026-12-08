@@ -26,6 +26,7 @@ dependencies = [
     "pyjwt>=2.10.0",
     "python-multipart>=0.0.19",
     "redis>=5.2.0",
+    "regex>=2026.12.6",
     "sqlalchemy[asyncio]>=2.0.36",
     "telethon>=1.37.0",
     "typer>=0.15.0",
