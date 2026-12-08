@@ -789,3 +789,45 @@ async def test_scheduler_enqueues_daily_artifact_purge_at_04_utc() -> None:
     await tick_once(factory, pool, now=datetime(2026, 12, 8, 4, 5, 0, tzinfo=UTC))
     assert pool.calls == []
     await engine.dispose()
+
+
+async def test_purge_expired_artifacts_job_shortens_in_progress_lease(tmp_path: Path) -> None:
+    from arq.constants import in_progress_key_prefix
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+    from app.config import Settings
+    from app.db.models import Base
+    from app.workers.tasks import purge_expired_artifacts_job
+
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+
+    pexpire_calls: list[tuple[str, int]] = []
+
+    class _FakeRedis:
+        async def pexpire(self, key: str, ms: int) -> None:
+            pexpire_calls.append((key, ms))
+
+    key = Fernet.generate_key().decode()
+    cfg = Settings(
+        dwmon_encryption_key=key,
+        dwmon_jwt_secret="x" * 40,
+        artifact_dir=str(tmp_path / "artifacts"),
+        worker_lease_ttl_seconds=120,
+        worker_lease_renew_seconds=30.0,
+    )
+    purged = await purge_expired_artifacts_job(
+        {
+            "settings": cfg,
+            "session_factory": factory,
+            "redis_client": _FakeRedis(),
+            "cipher": FernetPasswordCipher(key),
+            "job_id": "purge:2026-12-08:dwmon:jobs",
+        }
+    )
+    await engine.dispose()
+
+    assert purged == 0
+    assert (f"{in_progress_key_prefix}purge:2026-12-08:dwmon:jobs", 120_000) in pexpire_calls

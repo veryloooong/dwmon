@@ -178,13 +178,23 @@ async def run_source_job(ctx: dict[str, Any], source_id_str: str, trigger: str =
 
 async def purge_expired_artifacts_job(ctx: dict[str, Any]) -> int:
     cfg = ctx["settings"]
-    async with ctx["session_factory"]() as session:
-        svc = ArtifactRetentionService(
-            session, SqlAlchemyArtifactRepository(session), Path(cfg.artifact_dir), cipher=ctx["cipher"]
-        )
-        purged = await svc.purge_expired()
-        await session.commit()
-        return purged
+    job_id = ctx.get("job_id")
+    lease_ttl = max(1, int(getattr(cfg, "worker_lease_ttl_seconds", 120)))
+    lease_renew = float(getattr(cfg, "worker_lease_renew_seconds", 30.0))
+    async with _lease_heartbeat(
+        ctx.get("redis_client"),
+        str(job_id) if job_id else None,
+        lambda: None,
+        ttl_seconds=lease_ttl,
+        renew_seconds=lease_renew,
+    ):
+        async with ctx["session_factory"]() as session:
+            svc = ArtifactRetentionService(
+                session, SqlAlchemyArtifactRepository(session), Path(cfg.artifact_dir), cipher=ctx["cipher"]
+            )
+            purged = await svc.purge_expired()
+            await session.commit()
+            return purged
 
 
 def _redis_settings() -> RedisSettings:
