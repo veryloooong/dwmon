@@ -1,7 +1,7 @@
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import Select, func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.db.models import (
@@ -77,8 +77,8 @@ class SqlAlchemyScopeRepository:
     def __init__(self, session: AsyncSession) -> None:
         self._s = session
 
-    async def get_or_create_default(self) -> ScopeRule:
-        rule = await self._s.get(ScopeRule, 1)
+    async def get_or_create_default(self, *, for_update: bool = False) -> ScopeRule:
+        rule = await self._s.get(ScopeRule, 1, populate_existing=for_update, with_for_update=for_update)
         if rule is None:
             rule = ScopeRule(id=1)
             self._s.add(rule)
@@ -335,15 +335,53 @@ class SqlAlchemyArtifactRepository:
         await self._s.flush()
         return artifact
 
-    async def list_expired(self, now: datetime) -> list[Artifact]:
-        res = await self._s.execute(
-            select(Artifact).where(
-                Artifact.purged_at.is_(None),
-                Artifact.expires_at.is_not(None),
-                Artifact.expires_at <= now,
+    async def shorten_retention(self, now: datetime, *, ttl_days: int | None, max_bytes: int | None) -> int:
+        stmt = select(Artifact).where(Artifact.purged_at.is_(None), Artifact.storage_path.is_not(None))
+        if ttl_days is None:
+            if max_bytes is None:
+                return 0
+            stmt = stmt.where(Artifact.size_bytes > max_bytes)
+        artifacts = await self._s.scalars(stmt.order_by(Artifact.id).with_for_update())
+        changed = 0
+        for artifact in artifacts:
+            old_deadline = artifact.expires_at
+            if old_deadline is not None and old_deadline.tzinfo is None:
+                old_deadline = old_deadline.replace(tzinfo=UTC)
+            deadlines = [old_deadline] if old_deadline is not None else []
+            if ttl_days is not None:
+                created_at = artifact.created_at
+                if created_at.tzinfo is None:
+                    created_at = created_at.replace(tzinfo=UTC)
+                deadlines.append(created_at + timedelta(days=ttl_days))
+            if max_bytes is not None and artifact.size_bytes > max_bytes:
+                deadlines.append(now)
+            deadline = min(deadlines)
+            if deadline != old_deadline:
+                artifact.expires_at = deadline
+                changed += 1
+        return changed
+
+    async def _expired_artifacts(self, now: datetime) -> Select[tuple[Artifact]]:
+        due = Artifact.expires_at <= now
+        # Apply current limits to legacy rows and artifacts written by in-flight runs using older settings.
+        rule = await self._s.get(ScopeRule, 1)
+        if rule is not None:
+            due |= Artifact.storage_path.is_not(None) & (
+                (Artifact.created_at <= now - timedelta(days=rule.artifact_retention_ttl_days))
+                | (Artifact.size_bytes > rule.artifact_retention_max_mb * 1024 * 1024)
             )
+        return select(Artifact).where(Artifact.purged_at.is_(None), due)
+
+    async def has_expired(self, now: datetime) -> bool:
+        stmt = await self._expired_artifacts(now)
+        return bool(await self._s.scalar(select(stmt.exists())))
+
+    async def list_expired(self, now: datetime) -> list[Artifact]:
+        stmt = await self._expired_artifacts(now)
+        res = await self._s.scalars(
+            stmt.order_by(Artifact.id).with_for_update().execution_options(populate_existing=True)
         )
-        return list(res.scalars().all())
+        return list(res)
 
 
 class SqlAlchemyNotificationRepository:

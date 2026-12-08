@@ -59,4 +59,4 @@ Tracks all 35 confirmed findings from [final-report.md](./final-report.md) (base
 - [x] **#32** — OathNet HTML / ULP manual upload endpoint accepts any file type with no validation (`File Upload`) — Fixed in `4c83d6d` (`.html`/`.htm` extension check, filename sanitization, bounded upload size).
 - [ ] **#33** — Upload OathNet HTML — Analyst-level endpoint performs Admin-only source creation (`Missing Auth`) — `pipeline_routers.py`.
 - [ ] **#34** — Source-kind enum and collector registry disagree (`Business Logic`) — `enums.py`, `tasks.py`, `pipeline_routers.py`.
-- [x] **#35** — Artifact retention collides on content hash and does not react to policy changes (`Business Logic`) — Fixed (unique per-artifact `artifact_id` filename prefix prevents duplicate purge collisions).
+- [x] **#35** — Artifact retention collides on content hash and does not react to policy changes (`Business Logic`) — Fixed (per-artifact storage paths, audited expiry updates when retention limits are lowered, and catch-up for overdue purges after a missed 04:00 UTC window).

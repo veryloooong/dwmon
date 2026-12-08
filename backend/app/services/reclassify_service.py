@@ -7,6 +7,7 @@ from app.domain.classifiers import classify_identity, classify_severity
 from app.domain.enums import PasswordStatus, Severity, VerificationStatus
 from app.repositories.protocols import (
     AccountRepository,
+    ArtifactRepository,
     AuditRepository,
     FindingRepository,
     ScopeRepository,
@@ -31,12 +32,14 @@ class ReclassifyService:
         findings: FindingRepository,
         accounts: AccountRepository,
         audit: AuditRepository,
+        artifacts: ArtifactRepository,
     ) -> None:
         self._session = session
         self._scope = scope_repo
         self._findings = findings
         self._accounts = accounts
         self._audit = audit
+        self._artifacts = artifacts
 
     async def get_settings(self) -> ScopeRule:
         return await self._scope.get_or_create_default()
@@ -50,8 +53,10 @@ class ReclassifyService:
         artifact_retention_ttl_days: int | None = None,
         output_settings: dict | None = None,
     ) -> ScopeRule:
-        rule = await self._scope.get_or_create_default()
+        rule = await self._scope.get_or_create_default(for_update=True)
         diff: dict = {}
+        lower_max_bytes = None
+        shorter_ttl = None
 
         if company_domains is not None:
             normalized = sorted({d.strip().lower() for d in company_domains if d.strip()})
@@ -64,6 +69,8 @@ class ReclassifyService:
             rule.exclusion_patterns = exclusion_patterns
 
         if artifact_retention_max_mb is not None and artifact_retention_max_mb != rule.artifact_retention_max_mb:
+            if artifact_retention_max_mb < rule.artifact_retention_max_mb:
+                lower_max_bytes = artifact_retention_max_mb * 1024 * 1024
             diff["artifact_retention_max_mb"] = {
                 "from": rule.artifact_retention_max_mb,
                 "to": artifact_retention_max_mb,
@@ -74,6 +81,8 @@ class ReclassifyService:
             artifact_retention_ttl_days is not None
             and artifact_retention_ttl_days != rule.artifact_retention_ttl_days
         ):
+            if artifact_retention_ttl_days < rule.artifact_retention_ttl_days:
+                shorter_ttl = artifact_retention_ttl_days
             diff["artifact_retention_ttl_days"] = {
                 "from": rule.artifact_retention_ttl_days,
                 "to": artifact_retention_ttl_days,
@@ -87,6 +96,12 @@ class ReclassifyService:
         if diff:
             rule.updated_at = datetime.now(UTC)
             await self._scope.save(rule)
+            if shorter_ttl is not None or lower_max_bytes is not None:
+                rescheduled = await self._artifacts.shorten_retention(
+                    rule.updated_at, ttl_days=shorter_ttl, max_bytes=lower_max_bytes,
+                )
+                if rescheduled:
+                    diff["retained_artifacts_rescheduled"] = rescheduled
             await self._audit.add(
                 AuditEvent(
                     actor=actor,

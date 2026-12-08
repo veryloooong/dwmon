@@ -8,7 +8,7 @@ from cryptography.fernet import Fernet
 
 from app.collectors.base import CollectorRegistry, RawObservation
 from app.collectors.manual_upload import ManualUploadCollector
-from app.db.models import Base, Source
+from app.db.models import Artifact, Base, Source
 from app.db.session import create_engine_and_sessionmaker
 from app.domain.enums import RunStatus, StageStatus
 from app.enrichers.hibp import HibpRangeEnricher
@@ -779,13 +779,18 @@ async def test_scheduler_enqueues_daily_artifact_purge_at_04_utc() -> None:
 
     from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-    from app.db.models import Base
     from app.workers.scheduler import tick_once
 
     engine = create_async_engine("sqlite+aiosqlite:///:memory:")
     factory = async_sessionmaker(engine, expire_on_commit=False)
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+    async with factory.begin() as session:
+        session.add(Artifact(
+            filename="fixture", sha256="a" * 64, size_bytes=100,
+            storage_path="fixture.enc", created_at=datetime(2026, 12, 7, 3, 50, tzinfo=UTC),
+            expires_at=datetime(2026, 12, 8, 3, 50, tzinfo=UTC),
+        ))
 
     pool = _FakeArqPool()
     await tick_once(factory, pool, now=datetime(2026, 12, 8, 3, 59, 0, tzinfo=UTC))
@@ -797,10 +802,48 @@ async def test_scheduler_enqueues_daily_artifact_purge_at_04_utc() -> None:
     assert pool.calls[0]["kwargs"]["_queue_name"] == "dwmon:jobs"
     assert pool.calls[0]["kwargs"]["_job_id"] == "purge:2026-12-08:dwmon:jobs"
 
-    pool.calls.clear()
-    await tick_once(factory, pool, now=datetime(2026, 12, 8, 4, 5, 0, tzinfo=UTC))
-    assert pool.calls == []
+    assert await tick_once(factory, pool, now=datetime(2026, 12, 8, 4, 5, tzinfo=UTC)) == 0
+    assert pool.calls[1]["kwargs"]["_job_id"] == pool.calls[0]["kwargs"]["_job_id"]
     await engine.dispose()
+
+
+async def test_scheduler_catches_up_after_missing_the_purge_window() -> None:
+    from app.workers.scheduler import tick_once
+
+    engine, factory = create_engine_and_sessionmaker("sqlite+aiosqlite:///:memory:")
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    async with factory.begin() as session:
+        session.add(Artifact(
+            filename="fixture", sha256="a" * 64, size_bytes=100,
+            storage_path="fixture.enc", created_at=datetime(2026, 12, 7, 3, 50, tzinfo=UTC),
+            expires_at=datetime(2026, 12, 8, 3, 50, tzinfo=UTC),
+        ))
+
+    pool = _FakeArqPool()
+    # The scheduler was down all day and comes back before the next 04:00 slot.
+    enqueued = await tick_once(factory, pool, now=datetime(2026, 12, 9, 2, tzinfo=UTC))
+    assert enqueued == 1
+    assert pool.calls[0]["kwargs"]["_job_id"] == "purge:2026-12-08:dwmon:jobs"
+    await engine.dispose()
+
+
+async def test_artifact_purge_applies_saved_policy_to_legacy_expiration(db_session, tmp_path: Path) -> None:
+    rule = await SqlAlchemyScopeRepository(db_session).get_or_create_default()
+    rule.artifact_retention_ttl_days = 1
+    await db_session.flush()
+    service = ArtifactRetentionService(
+        db_session, SqlAlchemyArtifactRepository(db_session), tmp_path,
+        cipher=FernetPasswordCipher(Fernet.generate_key().decode()),
+    )
+    artifact = await service.retain_if_small(
+        run_id=None, filename="legacy.txt", content=b"fixture", max_mb=1, ttl_days=30,
+    )
+    assert artifact.storage_path is not None
+    path = Path(artifact.storage_path)
+
+    assert await service.purge_expired(artifact.created_at + timedelta(days=2)) == 1
+    assert not path.exists()
 
 
 async def test_purge_expired_artifacts_job_shortens_in_progress_lease(tmp_path: Path) -> None:

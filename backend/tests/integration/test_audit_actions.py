@@ -1,7 +1,9 @@
+from datetime import UTC, datetime, timedelta
+
 import pytest
 
 from app.collectors.base import CollectorResult
-from app.db.models import Notification
+from app.db.models import Artifact, Notification
 
 
 async def test_editing_only_finding_notes_writes_an_audit_entry(api_client, login_as):
@@ -41,6 +43,52 @@ async def test_retention_settings_change_writes_an_audit_entry(api_client, login
     (event,) = [row for row in audit.json()["items"] if row["action"] == "settings.edit"]
     assert (event["actor"], event["target_type"], event["target_id"]) == ("admin", "settings", None)
     assert event["diff"] == {field: {"from": old_ttl, "to": new_ttl}}
+
+
+async def test_lower_retention_limits_reschedule_existing_artifacts(api_app, api_client, login_as):
+    admin = await login_as("admin")
+    created = datetime(2020, 1, 1, tzinfo=UTC)
+    new_deadline = created + timedelta(days=1)
+    old_deadline = created + timedelta(days=30)
+    early_deadline = created + timedelta(hours=6)
+    async with api_app.state.session_factory() as session:
+        old_ttl = Artifact(filename="old", sha256="a" * 64, size_bytes=100, storage_path="old.enc",
+                           created_at=created, expires_at=old_deadline)
+        early = Artifact(filename="early", sha256="b" * 64, size_bytes=100, storage_path="early.enc",
+                         created_at=created, expires_at=early_deadline)
+        purged = Artifact(filename="purged", sha256="c" * 64, size_bytes=100, storage_path="purged.enc",
+                          created_at=created, expires_at=old_deadline, purged_at=old_deadline)
+        # This artifact exceeds the new size limit, even though its new TTL is in the future.
+        recent = datetime.now(UTC)
+        oversized = Artifact(filename="large", sha256="d" * 64, size_bytes=2 * 1024 * 1024,
+                             storage_path="large.enc", created_at=recent, expires_at=recent + timedelta(days=30))
+        artifacts = [old_ttl, early, purged, oversized]
+        session.add_all(artifacts)
+        await session.commit()
+        ids = [artifact.id for artifact in artifacts]
+
+    changed = await api_client.patch("/api/v1/settings", headers=admin, json={
+        "artifact_retention_ttl_days": 1,
+        "artifact_retention_max_mb": 1,
+    })
+    assert changed.status_code == 200
+
+    # Raising the limits again cannot extend a previously shortened expiration.
+    raised = await api_client.patch("/api/v1/settings", headers=admin, json={
+        "artifact_retention_ttl_days": 30,
+        "artifact_retention_max_mb": 50,
+    })
+    assert raised.status_code == 200
+    async with api_app.state.session_factory() as session:
+        retimed, kept_early, kept_purged, due = [await session.get(Artifact, ident) for ident in ids]
+        assert retimed.expires_at.replace(tzinfo=UTC) == new_deadline
+        assert kept_early.expires_at.replace(tzinfo=UTC) == early_deadline
+        assert kept_purged.expires_at.replace(tzinfo=UTC) == old_deadline
+        assert recent <= due.expires_at.replace(tzinfo=UTC) <= datetime.now(UTC)
+
+    audit = await api_client.get("/api/v1/audit", headers=admin)
+    events = [row for row in audit.json()["items"] if row["action"] == "settings.edit"]
+    assert events[1]["diff"]["retained_artifacts_rescheduled"] == 2
 
 
 async def test_reclassifying_findings_writes_an_audit_entry(api_client, login_as):

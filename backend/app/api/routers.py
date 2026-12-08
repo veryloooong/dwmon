@@ -47,6 +47,7 @@ from app.repositories.protocols import FindingFilter, JwtRepository
 from app.repositories.sqlalchemy import (
     SqlAlchemyAccountRepository,
     SqlAlchemyApiKeyRepository,
+    SqlAlchemyArtifactRepository,
     SqlAlchemyAuditRepository,
     SqlAlchemyFindingRepository,
     SqlAlchemyScopeRepository,
@@ -622,6 +623,7 @@ async def patch_settings_route(
         findings=SqlAlchemyFindingRepository(session),
         accounts=SqlAlchemyAccountRepository(session),
         audit=SqlAlchemyAuditRepository(session),
+        artifacts=SqlAlchemyArtifactRepository(session),
     )
     rule = await svc.update_settings(
         actor=user.username,
@@ -646,6 +648,7 @@ async def reclassify_route(
         findings=SqlAlchemyFindingRepository(session),
         accounts=SqlAlchemyAccountRepository(session),
         audit=SqlAlchemyAuditRepository(session),
+        artifacts=SqlAlchemyArtifactRepository(session),
     )
     changed = await svc.reclassify_all(actor=user.username)
     await session.commit()

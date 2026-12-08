@@ -1,6 +1,6 @@
 import asyncio
 import logging
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from arq import create_pool
 from arq.connections import RedisSettings
@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.config import get_settings
 from app.db.session import create_engine_and_sessionmaker
 from app.domain.enums import SourceKind
-from app.repositories.sqlalchemy import SqlAlchemySourceRepository
+from app.repositories.sqlalchemy import SqlAlchemyArtifactRepository, SqlAlchemySourceRepository
 
 logger = logging.getLogger("dwmon.scheduler")
 
@@ -99,17 +99,20 @@ async def tick_once(
             except Exception as exc:
                 logger.exception("Scheduler evaluation error for source=%s: %s", src.name, exc)
 
-    if now.hour == 4 and now.minute < 2:
-        purge_job_id = f"purge:{now.strftime('%Y-%m-%d')}:{queue_name}"
+        purge_at = now.astimezone(UTC).replace(hour=4, minute=0, second=0, microsecond=0)
+        if now < purge_at:
+            purge_at -= timedelta(days=1)
         try:
-            purge_job = await redis_pool.enqueue_job(
-                "purge_expired_artifacts_job",
-                _queue_name=queue_name,
-                _job_id=purge_job_id,
-            )
-            if purge_job is not None:
-                enqueued += 1
-                logger.info("Enqueued artifact purge queue=%s job_id=%s", queue_name, purge_job_id)
+            if await SqlAlchemyArtifactRepository(session).has_expired(purge_at):
+                purge_job_id = f"purge:{purge_at:%Y-%m-%d}:{queue_name}"
+                purge_job = await redis_pool.enqueue_job(
+                    "purge_expired_artifacts_job",
+                    _queue_name=queue_name,
+                    _job_id=purge_job_id,
+                )
+                if purge_job is not None:
+                    enqueued += 1
+                    logger.info("Enqueued artifact purge queue=%s job_id=%s", queue_name, purge_job_id)
         except Exception as exc:
             logger.exception("Scheduler artifact purge enqueue error: %s", exc)
     return enqueued

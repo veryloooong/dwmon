@@ -12,6 +12,7 @@ from app.domain.enums import IdentityClass, Role, Severity, VerificationStatus
 from app.repositories.sqlalchemy import (
     SqlAlchemyAccountRepository,
     SqlAlchemyApiKeyRepository,
+    SqlAlchemyArtifactRepository,
     SqlAlchemyAuditRepository,
     SqlAlchemyFindingRepository,
     SqlAlchemyScopeRepository,
@@ -195,6 +196,7 @@ async def test_migration_triage_reclassify_and_exports(db_session, tmp_path: Pat
         findings=findings,
         accounts=accounts,
         audit=audit_repo,
+        artifacts=SqlAlchemyArtifactRepository(db_session),
     )
     await reclassify.update_settings(
         actor="sec_admin",
