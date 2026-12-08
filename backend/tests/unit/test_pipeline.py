@@ -1,5 +1,6 @@
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from threading import get_ident
 
 import httpx
 import pytest
@@ -11,6 +12,7 @@ from app.db.models import Base, Source
 from app.db.session import create_engine_and_sessionmaker
 from app.domain.enums import RunStatus, StageStatus
 from app.enrichers.hibp import HibpRangeEnricher
+from app.pipeline import runner as pipeline_runner
 from app.pipeline.runner import PipelineRunner
 from app.publishers.sinks import CompositePublisher, RedisStreamPublisher
 from app.repositories.sqlalchemy import (
@@ -419,8 +421,17 @@ async def test_pipeline_isolates_webhook_output_failure_and_preserves_findings_a
 
 
 async def test_pipeline_isolates_oversized_fields_and_invalid_exclusion_regex(
-    db_session, tmp_path: Path
+    db_session, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    event_loop_thread = get_ident()
+    match_threads: set[int] = set()
+    match = pipeline_runner.is_excluded_match
+
+    def record_match_thread(domain: str, username: str, patterns: tuple[str, ...]) -> bool:
+        match_threads.add(get_ident())
+        return match(domain, username, patterns)
+
+    monkeypatch.setattr(pipeline_runner, "is_excluded_match", record_match_thread)
     cipher = FernetPasswordCipher(Fernet.generate_key().decode())
     src = Source(name="malformed-obs-src", kind="fake_bad", enabled=True, config={}, checkpoint={})
     await SqlAlchemySourceRepository(db_session).create(src)
@@ -477,6 +488,7 @@ async def test_pipeline_isolates_oversized_fields_and_invalid_exclusion_regex(
     assert run.status == RunStatus.SUCCEEDED.value
     assert run.metrics["rejected"] == 1
     assert run.metrics["new_rows"] == 1
+    assert match_threads and event_loop_thread not in match_threads
     stored_findings = await SqlAlchemyFindingRepository(db_session).list_all_active()
     assert len(stored_findings) == 1
     assert stored_findings[0].username == "longpw@monitored.example"

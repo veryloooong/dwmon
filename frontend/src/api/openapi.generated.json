@@ -1256,6 +1256,7 @@
                 "items": {
                   "type": "string"
                 },
+                "maxItems": 64,
                 "type": "array"
               },
               {

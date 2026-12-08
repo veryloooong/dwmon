@@ -1,7 +1,8 @@
 import logging
-from asyncio import CancelledError, Lock
+from asyncio import CancelledError, Lock, to_thread
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
+from itertools import batched
 from typing import Any
 from uuid import UUID
 
@@ -49,6 +50,7 @@ from app.services.run_log_failures import safe_failure
 
 _logger = logging.getLogger(__name__)
 _MAX_PROGRESS_EVENTS = 2_000
+_PROCESS_BATCH_SIZE = 32
 
 _SEVERITY_RANK = {
     Severity.P1_CONFIRMED.value: 5,
@@ -57,6 +59,23 @@ _SEVERITY_RANK = {
     Severity.P3.value: 2,
     Severity.INFO.value: 1,
 }
+
+
+def _process_observations(
+    observations: tuple[RawObservation, ...], exclusion_patterns: tuple[str, ...]
+) -> list[tuple[RawObservation, str, str | None, str]]:
+    accepted: list[tuple[RawObservation, str, str | None, str]] = []
+    for obs in observations:
+        norm_dom, src_url = normalize_domain_and_url(obs.domain, obs.source_url)
+        if not norm_dom or not obs.username or len(norm_dom) > 255 or len(obs.username) > 320:
+            continue
+        if is_excluded_match(norm_dom, obs.username, exclusion_patterns):
+            continue
+        dedupe_key = build_dedupe_key(
+            obs.username, obs.password, norm_dom, obs.occurred_date, obs.source_label
+        )
+        accepted.append((obs, norm_dom, src_url, dedupe_key))
+    return accepted
 
 
 class PipelineRunner:
@@ -233,19 +252,9 @@ class PipelineRunner:
         if publish_progress:
             await self._session.commit()
         accepted: list[tuple[RawObservation, str, str | None, str]] = []
-        rejected = 0
-        for obs in col_res.observations:
-            norm_dom, src_url = normalize_domain_and_url(obs.domain, obs.source_url)
-            if not norm_dom or not obs.username or len(norm_dom) > 255 or len(obs.username) > 320:
-                rejected += 1
-                continue
-            if is_excluded_match(norm_dom, obs.username, scope.exclusion_patterns):
-                rejected += 1
-                continue
-            dedupe_key = build_dedupe_key(
-                obs.username, obs.password, norm_dom, obs.occurred_date, obs.source_label
-            )
-            accepted.append((obs, norm_dom, src_url, dedupe_key))
+        for batch in batched(col_res.observations, _PROCESS_BATCH_SIZE):
+            accepted.extend(await to_thread(_process_observations, batch, scope.exclusion_patterns))
+        rejected = len(col_res.observations) - len(accepted)
         await self._finish_stage(
             proc_stage,
             StageStatus.SUCCEEDED,

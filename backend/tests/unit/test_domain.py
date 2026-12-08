@@ -119,6 +119,41 @@ def test_exclusion_match_with_exhausted_budget_keeps_the_observation(monkeypatch
     assert matches_scope_target("identity.monitored.example", "alice", DEFAULT_COMPANY_DOMAINS, ("alice",))
 
 
+def test_exclusion_searches_share_the_observation_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = 0.0
+    real_compile = classifiers.regex.compile
+
+    class SearchWithSimulatedDelay:
+        def search(self, value: str, *, timeout: float) -> None:
+            nonlocal now
+            now += min(timeout, 0.003)
+            if timeout < 0.003:
+                raise TimeoutError
+
+    def compile_pattern(pattern: str, flags: int):
+        return SearchWithSimulatedDelay() if pattern == "internal" else real_compile(pattern, flags)
+
+    monkeypatch.setattr(classifiers, "monotonic", lambda: now, raising=False)
+    monkeypatch.setattr(classifiers.regex, "compile", compile_pattern)
+
+    assert not is_excluded_match("example.com", "alice", ("internal", "alice"))
+    assert now == pytest.approx(0.005)
+
+
+def test_exclusion_match_skips_legacy_duplicate_rules(monkeypatch: pytest.MonkeyPatch) -> None:
+    compiled_patterns: list[str] = []
+    real_compile = classifiers.regex.compile
+
+    def record_compile(pattern: str, flags: int):
+        compiled_patterns.append(pattern)
+        return real_compile(pattern, flags)
+
+    monkeypatch.setattr(classifiers.regex, "compile", record_compile)
+
+    assert is_excluded_match("example.com", "alice", ("internal", "internal", "alice"))
+    assert compiled_patterns == ["internal", "alice"]
+
+
 def test_classify_severity() -> None:
     assert (
         classify_severity(IdentityClass.COMPANY_EMAIL, PasswordStatus.LEAKED, "identity.monitored.example", DEFAULT_COMPANY_DOMAINS)

@@ -2,6 +2,7 @@ import hashlib
 import re
 from collections.abc import Iterable
 from datetime import date
+from time import monotonic
 
 import regex
 
@@ -91,18 +92,27 @@ def is_excluded_match(
     username: str,
     exclusion_patterns: Iterable[str] = DEFAULT_EXCLUSION_PATTERNS,
 ) -> bool:
-    """Return True if domain or username hits a false-positive exclusion regex."""
+    """Search all exclusion rules for both fields within one observation budget."""
+    deadline = monotonic() + _EXCLUSION_MATCH_TIMEOUT_SECONDS
+    seen: set[str] = set()
     for pattern in exclusion_patterns:
+        if monotonic() >= deadline:
+            break
+        if pattern in seen:
+            continue
+        seen.add(pattern)
         try:
             compiled = regex.compile(pattern, regex.IGNORECASE | regex.VERSION0)
         except regex.error:
             continue
         for value in (domain, username):
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                return False
             try:
-                if compiled.search(value, timeout=_EXCLUSION_MATCH_TIMEOUT_SECONDS) is not None:
+                if compiled.search(value, timeout=remaining) is not None:
                     return True
             except TimeoutError:
-                # Keep evaluating other matches and require a positive match to exclude an observation.
                 continue
     return False
 

@@ -259,3 +259,30 @@ test("settings saves webhook configuration and keeps the selected SIEM schema on
     await expect(schema).toHaveValue("OCSF")
   }
 })
+
+test("settings saves retention when a legacy exclusion list exceeds the current limit", async ({ page, api }) => {
+  const legacyPatterns = Array.from({ length: 65 }, (_, index) => `team-${index}`)
+  const settings = {
+    company_domains: ["monitored.example"], exclusion_patterns: legacyPatterns,
+    artifact_retention_max_mb: 1, artifact_retention_ttl_days: 7, updated_at: "2030-01-01T10:00:00Z",
+    output_settings: {},
+  }
+  api.stub("GET", "/settings", () => ({ json: settings }))
+  api.stub("PATCH", "/settings", ({ body }) => {
+    const patch = body as Partial<typeof settings>
+    if (patch.exclusion_patterns && patch.exclusion_patterns.length > 64) {
+      return { status: 422, json: { detail: "Exclusion pattern limit exceeded" } }
+    }
+    Object.assign(settings, patch)
+    return { json: settings }
+  })
+
+  await visit(page, "Settings")
+  const retention = page.getByLabel("Artifact retention days")
+  await expect(retention).toHaveValue("7")
+  await retention.fill("14")
+  await page.getByRole("button", { name: "Save settings" }).click()
+  await expect(page.getByRole("main").getByRole("status")).toHaveText("Settings saved")
+  await expect(page.getByLabel("Exclusion patterns (one regex per line)")).toHaveValue(legacyPatterns.join("\n"))
+  expect(settings.artifact_retention_ttl_days).toBe(14)
+})

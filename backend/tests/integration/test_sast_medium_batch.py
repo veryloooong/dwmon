@@ -129,6 +129,26 @@ async def test_settings_reject_empty_company_domains_and_invalid_exclusion_regex
     assert bad_regex.status_code == 422
 
 
+async def test_settings_reject_oversized_exclusion_lists(api_client, login_as):
+    admin = await login_as("admin")
+    patterns = [f"team-{number}" for number in range(65)]
+
+    response = await api_client.patch("/api/v1/settings", headers=admin, json={"exclusion_patterns": patterns})
+
+    assert response.status_code == 422
+
+
+async def test_settings_store_unique_exclusion_patterns_in_order(api_client, login_as):
+    admin = await login_as("admin")
+    response = await api_client.patch(
+        "/api/v1/settings", headers=admin, json={"exclusion_patterns": [" internal ", "external", "internal"]}
+    )
+
+    assert response.status_code == 200
+    saved = await api_client.get("/api/v1/settings", headers=admin)
+    assert saved.json()["exclusion_patterns"] == ["internal", "external"]
+
+
 async def test_last_active_admin_cannot_be_demoted_or_deactivated(api_app, api_client, login_as):
     admin_h = await login_as("admin")
     # Create a second admin, deactivate the first, then verify the remaining last admin cannot be demoted.

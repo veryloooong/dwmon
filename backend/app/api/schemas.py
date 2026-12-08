@@ -174,7 +174,7 @@ class ScopeSettingsOut(BaseModel):
 
 class ScopeSettingsUpdateRequest(BaseModel):
     company_domains: list[str] | None = None
-    exclusion_patterns: list[str] | None = None
+    exclusion_patterns: list[str] | None = Field(default=None, max_length=64)
     artifact_retention_max_mb: int | None = Field(default=None, ge=1, le=2048)
     artifact_retention_ttl_days: int | None = Field(default=None, ge=1, le=3650)
     output_settings: dict[str, Any] | None = None
@@ -206,7 +206,7 @@ class ScopeSettingsUpdateRequest(BaseModel):
             except re.error as exc:
                 raise ValueError(f"Invalid exclusion regex {p!r}: {exc}") from exc
             cleaned.append(p)
-        return cleaned
+        return list(dict.fromkeys(cleaned))
 
     @field_validator("output_settings")
     @classmethod

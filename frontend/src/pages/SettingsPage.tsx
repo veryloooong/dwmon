@@ -83,6 +83,9 @@ export function SettingsPage() {
       setStatusMsg("Save failed: Artifact retention days must be an integer between 1 and 3650")
       return
     }
+    const exclusionPatterns = exclusionsText === settings?.exclusion_patterns.join("\n")
+      ? undefined
+      : exclusionsText.split("\n").map((s) => s.trim()).filter(Boolean)
     setSaving(true)
     setStatusMsg(null)
     try {
@@ -90,7 +93,7 @@ export function SettingsPage() {
         method: "PATCH",
         body: JSON.stringify({
           company_domains: domainsText.split("\n").map((s) => s.trim()).filter(Boolean),
-          exclusion_patterns: exclusionsText.split("\n").map((s) => s.trim()).filter(Boolean),
+          exclusion_patterns: exclusionPatterns,
           artifact_retention_max_mb: parsedMaxMb,
           artifact_retention_ttl_days: parsedTtlDays,
           output_settings: {
@@ -179,6 +182,7 @@ export function SettingsPage() {
           />
           <Textarea
             label="Exclusion patterns (one regex per line)"
+            description="Up to 64 patterns"
             minRows={2}
             autosize
             styles={{ input: { fontFamily: "ui-monospace, monospace", fontSize: 12 } }}
