@@ -7,6 +7,7 @@ RUN npm ci
 
 COPY tsconfig.json vite.config.ts postcss.config.cjs index.html ./
 COPY src ./src
+COPY public ./public
 
 RUN npm run build
 

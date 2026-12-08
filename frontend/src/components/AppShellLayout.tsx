@@ -156,8 +156,16 @@ export function AppShellLayout({ children }: { children: ReactNode }) {
                 fw={700}
                 size="sm"
                 className="dw-mono"
-                style={{ letterSpacing: "0.06em", color: "inherit", textDecoration: "none" }}
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "var(--mantine-spacing-xs)",
+                  letterSpacing: "0.06em",
+                  color: "inherit",
+                  textDecoration: "none",
+                }}
               >
+                <img src="/favicon.svg" alt="" width={24} height={24} />
                 DWMON
               </Text>
             </Group>

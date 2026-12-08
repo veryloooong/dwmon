@@ -34,7 +34,12 @@ export function LoginPage() {
         style={{ width: "100%", maxWidth: 380, padding: 24 }}
       >
         <Stack gap="md">
-          <Title order={3} className="dw-mono" style={{ letterSpacing: "0.05em" }}>
+          <Title
+            order={3}
+            className="dw-mono"
+            style={{ display: "flex", alignItems: "center", gap: "var(--mantine-spacing-xs)", letterSpacing: "0.05em" }}
+          >
+            <img src="/favicon.svg" alt="" width={32} height={32} />
             DWMON
           </Title>
           <Text size="xs" c="dimmed">

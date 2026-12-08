@@ -1,5 +1,27 @@
 import { expect, signIn, test } from "./workbench-fixture"
 
+test("the login heading displays the radar icon", async ({ page, api }) => {
+  await page.goto("/login")
+
+  const icon = page.getByRole("heading", { name: "DWMON", exact: true }).locator("img")
+  await expect(icon).toBeVisible()
+  await expect(icon).toHaveAttribute("src", "/favicon.svg")
+  await icon.evaluate((image: HTMLImageElement) => image.decode())
+  expect(api.requests).toEqual([])
+})
+
+test("the top-bar home link displays the radar icon", async ({ page, api }) => {
+  await signIn(page)
+
+  const brand = page.getByRole("banner").getByRole("link", { name: "DWMON", exact: true })
+  await expect(brand).toHaveAttribute("href", "/")
+  const icon = brand.locator("img")
+  await expect(icon).toBeVisible()
+  await expect(icon).toHaveAttribute("src", "/favicon.svg")
+  await icon.evaluate((image: HTMLImageElement) => image.decode())
+  expect(api.requests.some(({ path }) => path === "/auth/login")).toBe(true)
+})
+
 test("a rejected login reports the error without loading protected data", async ({ page, api }) => {
   await page.goto("/findings")
   await expect(page).toHaveURL(/\/login$/)
