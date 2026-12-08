@@ -112,10 +112,10 @@ class PipelineRunner:
         run_id = run.id
         if report_progress:
             await self._session.commit()
-        if on_run_started is not None:
-            await on_run_started(run_id)
 
         try:
+            if on_run_started is not None:
+                await on_run_started(run_id)
             result = await self._execute(source, run, fetch_stage, rule, cfg, dry_run)
             if report_progress:
                 await self._session.commit()
@@ -302,7 +302,7 @@ class PipelineRunner:
             if sev == Severity.P1_CANDIDATE:
                 p1_count += 1
 
-        if not dry_run and col_res.updated_checkpoint is not None:
+        if not dry_run and ingest_errors == 0 and col_res.updated_checkpoint is not None:
             source.checkpoint = col_res.updated_checkpoint
             source.updated_at = now
             await self._sources.save(source)

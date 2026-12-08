@@ -64,9 +64,11 @@ export function RunDetailPage() {
   })
 
   const { data: runFindings, isLoading: findingsLoading } = useQuery({
-    queryKey: ["run-findings", runId],
+    queryKey: ["run-findings", runId, runRecord?.status ?? ""],
     queryFn: () => apiFetch<Paginated<FindingOut>>(`/findings?run_id=${runId}&limit=50`),
     enabled: Boolean(runId),
+    refetchInterval:
+      runRecord?.status === "running" || runRecord?.status === "queued" ? 15_000 : false,
   })
 
   useEffect(() => {

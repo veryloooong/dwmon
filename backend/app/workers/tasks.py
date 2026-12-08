@@ -96,8 +96,12 @@ async def run_source_job(ctx: dict[str, Any], source_id_str: str, trigger: str =
         async def _register_job(run_id: UUID) -> None:
             nonlocal tracked_key
             if job_id and redis_client is not None and hasattr(redis_client, "set"):
-                tracked_key = f"dwmon:run:job:{run_id}"
-                await redis_client.set(tracked_key, str(job_id), ex=86_400)
+                key = f"dwmon:run:job:{run_id}"
+                try:
+                    await redis_client.set(key, str(job_id), ex=86_400)
+                    tracked_key = key
+                except Exception:
+                    pass
 
         try:
             run = await runner.run_source(

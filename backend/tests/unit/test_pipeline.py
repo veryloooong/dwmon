@@ -477,3 +477,169 @@ async def test_pipeline_isolates_oversized_fields_and_invalid_exclusion_regex(
     assert len(stored_findings) == 1
     assert stored_findings[0].username == "longpw@monitored.example"
     assert len(stored_findings[0].password_masked) <= 512
+
+
+async def test_pipeline_does_not_advance_checkpoint_when_ingest_error_occurs(
+    db_session, tmp_path: Path
+) -> None:
+    cipher = FernetPasswordCipher(Fernet.generate_key().decode())
+    src = Source(
+        name="ingest-err-src", kind="fake_ing_err", queue="fast", enabled=True, config={}, checkpoint={"cursor": "old"}
+    )
+    await SqlAlchemySourceRepository(db_session).create(src)
+
+    scope_repo = SqlAlchemyScopeRepository(db_session)
+    rule = await scope_repo.get_or_create_default()
+    rule.output_settings = {"redis_streams_enabled": False, "webhook_enabled": False}
+    await scope_repo.save(rule)
+
+    obs = [
+        RawObservation(
+            domain="portal.monitored.example",
+            username="failrow@monitored.example",
+            password="StrongPassword123!",
+            source_label="Secretline: ulp dump",
+        )
+    ]
+    col = _FakeCollector(obs)
+    col.kind = "fake_ing_err"
+    reg = CollectorRegistry()
+    reg.register(col)
+
+    class _FailingFindingRepo(SqlAlchemyFindingRepository):
+        async def add(self, finding):
+            raise RuntimeError("simulated DB write error")
+
+    class _NoopHibp:
+        async def lookup_password(self, _pw: str) -> int | None:
+            return None
+
+    runner = PipelineRunner(
+        session=db_session,
+        registry=reg,
+        sources=SqlAlchemySourceRepository(db_session),
+        runs=SqlAlchemyRunRepository(db_session),
+        accounts=SqlAlchemyAccountRepository(db_session),
+        findings=_FailingFindingRepo(db_session),
+        scope_repo=scope_repo,
+        retention=ArtifactRetentionService(
+            db_session, SqlAlchemyArtifactRepository(db_session), tmp_path / "artifacts", cipher=cipher
+        ),
+        notifications=NotificationService(db_session, SqlAlchemyNotificationRepository(db_session)),
+        publisher=CompositePublisher(redis_publisher=None),
+        cipher=cipher,
+        hibp=_NoopHibp(),
+    )
+
+    run = await runner.run_source(src.id, trigger="manual")
+    await db_session.commit()
+    assert run.status == RunStatus.PARTIAL.value
+    assert run.metrics.get("ingest_errors") == 1
+    reloaded = await SqlAlchemySourceRepository(db_session).get_by_id(src.id)
+    assert reloaded is not None and reloaded.checkpoint == {"cursor": "old"}
+
+
+async def test_artifact_purge_preserves_newer_duplicate_retained_file(db_session, tmp_path: Path) -> None:
+    cipher = FernetPasswordCipher(Fernet.generate_key().decode())
+    repo = SqlAlchemyArtifactRepository(db_session)
+    svc = ArtifactRetentionService(session=db_session, artifacts=repo, artifact_dir=tmp_path, cipher=cipher)
+
+    payload = b"<html>identical evidence</html>"
+    older = await svc.retain_if_small(run_id=None, filename="dump.html", content=payload, max_mb=1, ttl_days=1)
+    newer = await svc.retain_if_small(run_id=None, filename="dump.html", content=payload, max_mb=1, ttl_days=10)
+    assert older.storage_path != newer.storage_path
+
+    # Expire only the older record and purge.
+    older.expires_at = datetime.now(UTC) - timedelta(hours=1)
+    await db_session.flush()
+    purged = await svc.purge_expired()
+    assert purged == 1
+    assert older.storage_path is not None and not Path(older.storage_path).exists()
+    assert newer.storage_path is not None and Path(newer.storage_path).exists()
+    assert svc.read_retained(newer) == payload
+
+
+async def test_artifact_purge_preserves_legacy_shared_storage_path_and_handles_long_filenames(
+    db_session, tmp_path: Path
+) -> None:
+    from app.db.models import Artifact
+
+    cipher = FernetPasswordCipher(Fernet.generate_key().decode())
+    repo = SqlAlchemyArtifactRepository(db_session)
+    svc = ArtifactRetentionService(session=db_session, artifacts=repo, artifact_dir=tmp_path, cipher=cipher)
+
+    # 1. Pre-upgrade legacy rows sharing the exact same storage_path must not delete the file while newer row is active.
+    shared_path = tmp_path / "legacy_shared.enc"
+    payload = b"<html>legacy shared evidence</html>"
+    shared_path.write_bytes(cipher.encrypt_bytes(payload))
+    old_legacy = Artifact(
+        filename="shared.html",
+        sha256="a" * 64,
+        size_bytes=len(payload),
+        storage_path=str(shared_path),
+        expires_at=datetime.now(UTC) - timedelta(hours=1),
+    )
+    new_legacy = Artifact(
+        filename="shared.html",
+        sha256="a" * 64,
+        size_bytes=len(payload),
+        storage_path=str(shared_path),
+        expires_at=datetime.now(UTC) + timedelta(days=5),
+    )
+    db_session.add_all([old_legacy, new_legacy])
+    await db_session.flush()
+
+    assert await svc.purge_expired() == 1
+    assert shared_path.exists()
+    assert svc.read_retained(new_legacy) == payload
+
+    # 2. A 240-character filename must stay within the 255-byte filesystem component limit.
+    long_name = ("x" * 235) + ".html"
+    retained = await svc.retain_if_small(run_id=None, filename=long_name, content=payload, max_mb=1, ttl_days=1)
+    assert retained.storage_path is not None
+    assert len(Path(retained.storage_path).name.encode("utf-8")) <= 255
+    assert svc.read_retained(retained) == payload
+
+
+async def test_pipeline_run_does_not_wedge_when_on_run_started_fails(db_session, tmp_path: Path) -> None:
+    cipher = FernetPasswordCipher(Fernet.generate_key().decode())
+    src = Source(name="hook-err-src", kind="fake_hook_err", queue="fast", enabled=True, config={}, checkpoint={})
+    await SqlAlchemySourceRepository(db_session).create(src)
+    await db_session.commit()
+
+    col = _FakeCollector([])
+    col.kind = "fake_hook_err"
+    reg = CollectorRegistry()
+    reg.register(col)
+
+    class _NoopHibp:
+        async def lookup_password(self, _pw: str) -> int | None:
+            return None
+
+    runner = PipelineRunner(
+        session=db_session,
+        registry=reg,
+        sources=SqlAlchemySourceRepository(db_session),
+        runs=SqlAlchemyRunRepository(db_session),
+        accounts=SqlAlchemyAccountRepository(db_session),
+        findings=SqlAlchemyFindingRepository(db_session),
+        scope_repo=SqlAlchemyScopeRepository(db_session),
+        retention=ArtifactRetentionService(
+            db_session, SqlAlchemyArtifactRepository(db_session), tmp_path / "artifacts", cipher=cipher
+        ),
+        notifications=NotificationService(db_session, SqlAlchemyNotificationRepository(db_session)),
+        publisher=CompositePublisher(redis_publisher=None),
+        cipher=cipher,
+        hibp=_NoopHibp(),
+    )
+
+    async def _broken_redis(_run_id):
+        raise ConnectionError("redis down")
+
+    with pytest.raises(ConnectionError):
+        await runner.run_source(src.id, trigger="scheduled", report_progress=True, on_run_started=_broken_redis)
+
+    runs, _ = await SqlAlchemyRunRepository(db_session).list_runs(source_id=src.id)
+    assert len(runs) == 1
+    assert runs[0].status == RunStatus.FAILED.value
+    assert runs[0].finished_at is not None
