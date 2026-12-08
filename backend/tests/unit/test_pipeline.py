@@ -831,3 +831,88 @@ async def test_purge_expired_artifacts_job_shortens_in_progress_lease(tmp_path: 
 
     assert purged == 0
     assert (f"{in_progress_key_prefix}purge:2026-12-08:dwmon:jobs", 120_000) in pexpire_calls
+
+
+async def test_interrupted_output_rolls_back_findings_and_checkpoint_for_siem_retry(tmp_path: Path) -> None:
+    import asyncio
+
+    from app.db.models import Base
+
+    engine, factory = create_engine_and_sessionmaker("sqlite+aiosqlite:///:memory:")
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+
+    cipher = FernetPasswordCipher(Fernet.generate_key().decode())
+    async with factory() as session:
+        src = Source(name="out-int-src", kind="fake_out_int", enabled=True, config={}, checkpoint={"cursor": "old"})
+        await SqlAlchemySourceRepository(session).create(src)
+        await session.commit()
+        src_id = src.id
+
+    obs = RawObservation(
+        domain="monitored.example",
+        username="alice@monitored.example",
+        password="SyntheticPassword123!",
+        occurred_date=None,
+        source_label="synthetic:test",
+    )
+    col = _FakeCollector([obs])
+    col.kind = "fake_out_int"
+    reg = CollectorRegistry()
+    reg.register(col)
+
+    class _NoopHibp:
+        async def lookup_password(self, _pw: str) -> int | None:
+            return None
+
+    published: list[str] = []
+    interrupt_first = True
+
+    class _InterruptOncePublisher:
+        async def publish_finding(self, event_type, dto, output_settings) -> None:
+            nonlocal interrupt_first
+            if interrupt_first:
+                interrupt_first = False
+                raise asyncio.CancelledError("worker interrupted at output")
+            published.append(dto.username)
+
+        async def publish_run(self, dto, output_settings) -> None:
+            pass
+
+    pub = _InterruptOncePublisher()
+
+    def _make_runner(session):
+        return PipelineRunner(
+            session=session,
+            registry=reg,
+            sources=SqlAlchemySourceRepository(session),
+            runs=SqlAlchemyRunRepository(session),
+            accounts=SqlAlchemyAccountRepository(session),
+            findings=SqlAlchemyFindingRepository(session),
+            scope_repo=SqlAlchemyScopeRepository(session),
+            retention=ArtifactRetentionService(
+                session, SqlAlchemyArtifactRepository(session), tmp_path / "artifacts", cipher=cipher
+            ),
+            notifications=NotificationService(session, SqlAlchemyNotificationRepository(session)),
+            publisher=pub,
+            cipher=cipher,
+            hibp=_NoopHibp(),
+        )
+
+    async with factory() as session:
+        with pytest.raises(asyncio.CancelledError):
+            await _make_runner(session).run_source(src_id, trigger="scheduled", report_progress=True)
+
+    # First run failed cleanly without stranding finding or advancing checkpoint.
+    async with factory() as session:
+        refreshed = await SqlAlchemySourceRepository(session).get_by_id(src_id)
+        assert refreshed is not None and refreshed.checkpoint == {"cursor": "old"}
+        assert published == []
+
+    # Retry must ingest and publish the SIEM finding.
+    async with factory() as session:
+        retry_run = await _make_runner(session).run_source(src_id, trigger="scheduled", report_progress=True)
+        assert retry_run.status == RunStatus.SUCCEEDED.value
+
+    await engine.dispose()
+    assert published == ["alice@monitored.example"]

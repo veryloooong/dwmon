@@ -134,7 +134,7 @@ export async function streamRunLogs(
   runId: string,
   onLine: (line: RunLogLine) => void,
   signal?: AbortSignal,
-): Promise<void> {
+): Promise<boolean> {
   const token = getStoredToken()
   const resp = await fetch(`/api/v1/runs/${runId}/logs`, {
     headers: { Accept: "text/event-stream", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
@@ -146,7 +146,9 @@ export async function streamRunLogs(
   const reader = resp.body.getReader()
   const decoder = new TextDecoder()
   let buffer = ""
+  let eventName = ""
   let pending: string[] = []
+  let completed = false
   try {
     while (true) {
       const { done, value } = await reader.read()
@@ -156,14 +158,22 @@ export async function streamRunLogs(
       buffer = lines.pop() ?? ""
       for (const raw of lines) {
         const line = raw.replace(/\r$/, "")
-        if (line === "" && pending.length > 0) {
-          onLine(parseRunLog(pending.join("\n")))
+        if (line === "") {
+          if (eventName === "done") {
+            completed = true
+          } else if (pending.length > 0) {
+            onLine(parseRunLog(pending.join("\n")))
+          }
+          eventName = ""
           pending = []
+        } else if (line.startsWith("event:")) {
+          eventName = line.slice(6).trim()
         } else if (line.startsWith("data:")) {
           pending.push(line.slice(5).replace(/^ /, ""))
         }
       }
     }
+    return completed
   } finally {
     await reader.cancel().catch(() => {})
     reader.releaseLock()

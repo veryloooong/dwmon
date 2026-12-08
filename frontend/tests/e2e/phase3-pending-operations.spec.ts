@@ -248,3 +248,64 @@ test("Run detail shows metadata, findings tab, and cancels an active run", async
   await expect(page.getByRole("button", { name: "Cancel run" })).toHaveCount(0)
   expect(api.requests.filter(({ method, path }) => method === "POST" && path === `/runs/${run.id}/cancel`)).toHaveLength(1)
 })
+
+test("interrupted log stream reconnects and captures final events when the run finishes", async ({ page, api }) => {
+  let activeRun = { ...run, status: "running", finished_at: null as string | null, error_summary: null as string | null }
+  let logAttempts = 0
+  api.stub("GET", "/runs", ({ params }) => ({ json: paginated([activeRun], params) }))
+  api.stub("GET", `/runs/${run.id}`, () => ({ json: activeRun }))
+  api.stub("GET", `/runs/${run.id}/logs`, () => {
+    logAttempts += 1
+    if (logAttempts === 1) {
+      activeRun = { ...run, status: "succeeded" }
+      return {
+        contentType: "text/event-stream",
+        body: `data: ${JSON.stringify({ timestamp: run.started_at, stage: "fetch", level: "INFO", message: "Collector started" })}\n\n`,
+      }
+    }
+    return {
+      contentType: "text/event-stream",
+      body: [
+        `data: ${JSON.stringify({ timestamp: run.started_at, stage: "fetch", level: "INFO", message: "Collector started" })}\n\n`,
+        `data: ${JSON.stringify({ timestamp: run.finished_at, stage: "output", level: "INFO", message: "status=succeeded\npublished=3" })}\n\n`,
+        "event: done\n\n",
+      ].join(""),
+    }
+  })
+
+  await visit(page, "Runs")
+  await page.getByRole("link", { name: source.name, exact: true }).click()
+  await page.getByRole("tab", { name: "Logs" }).click()
+
+  await expect(page.getByText(/\[output\] status=succeeded/)).toBeVisible({ timeout: 5000 })
+  expect(logAttempts).toBe(2)
+})
+
+test("transient log stream read error retries while the run is active", async ({ page, api }) => {
+  let activeRun = { ...run, status: "running", finished_at: null as string | null, error_summary: null as string | null }
+  let logAttempts = 0
+  api.stub("GET", "/runs", ({ params }) => ({ json: paginated([activeRun], params) }))
+  api.stub("GET", `/runs/${run.id}`, () => ({ json: activeRun }))
+  api.stub("GET", `/runs/${run.id}/logs`, () => {
+    logAttempts += 1
+    if (logAttempts === 1) {
+      return { status: 502, json: { detail: "Bad gateway" } }
+    }
+    activeRun = { ...run, status: "succeeded" }
+    return {
+      contentType: "text/event-stream",
+      body: [
+        `data: ${JSON.stringify({ timestamp: run.started_at, stage: "fetch", level: "INFO", message: "Collector started" })}\n\n`,
+        `data: ${JSON.stringify({ timestamp: run.finished_at, stage: "output", level: "INFO", message: "status=succeeded\npublished=3" })}\n\n`,
+        "event: done\n\n",
+      ].join(""),
+    }
+  })
+
+  await visit(page, "Runs")
+  await page.getByRole("link", { name: source.name, exact: true }).click()
+  await page.getByRole("tab", { name: "Logs" }).click()
+
+  await expect(page.getByText(/\[output\] status=succeeded/)).toBeVisible({ timeout: 6000 })
+  expect(logAttempts).toBe(2)
+})

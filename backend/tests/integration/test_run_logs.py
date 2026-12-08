@@ -147,3 +147,88 @@ async def test_untrusted_collector_excerpt_is_redacted_at_write(api_app, api_cli
     stages = await api_client.get(f"/api/v1/runs/{response.json()['id']}/stages", headers=headers)
     excerpt = stages.json()[0]["log_excerpt"]
     assert excerpt.splitlines() == ["page=1 cards=2", "[redacted]", "page=2 cards=0"]
+
+
+async def test_legacy_run_error_summary_is_redacted_in_run_responses(api_app, api_client, login_as):
+    headers = await login_as("analyst")
+    async with api_app.state.session_factory() as session:
+        source = Source(name="synthetic-legacy-err-src", kind="web_bs4")
+        session.add(source)
+        await session.flush()
+        legacy_run = PipelineRun(
+            source_id=source.id,
+            trigger="scheduled",
+            status="failed",
+            error_summary="https://secret.example/token=LegacySecretValue123",
+        )
+        safe_run = PipelineRun(
+            source_id=source.id,
+            trigger="scheduled",
+            status="failed",
+            error_summary="Fetch failed: operation timed out",
+        )
+        session.add_all([legacy_run, safe_run])
+        await session.commit()
+
+    detail = await api_client.get(f"/api/v1/runs/{legacy_run.id}", headers=headers)
+    assert detail.status_code == 200
+    assert "LegacySecretValue123" not in detail.text
+    assert detail.json()["error_summary"] == "[redacted]"
+
+    listing = await api_client.get(f"/api/v1/runs?source_id={source.id}", headers=headers)
+    assert listing.status_code == 200
+    assert "LegacySecretValue123" not in listing.text
+    by_id = {item["id"]: item for item in listing.json()["items"]}
+    assert by_id[str(legacy_run.id)]["error_summary"] == "[redacted]"
+    assert by_id[str(safe_run.id)]["error_summary"] == "Fetch failed: operation timed out"
+
+
+async def test_active_run_streams_completed_stages_and_classifies_ingest_errors(api_app):
+    from app.api.run_logs import run_log_events
+
+    async with api_app.state.session_factory() as session:
+        source = Source(name="synthetic-stage-stream-src", kind="web_bs4")
+        session.add(source)
+        await session.flush()
+        run = PipelineRun(source_id=source.id, trigger="scheduled", status="running")
+        session.add(run)
+        await session.flush()
+        session.add_all([
+            RunStage(run_id=run.id, stage="fetch", status="succeeded", log_excerpt="artifacts=0 raw_observations=3"),
+            RunStage(run_id=run.id, stage="process", status="succeeded", log_excerpt="accepted=3 rejected=0"),
+            RunStage(
+                run_id=run.id,
+                stage="ingest",
+                status="succeeded",
+                metrics={"new_rows": 1, "dupes": 0, "p1_candidates": 0, "ingest_errors": 2},
+                log_excerpt="new_rows=1 dupes=0 p1_candidates=0 errors=2",
+            ),
+            RunStage(run_id=run.id, stage="output", status="running", log_excerpt=""),
+        ])
+        await session.commit()
+        run_id = run.id
+
+    stream = run_log_events(api_app.state.session_factory, run_id)
+    received = []
+    try:
+        for _ in range(4):
+            chunk = await asyncio.wait_for(anext(stream), 3)
+            if chunk.startswith("data: "):
+                received.append(json.loads(chunk[6:]))
+    finally:
+        await stream.aclose()
+
+    stages = {ev["stage"]: ev for ev in received if ev["message"].startswith("status=")}
+    assert set(stages.keys()) == {"fetch", "process", "ingest"}
+    assert stages["fetch"]["level"] == "INFO"
+    assert stages["process"]["level"] == "INFO"
+    assert stages["ingest"]["level"] == "ERROR"
+    assert "errors=2" in stages["ingest"]["message"]
+
+
+async def test_telegram_dry_run_preserves_candidate_preview_in_fetch_excerpt():
+    from app.domain.run_logs import ProgressCode, redact_stage_excerpt
+
+    line = ProgressCode.PREVIEW_FILE.format(item=42, size=2048)[1]
+    assert line == "Found candidate message 42 (2048 bytes)"
+    assert redact_stage_excerpt(line) == line

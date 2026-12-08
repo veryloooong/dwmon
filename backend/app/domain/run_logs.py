@@ -48,6 +48,7 @@ _COUNT = (
 )
 _SAFE_EXCERPT = re.compile(
     rf"[ \t]*(?:(?:(?:REST source|scripted|secretline|Telegram) )?{_COUNT}(?: {_COUNT})*|"
+    r"Found candidate message [0-9]+ \([0-9]+ bytes\)|"
     r"parsed [0-9]+ observations|Skipped due to fetch failure|Run interrupted before completion|"
     r"Cancelled by operator|"
     r"Fetch failed: (?:operation timed out|upstream HTTP [1-5][0-9]{2}|network request failed|"

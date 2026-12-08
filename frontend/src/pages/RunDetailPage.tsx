@@ -4,7 +4,7 @@ import { Button, Group, NativeSelect, Stack, Tabs, Text, TextInput, Title } from
 import { ArrowLeft, Copy, Download, ExternalLink, RotateCw, Square } from "lucide-react"
 import { Link, useNavigate, useParams } from "react-router-dom"
 
-import { apiFetch, streamRunLogs, type RunLogLine } from "../api/client"
+import { ApiError, apiFetch, streamRunLogs, type RunLogLine } from "../api/client"
 import type { FindingOut, Paginated, PipelineRunOut, RunStageOut, SourceOut } from "../api/types"
 import { useAuth } from "../auth/AuthContext"
 import { SeverityPill, StatusPill } from "../components/SeverityPill"
@@ -75,26 +75,112 @@ export function RunDetailPage() {
   useEffect(() => {
     if (activeTab !== "logs" || !runId) return
     const controller = new AbortController()
+    const sleepAbortable = (ms: number) =>
+      new Promise<void>((resolve) => {
+        const timer = window.setTimeout(resolve, ms)
+        controller.signal.addEventListener(
+          "abort",
+          () => {
+            window.clearTimeout(timer)
+            resolve()
+          },
+          { once: true },
+        )
+      })
+
     setLogLines([])
     setLogFinished(false)
     setLogError(null)
-    void streamRunLogs(
-      runId,
-      (line) => {
-        if (!controller.signal.aborted) setLogLines((prev) => [...prev, line])
-      },
-      controller.signal,
-    ).then(() => {
-      if (!controller.signal.aborted) {
+
+    void (async () => {
+      const cached = queryClient.getQueryData<PipelineRunOut>(["run", runId])
+      let sawActive = cached?.status === "running" || cached?.status === "queued"
+      let didTerminalSync = false
+      let consecutiveErrors = 0
+
+      while (!controller.signal.aborted) {
+        const attemptLines: RunLogLine[] = []
+        let completed = false
+        let streamErr: unknown = null
+        try {
+          completed = await streamRunLogs(
+            runId,
+            (line) => {
+              if (controller.signal.aborted) return
+              consecutiveErrors = 0
+              setLogError(null)
+              attemptLines.push(line)
+              setLogLines((prev) => (attemptLines.length >= prev.length ? [...attemptLines] : prev))
+            },
+            controller.signal,
+          )
+        } catch (err) {
+          if (controller.signal.aborted) return
+          if (err instanceof ApiError && err.status >= 400 && err.status < 500) {
+            setLogError(err.message)
+            return
+          }
+          streamErr = err
+          consecutiveErrors += 1
+        }
+
+        if (controller.signal.aborted) return
+        if (attemptLines.length > 0) {
+          setLogLines((prev) => (attemptLines.length >= prev.length ? attemptLines : prev))
+        }
+
+        if (completed) {
+          setLogError(null)
+          setLogFinished(true)
+          void queryClient.invalidateQueries({ queryKey: ["run", runId] })
+          void queryClient.invalidateQueries({ queryKey: ["run-stages", runId] })
+          return
+        }
+
+        let latestStatus: string | undefined
+        try {
+          const latest = await apiFetch<PipelineRunOut>(`/runs/${runId}`)
+          if (controller.signal.aborted) return
+          queryClient.setQueryData(["run", runId], latest)
+          void queryClient.invalidateQueries({ queryKey: ["run-stages", runId] })
+          latestStatus = latest.status
+        } catch {
+          void queryClient.invalidateQueries({ queryKey: ["run", runId] })
+          void queryClient.invalidateQueries({ queryKey: ["run-stages", runId] })
+          if (streamErr !== null) {
+            setLogError(streamErr instanceof Error ? streamErr.message : "Failed to stream logs")
+          } else {
+            setLogFinished(true)
+          }
+          return
+        }
+
+        const stillActive = latestStatus === "running" || latestStatus === "queued"
+        if (stillActive) {
+          sawActive = true
+          if (streamErr !== null && consecutiveErrors >= 5) {
+            setLogError(streamErr instanceof Error ? streamErr.message : "Failed to stream logs")
+            return
+          }
+          await sleepAbortable(1_500)
+          continue
+        }
+
+        if ((sawActive || streamErr !== null) && !didTerminalSync) {
+          didTerminalSync = true
+          continue
+        }
+
+        if (streamErr !== null) {
+          setLogError(streamErr instanceof Error ? streamErr.message : "Failed to stream logs")
+          return
+        }
+
         setLogFinished(true)
-        void queryClient.invalidateQueries({ queryKey: ["run", runId] })
-        void queryClient.invalidateQueries({ queryKey: ["run-stages", runId] })
+        return
       }
-    }).catch((err) => {
-      if (!controller.signal.aborted) {
-        setLogError(err instanceof Error ? err.message : "Failed to stream logs")
-      }
-    })
+    })()
+
     return () => controller.abort()
   }, [activeTab, queryClient, runId])
 

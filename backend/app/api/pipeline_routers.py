@@ -152,6 +152,11 @@ class PipelineRunOut(BaseModel):
     metrics: dict[str, Any]
     error_summary: str | None
 
+    @field_validator("error_summary")
+    @classmethod
+    def redact_error_summary(cls, value: str | None) -> str | None:
+        return redact_stage_excerpt(value) if value is not None else None
+
 
 class PaginatedRunsOut(BaseModel):
     items: list[PipelineRunOut]
@@ -495,7 +500,7 @@ async def cancel_run(
     prev_status = run.status
     run.status = RunStatus.CANCELLED.value
     run.finished_at = now
-    run.error_summary = f"Cancelled by {user.username}"
+    run.error_summary = "Cancelled by operator"
     for stage in await run_repo.list_stages(run_id):
         if stage.status in {StageStatus.RUNNING.value, StageStatus.PENDING.value}:
             stage.status = StageStatus.CANCELLED.value

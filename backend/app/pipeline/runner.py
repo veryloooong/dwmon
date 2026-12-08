@@ -127,7 +127,9 @@ class PipelineRunner:
             if on_run_started is not None:
                 await on_run_started(run_id)
             report = self._collector_progress(run_id) if report_progress and self._run_logs is not None else None
-            result = await self._execute(source, run, fetch_stage, rule, cfg, dry_run, report)
+            result = await self._execute(
+                source, run, fetch_stage, rule, cfg, dry_run, report, publish_progress=report_progress and not dry_run
+            )
             if report_progress:
                 await self._session.commit()
             return result
@@ -177,7 +179,7 @@ class PipelineRunner:
 
     async def _execute(
         self, source: Source, run: PipelineRun, fetch_stage: RunStage, rule: ScopeRule, cfg: dict[str, Any], dry_run: bool,
-        report: Callable[[str, str], Awaitable[None]] | None,
+        report: Callable[[str, str], Awaitable[None]] | None, *, publish_progress: bool = False,
     ) -> PipelineRun:
         scope = CollectionScope(tuple(rule.company_domains), tuple(rule.exclusion_patterns), report)
 
@@ -228,6 +230,8 @@ class PipelineRunner:
 
         # Stage 2: PROCESS
         proc_stage = await self._start_stage(run.id, StageName.PROCESS)
+        if publish_progress:
+            await self._session.commit()
         accepted: list[tuple[RawObservation, str, str | None, str]] = []
         rejected = 0
         for obs in col_res.observations:
@@ -251,6 +255,8 @@ class PipelineRunner:
 
         # Stage 3: INGEST
         ing_stage = await self._start_stage(run.id, StageName.INGEST)
+        if publish_progress:
+            await self._session.commit()
         created_findings: list[Finding] = []
         dupes = 0
         p1_count = 0

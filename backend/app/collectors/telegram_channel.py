@@ -246,6 +246,7 @@ class TelegramChannelCollector:
         done_ids = set(seen_list)
 
         observations: list[RawObservation] = []
+        preview_logs: list[str] = []
         candidates = 0
         filtered = 0
         oversized = 0
@@ -303,6 +304,7 @@ class TelegramChannelCollector:
                     if dry_run:
                         candidates += 1
                         await scope.report(ProgressCode.PREVIEW_FILE, item=msg.id, size=doc_size)
+                        preview_logs.append(ProgressCode.PREVIEW_FILE.format(item=int(msg.id), size=doc_size)[1])
                         continue
 
                     dl_dir = scratch_dir / "tg_dl"
@@ -342,7 +344,7 @@ class TelegramChannelCollector:
         return CollectorResult(
             observations=observations,
             updated_checkpoint=updated_cp,
-            logs=[f"Telegram downloaded={downloaded} filtered={filtered} oversized={oversized}"],
+            logs=[f"Telegram downloaded={downloaded} filtered={filtered} oversized={oversized}", *preview_logs],
             metrics={
                 "candidates": candidates if dry_run else downloaded,
                 "downloaded": downloaded,
