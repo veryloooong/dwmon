@@ -1,9 +1,11 @@
-from asyncio import CancelledError
+import logging
+from asyncio import CancelledError, Lock
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.collectors.base import CollectionScope, CollectorRegistry, CollectorResult, RawObservation
@@ -28,12 +30,14 @@ from app.domain.enums import (
     StageStatus,
     VerificationStatus,
 )
+from app.domain.run_logs import ProgressCode, redact_stage_excerpt
 from app.enrichers.hibp import EnricherPlugin
 from app.publishers.mappers import FindingEventDTO, RunEventDTO
 from app.publishers.sinks import EventPublisher
 from app.repositories.protocols import (
     AccountRepository,
     FindingRepository,
+    RunLogRepository,
     RunRepository,
     ScopeRepository,
     SourceRepository,
@@ -41,6 +45,10 @@ from app.repositories.protocols import (
 from app.security.crypto import PasswordCipher
 from app.services.notification_service import NotificationService
 from app.services.retention_service import ArtifactRetentionService
+from app.services.run_log_failures import safe_failure
+
+_logger = logging.getLogger(__name__)
+_MAX_PROGRESS_EVENTS = 2_000
 
 _SEVERITY_RANK = {
     Severity.P1_CONFIRMED.value: 5,
@@ -68,6 +76,7 @@ class PipelineRunner:
         publisher: EventPublisher,
         cipher: PasswordCipher,
         hibp: EnricherPlugin,
+        run_logs: RunLogRepository | None = None,
     ) -> None:
         self._session = session
         self._registry = registry
@@ -81,6 +90,7 @@ class PipelineRunner:
         self._publisher = publisher
         self._cipher = cipher
         self._hibp = hibp
+        self._run_logs = run_logs
 
     async def run_source(
         self,
@@ -116,7 +126,8 @@ class PipelineRunner:
         try:
             if on_run_started is not None:
                 await on_run_started(run_id)
-            result = await self._execute(source, run, fetch_stage, rule, cfg, dry_run)
+            report = self._collector_progress(run_id) if report_progress and self._run_logs is not None else None
+            result = await self._execute(source, run, fetch_stage, rule, cfg, dry_run, report)
             if report_progress:
                 await self._session.commit()
             return result
@@ -125,6 +136,28 @@ class PipelineRunner:
                 await self._session.rollback()
                 await self._fail_interrupted_run(run_id)
             raise
+
+    def _collector_progress(self, run_id: UUID) -> Callable[[str, str], Awaitable[None]]:
+        repository = self._run_logs
+        assert repository is not None
+        reported = 0
+        lock = Lock()
+
+        async def report(level: str, message: str) -> None:
+            nonlocal reported
+            async with lock:
+                if reported > _MAX_PROGRESS_EVENTS:
+                    return
+                if reported == _MAX_PROGRESS_EVENTS:
+                    level, message = ProgressCode.PROGRESS_LIMIT.format(count=reported)
+                reported += 1
+                try:
+                    await repository.append(run_id, level, message)
+                except SQLAlchemyError:
+                    reported = _MAX_PROGRESS_EVENTS + 1
+                    _logger.warning("Collector progress logging unavailable for run %s", run_id)
+
+        return report
 
     async def _fail_interrupted_run(self, run_id: UUID) -> None:
         run = await self._runs.get_run(run_id)
@@ -144,8 +177,9 @@ class PipelineRunner:
 
     async def _execute(
         self, source: Source, run: PipelineRun, fetch_stage: RunStage, rule: ScopeRule, cfg: dict[str, Any], dry_run: bool,
+        report: Callable[[str, str], Awaitable[None]] | None,
     ) -> PipelineRun:
-        scope = CollectionScope(tuple(rule.company_domains), tuple(rule.exclusion_patterns))
+        scope = CollectionScope(tuple(rule.company_domains), tuple(rule.exclusion_patterns), report)
 
         # Stage 1: FETCH
         try:
@@ -168,22 +202,25 @@ class PipelineRunner:
                 fetch_stage,
                 StageStatus.SUCCEEDED,
                 metrics={"artifacts": len(col_res.artifacts), "raw_observations": len(col_res.observations)},
-                log_excerpt="\n".join(col_res.logs),
+                log_excerpt="\n".join(col_res.logs) or (
+                    f"artifacts={len(col_res.artifacts)} raw_observations={len(col_res.observations)}"
+                ),
             )
         except Exception as exc:
             if await self._is_cancelled(run):
                 return run
-            await self._finish_stage(fetch_stage, StageStatus.FAILED, {}, f"{type(exc).__name__}: {exc}")
+            failure = f"Fetch failed: {safe_failure(exc)}"
+            await self._finish_stage(fetch_stage, StageStatus.FAILED, {}, failure)
             for st_name in (StageName.PROCESS, StageName.INGEST, StageName.OUTPUT):
                 st = await self._start_stage(run.id, st_name)
                 await self._finish_stage(st, StageStatus.SKIPPED, {}, "Skipped due to fetch failure")
             run.status = RunStatus.FAILED.value
             run.finished_at = datetime.now(UTC)
-            run.error_summary = f"fetch failed: {exc}"
+            run.error_summary = failure
             await self._notifications.notify(
                 level="error",
                 title=f"Source {source.name} fetch failed",
-                body=str(exc),
+                body=failure,
                 run_id=run.id,
             )
             await self._session.flush()
@@ -382,7 +419,7 @@ class PipelineRunner:
                     await self._publisher.publish_finding("dwmon.finding.created", dto, rule.output_settings)
                     published_count += 1
                 except Exception as exc:
-                    output_errors.append(str(exc))
+                    output_errors.append(safe_failure(exc, output=True))
 
             run_status_for_event = (
                 RunStatus.PARTIAL.value if (output_errors or ingest_errors) else RunStatus.SUCCEEDED.value
@@ -398,7 +435,7 @@ class PipelineRunner:
                     rule.output_settings,
                 )
             except Exception as exc:
-                output_errors.append(str(exc))
+                output_errors.append(safe_failure(exc, output=True))
 
         if output_errors:
             summary = f"output failed ({len(output_errors)} errors): {output_errors[0]}"
@@ -447,5 +484,5 @@ class PipelineRunner:
         stage.status = status.value
         stage.finished_at = datetime.now(UTC)
         stage.metrics = metrics
-        stage.log_excerpt = log_excerpt
+        stage.log_excerpt = redact_stage_excerpt(log_excerpt)
         await self._session.flush()

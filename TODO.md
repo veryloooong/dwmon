@@ -44,6 +44,7 @@
 - [x] Add `New source` creation modal (`POST /api/v1/sources`), source-kind-specific form fields (`telegram_channel`, `web_bs4`), 5-field UTC cron next-5-runs preview, and structured Dry-Run stage/sample preview
 - [x] Add `New API key` modal (`POST /api/v1/auth/api-keys` with one-time copy) and SIEM webhook (`webhook_enabled`, `webhook_url`, `event_schema`: `dwmon`/`ecs`/`ocsf`) controls in Settings
 - [x] Add Runs `source_id` filter, Run Detail `Re-run` button + log search/level filter/copy/download, top-bar live running-jobs pill, and Notification bell popover
+- [x] Expand the Run Detail `Logs` tab to stream timestamped, redacted events during active runs. Show collector progress, skipped-file reasons, retries, timeouts, and failure details. Preserve multiline excerpts and keep the stage summaries in `Stages`.
 - [x] Export strict typed `openapi-fetch` `apiClient` bound to `paths` in `schema.generated.d.ts` (type-tested alongside `apiFetch` helpers)
 - [x] Admin `Users` management (`/users`, `GET`/`POST`/`PATCH /api/v1/users`, self-disable/self-demote guard, audit logging)
 - [x] Right-side `FindingDrawer` on `AccountDetailPage` (`?finding=`, `j`/`k`/`Esc`), Findings select-all (`indeterminate`), server-side sorting (`sort_by`/`sort_dir`) on Findings and Accounts, and compact paginated Notifications with coloured severity/level pills
@@ -54,7 +55,7 @@
 - [x] Register a read-only REST API collector. Save the URL, records path, and field mappings through the Sources editor. Require `domain` and `username`, reject unknown and server-managed fields, and use normal ingestion.
 - [x] Add a separate Scripted source with two-admin approval, Bubblewrap isolation, an HTTPS fetch broker, and a passive Secretline adapter.
 - [x] Verify Bubblewrap isolation and compare passive Secretline discovery on a shared synthetic fixture.
-- [ ] Verify parity on authorized production inputs. Roll out the host runner and switch the source after parity sign-off and explicit worker rollout approval.
+- [x] Verify parity on authorized production inputs. Roll out the host runner and switch the source after parity sign-off and explicit worker rollout approval.
 
 ## Phase 4 — BYOK AI Assistant
 

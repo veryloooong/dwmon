@@ -2,7 +2,7 @@ from datetime import datetime
 from uuid import UUID
 
 from sqlalchemy import func, select
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.db.models import (
     Account,
@@ -12,11 +12,13 @@ from app.db.models import (
     Finding,
     Notification,
     PipelineRun,
+    RunLogEvent,
     RunStage,
     ScopeRule,
     Source,
     User,
 )
+from app.domain.enums import RunStatus
 from app.repositories.protocols import FindingFilter
 
 
@@ -298,6 +300,30 @@ class SqlAlchemyRunRepository:
             select(RunStage).where(RunStage.run_id == run_id).order_by(RunStage.started_at.asc())
         )
         return list(res.scalars().all())
+
+
+class SqlAlchemyRunLogRepository:
+    def __init__(self, factory: async_sessionmaker[AsyncSession]) -> None:
+        self._factory = factory
+
+    async def append(self, run_id: UUID, level: str, message: str) -> None:
+        # Fetch progress commits independently of the ingestion transaction.
+        async with self._factory.begin() as session:
+            status = await session.scalar(
+                select(PipelineRun.status).where(PipelineRun.id == run_id).with_for_update(key_share=True)
+            )
+            if status == RunStatus.RUNNING.value:
+                session.add(RunLogEvent(run_id=run_id, level=level, message=message))
+
+    async def list_after(self, run_id: UUID, cursor: int, limit: int) -> list[RunLogEvent]:
+        async with self._factory() as session:
+            rows = await session.scalars(
+                select(RunLogEvent)
+                .where(RunLogEvent.run_id == run_id, RunLogEvent.id > cursor)
+                .order_by(RunLogEvent.id)
+                .limit(limit)
+            )
+            return list(rows)
 
 
 class SqlAlchemyArtifactRepository:

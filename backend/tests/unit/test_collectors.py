@@ -1,5 +1,7 @@
+import asyncio
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from subprocess import TimeoutExpired
 from types import SimpleNamespace
 from typing import Any
 
@@ -240,6 +242,46 @@ async def test_secretline_scans_and_filters_with_configured_scope(tmp_path: Path
     assert [obs.username for obs in result.observations] == ["match@subsidiary.test", "remote@subsidiary.test"]
 
 
+async def test_secretline_reports_mirror_timeout_and_retry(tmp_path: Path, monkeypatch) -> None:
+    base_url = "https://secretline.test"
+    opener = _FakeSecretlineOpener({
+        f"{base_url}/?page=1": '<div class="file-item" data-file-id="fixture"><a class="view-file-btn">Free</a></div>',
+        f"{base_url}/file/fixture": (
+            '<a href="https://mega.nz/file/abcdefgh">First mirror</a>'
+            '<a href="https://pixeldrain.com/u/abcd1234">Second mirror</a>'
+        ),
+    })
+    collector = SecretlineCollector(opener_factory=lambda *_args: opener)
+    monkeypatch.setattr("app.collectors.custom.secretline.validate_outbound_url", lambda url, **_: url)
+    monkeypatch.setattr(
+        "app.collectors.custom.secretline.resolve_pinned_outbound_url",
+        lambda url, **_: (url, "pixeldrain.com", 443, "192.0.2.1"),
+    )
+    events = []
+
+    async def report(level, message):
+        events.append((level, message))
+
+    def download(args, **options):
+        if args[0] == "megadl":
+            raise TimeoutExpired(args, options["timeout"])
+        assert ("WARN", "Download attempt for file 1 timed out") in events
+        assert ("WARN", "Retrying file 1 with another mirror") in events
+        _write_scope_fixture(Path(args[args.index("-o") + 1]))
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr("app.collectors.custom.secretline.subprocess.run", download)
+    monkeypatch.setattr("app.collectors.custom.secretline.scan_scope_lines", lambda path, *_: path.read_text().splitlines())
+    result = await collector.collect(
+        config={"base_url": base_url, "scratch_dir": str(tmp_path), "item_delay_sec": 0},
+        checkpoint={},
+        scope=CollectionScope(CUSTOM_SCOPE.company_domains, CUSTOM_SCOPE.exclusion_patterns, report),
+    )
+
+    assert result.metrics["scanned"] == 1
+    assert any("Scanned file 1" in message for _, message in events)
+
+
 def test_telegram_extract_and_scan_filters_scope_and_cleans_up(tmp_path: Path) -> None:
     # The second line mentions the company only in the password field.
     target = tmp_path / "drop.txt"
@@ -347,6 +389,45 @@ async def test_telegram_collect_dry_run_with_mock_client(tmp_path: Path) -> None
     assert res.metrics["oversized"] == 1
     assert fake_client.downloaded == []
     assert fake_client.disconnected is True
+
+
+async def test_telegram_reports_a_transfer_retry_during_the_download(tmp_path: Path, monkeypatch) -> None:
+    (tmp_path / "tg.session").write_bytes(b"synthetic session placeholder")
+    retry_seen = asyncio.Event()
+    events = []
+    message = SimpleNamespace(
+        id=777,
+        date=datetime.now(UTC),
+        document=SimpleNamespace(size=100, attributes=[SimpleNamespace(file_name="fixture.txt")]),
+        raw_text="",
+    )
+
+    class RetryingClient(_FakeTelethonClient):
+        def __init__(self, *_args, base_logger=None):
+            super().__init__([message])
+            self.base_logger = base_logger
+
+        async def download_media(self, msg, file, progress_callback=None):
+            logger = self.base_logger.getChild("client.downloads")
+            logger.info("Got timeout while downloading file, retrying once")
+            logger.warning("SyntheticSensitiveLogValue")
+            await asyncio.wait_for(retry_seen.wait(), 2)
+            Path(file).write_text("", encoding="utf-8")
+
+    async def report(level, text):
+        events.append((level, text))
+        if "Retrying." in text:
+            retry_seen.set()
+
+    monkeypatch.setattr("telethon.TelegramClient", RetryingClient)
+    result = await TelegramChannelCollector().collect(
+        config={"api_id": 123, "api_hash": "fixture", "session_path": str(tmp_path / "tg"), "scratch_dir": str(tmp_path)},
+        checkpoint={},
+        scope=CollectionScope(DEFAULT_SCOPE.company_domains, DEFAULT_SCOPE.exclusion_patterns, report),
+    )
+    assert result.metrics["downloaded"] == 1
+    assert ("WARN", "Telegram download timed out. Retrying.") in events
+    assert all("SyntheticSensitiveLogValue" not in text for _, text in events)
 
 
 async def test_telegram_collect_filters_excluded_filename_keywords(tmp_path: Path) -> None:

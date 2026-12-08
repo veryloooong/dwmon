@@ -1,4 +1,3 @@
-import asyncio
 import time
 from datetime import UTC, datetime
 from hashlib import sha256
@@ -15,12 +14,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.bounded_upload import MAX_UPLOAD_REQUEST_BYTES, BoundedUploadRoute
 from app.api.deps import get_app_settings, get_cipher, get_session, require_roles
+from app.api.run_logs import run_log_events
 from app.collectors.base import CollectorRegistry, validate_rg_pattern
 from app.collectors.manual_upload import ManualUploadCollector
 from app.collectors.rest_api import RestSourceConfig
 from app.config import Settings
 from app.db.models import AuditEvent, Source, User
 from app.domain.enums import Role, RunStatus, SourceKind, StageStatus
+from app.domain.run_logs import redact_stage_excerpt
 from app.enrichers.hibp import HibpRangeEnricher
 from app.pipeline.runner import PipelineRunner
 from app.publishers.sinks import CompositePublisher, RedisStreamPublisher, WebhookPublisher
@@ -30,6 +31,7 @@ from app.repositories.sqlalchemy import (
     SqlAlchemyAuditRepository,
     SqlAlchemyFindingRepository,
     SqlAlchemyNotificationRepository,
+    SqlAlchemyRunLogRepository,
     SqlAlchemyRunRepository,
     SqlAlchemyScopeRepository,
     SqlAlchemySourceRepository,
@@ -133,6 +135,11 @@ class RunStageOut(BaseModel):
     metrics: dict[str, Any]
     log_excerpt: str | None
 
+    @field_validator("log_excerpt")
+    @classmethod
+    def redact_excerpt(cls, value: str | None) -> str | None:
+        return redact_stage_excerpt(value) if value is not None else None
+
 
 class PipelineRunOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
@@ -199,6 +206,7 @@ def _build_runner(
         publisher=publisher,
         cipher=cipher,
         hibp=HibpRangeEnricher(),
+        run_logs=SqlAlchemyRunLogRepository(request.app.state.session_factory),
     )
 
 
@@ -492,11 +500,8 @@ async def cancel_run(
         if stage.status in {StageStatus.RUNNING.value, StageStatus.PENDING.value}:
             stage.status = StageStatus.CANCELLED.value
             stage.finished_at = now
-            stage.log_excerpt = (
-                f"{stage.log_excerpt}\nCancelled by {user.username}".strip()
-                if stage.log_excerpt
-                else f"Cancelled by {user.username}"
-            )
+            excerpt = redact_stage_excerpt(stage.log_excerpt or "")
+            stage.log_excerpt = f"{excerpt}\nCancelled by operator" if excerpt else "Cancelled by operator"
     await SqlAlchemyAuditRepository(session).add(
         AuditEvent(
             actor=user.username,
@@ -529,25 +534,28 @@ async def list_run_stages(
     return [RunStageOut.model_validate(s) for s in stages]
 
 
-@pipeline_router.get("/runs/{run_id}/logs")
+@pipeline_router.get(
+    "/runs/{run_id}/logs",
+    response_class=StreamingResponse,
+    responses={200: {
+        "description": "Timestamped run events with JSON data frames containing stage, level, and message.",
+        "content": {"text/event-stream": {"schema": {"type": "string"}}},
+    }},
+)
 async def stream_run_logs(
     run_id: UUID,
+    request: Request,
     _user: User = Depends(require_roles(Role.ADMIN, Role.ANALYST, scope=("findings:read", "admin"))),
     session: AsyncSession = Depends(get_session),
 ) -> StreamingResponse:
-    run_repo = SqlAlchemyRunRepository(session)
-    run = await run_repo.get_run(run_id)
-    if run is None:
+    if await SqlAlchemyRunRepository(session).get_run(run_id) is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found")
-    stages = await run_repo.list_stages(run_id)
-
-    async def _gen():
-        for st in stages:
-            line = f"[{st.stage}] status={st.status} {st.log_excerpt or ''}".strip()
-            yield f"data: {line}\n\n"
-            await asyncio.sleep(0)
-
-    return StreamingResponse(_gen(), media_type="text/event-stream")
+    await session.rollback()
+    return StreamingResponse(
+        run_log_events(request.app.state.session_factory, run_id),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+    )
 
 
 @pipeline_router.get("/notifications", response_model=PaginatedNotificationsOut)

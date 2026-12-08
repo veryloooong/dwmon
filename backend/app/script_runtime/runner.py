@@ -193,10 +193,10 @@ class HostRunner:
                     await write_frame(
                         writer, {"status": "done", "skipped": skipped, "items": reported_items, "ignored": ignored}
                     )
-        except Exception:
+        except Exception as exc:
             with suppress(OSError, TimeoutError):
                 async with asyncio.timeout(2):
-                    await write_frame(writer, {"status": "failed"})
+                    await write_frame(writer, {"status": "timeout" if isinstance(exc, TimeoutError) else "failed"})
         finally:
             writer.close()
             with suppress(OSError, TimeoutError):

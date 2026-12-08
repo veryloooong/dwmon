@@ -25,6 +25,7 @@ from app.collectors.base import (
 )
 from app.config import get_settings
 from app.domain.classifiers import matches_scope_target
+from app.domain.run_logs import ProgressCode
 from app.security.ssrf import resolve_pinned_outbound_url, validate_outbound_url, validate_outbound_url_syntax
 
 _BASE_URL = "https://secretline.top"
@@ -47,7 +48,7 @@ class SecretlineCollector:
         downloader: Callable[[dict[str, str], Path, int], bool] | None = None,
     ) -> None:
         self._opener_factory = opener_factory or self._build_authenticated_opener
-        self._downloader = downloader or self._download_file
+        self._downloader = downloader
 
     @staticmethod
     def solve_captcha(page_html: str) -> tuple[str, str]:
@@ -201,7 +202,12 @@ class SecretlineCollector:
         return opener
 
     @staticmethod
-    def _download_file(mirrors: dict[str, str], dest: Path, max_bytes: int) -> bool:
+    def _download_file(
+        mirrors: dict[str, str],
+        dest: Path,
+        max_bytes: int,
+        report: Callable[[ProgressCode], None] | None = None,
+    ) -> bool:
         curl_flags = [
             "curl",
             "-sSf",
@@ -216,7 +222,20 @@ class SecretlineCollector:
             "--max-filesize",
             str(max_bytes),
         ]
+        attempted = False
+
+        def start_mirror() -> None:
+            nonlocal attempted
+            if attempted and report is not None:
+                report(ProgressCode.MIRROR_RETRY)
+            attempted = True
+
+        def report_timeout() -> None:
+            if report is not None:
+                report(ProgressCode.MIRROR_TIMEOUT)
+
         if "mediafire" in mirrors:
+            start_mirror()
             try:
                 mf_url, mf_host, mf_port, mf_ip = resolve_pinned_outbound_url(
                     mirrors["mediafire"], require_https=True, allowed_hosts=_ALLOWED_MEDIAFIRE_HOSTS
@@ -238,6 +257,8 @@ class SecretlineCollector:
                     text=True,
                     timeout=35,
                 )
+                if mf.returncode == 28:  # curl operation timeout
+                    report_timeout()
                 m = re.search(r'href="(https://download[^"]+)"', mf.stdout)
                 if m:
                     dl_parsed = urllib.parse.urlsplit(m.group(1))
@@ -252,10 +273,15 @@ class SecretlineCollector:
                         )
                         if r.returncode == 0 and dest.exists() and dest.stat().st_size > 0:
                             return True
-            except (subprocess.TimeoutExpired, ValueError):
+                        if r.returncode == 28:
+                            report_timeout()
+            except subprocess.TimeoutExpired:
+                report_timeout()
+            except ValueError:
                 pass
             dest.unlink(missing_ok=True)
         if "mega" in mirrors:
+            start_mirror()
             try:
                 mega_url = validate_outbound_url(
                     mirrors["mega"], require_https=True, allowed_hosts=_ALLOWED_MEGA_HOSTS
@@ -268,10 +294,13 @@ class SecretlineCollector:
                 )
                 if r.returncode == 0 and dest.exists() and dest.stat().st_size > 0:
                     return True
-            except (subprocess.TimeoutExpired, ValueError):
+            except subprocess.TimeoutExpired:
+                report_timeout()
+            except ValueError:
                 pass
             dest.unlink(missing_ok=True)
         if "pixeldrain" in mirrors:
+            start_mirror()
             try:
                 pd_url, pd_host, pd_port, pd_ip = resolve_pinned_outbound_url(
                     mirrors["pixeldrain"], require_https=True, allowed_hosts=_ALLOWED_PIXELDRAIN_HOSTS
@@ -284,7 +313,11 @@ class SecretlineCollector:
                 )
                 if r.returncode == 0 and dest.exists() and dest.stat().st_size > 0:
                     return True
-            except (subprocess.TimeoutExpired, ValueError):
+                if r.returncode == 28:
+                    report_timeout()
+            except subprocess.TimeoutExpired:
+                report_timeout()
+            except ValueError:
                 pass
             dest.unlink(missing_ok=True)
         return False
@@ -295,6 +328,7 @@ class SecretlineCollector:
         checkpoint: dict[str, Any],
         dry_run: bool,
         scope: CollectionScope,
+        report: Callable[..., None],
     ) -> CollectorResult:
         raw_base = str(config.get("base_url") or _BASE_URL).rstrip("/")
         if self._opener_factory is self._build_authenticated_opener:
@@ -316,21 +350,19 @@ class SecretlineCollector:
         items: dict[str, dict[str, Any]] = {}
         page, max_page = 1, 1
         while page <= max_page:
+            report(ProgressCode.FETCH_PAGE, item=page)
             if page > 1 and page_delay > 0:
                 time.sleep(page_delay)
-            try:
-                resp = opener.open(f"{base_url}/?page={page}", timeout=20)
-            except urllib.error.HTTPError as exc:
-                if exc.code == 429:
-                    raise RuntimeError(f"HTTP 429 on index page {page}") from exc
-                raise
+            url = f"{base_url}/?page={page}"
+            resp = opener.open(url, timeout=20)
             if getattr(resp, "status", 200) == 429:
-                raise RuntimeError(f"HTTP 429 on index page {page}")
+                raise urllib.error.HTTPError(url, 429, "Upstream rate limit", None, None)
             rows, seen_max = self.parse_index_page(resp.read().decode("utf-8", "ignore"), page=page)
             max_page = max(max_page, seen_max)
             for row in rows:
                 if row["file_id"]:
                     items.setdefault(row["file_id"], row)
+            report(ProgressCode.PARSED_PAGE, item=page, count=len(rows))
             page += 1
 
         targets = [v for fid, v in items.items() if fid not in known_ids and not v["is_vip"]]
@@ -341,7 +373,7 @@ class SecretlineCollector:
             return CollectorResult(
                 observations=[],
                 updated_checkpoint=None if dry_run else {"seen_ids": seen_list, "last_run": now_str},
-                logs=logs + [f"dry_run={dry_run} sample={[t['file_id'] for t in targets[:10]]}"],
+                logs=logs,
                 metrics={"pages": max_page, "indexed": len(items), "targets": len(targets), "observations": 0},
             )
 
@@ -353,6 +385,7 @@ class SecretlineCollector:
         for idx, item in enumerate(targets, 1):
             fid = item["file_id"]
             title = re.sub(r"\s+NEW$", "", item["title"]).strip()
+            report(ProgressCode.FETCH_FILE, item=idx)
             if item_delay > 0:
                 time.sleep(item_delay)
             html = opener.open(f"{base_url}/file/{fid}", timeout=20).read().decode("utf-8", "ignore")
@@ -365,11 +398,11 @@ class SecretlineCollector:
                     like_body = like_resp.read().decode("utf-8", "ignore")
                 except urllib.error.HTTPError as exc:
                     if exc.code == 429:
-                        logs.append(f"STOPPED on like HTTP 429 at {idx}/{len(targets)} ({fid})")
+                        report(ProgressCode.RATE_LIMITED, item=idx)
                         break
                     raise
                 if like_status == 429 or ("limit" in like_body.lower() and "like" in like_body.lower()):
-                    logs.append(f"STOPPED on like cap/429 at {idx}/{len(targets)} ({fid})")
+                    report(ProgressCode.RATE_LIMITED, item=idx)
                     break
                 if page_delay > 0:
                     time.sleep(page_delay)
@@ -377,15 +410,21 @@ class SecretlineCollector:
                 mirrors = self.extract_mirrors(html)
 
             if not mirrors:
-                logs.append(f"[{idx}/{len(targets)}] {fid} locked2/no-mirrors: {title}")
+                report(ProgressCode.SKIP_NO_MIRRORS, item=idx)
                 seen_list.append(fid)
                 continue
 
             dest = self._safe_download_dest(dl_dir, fid)
             try:
-                ok = self._downloader(mirrors, dest, max_bytes)
+                def mirror_progress(code: ProgressCode, item_number: int = idx) -> None:
+                    report(code, item=item_number)
+
+                if self._downloader is None:
+                    ok = self._download_file(mirrors, dest, max_bytes, mirror_progress)
+                else:
+                    ok = self._downloader(mirrors, dest, max_bytes)
                 if not ok:
-                    logs.append(f"[{idx}/{len(targets)}] {fid} dl-failed: {title}")
+                    report(ProgressCode.SKIP_DOWNLOAD, item=idx)
                     seen_list.append(fid)
                     continue
 
@@ -394,7 +433,7 @@ class SecretlineCollector:
                 observations.extend(parsed_obs)
                 seen_list.append(fid)
                 scanned += 1
-                logs.append(f"[{idx}/{len(targets)}] {fid} done rg_hits={len(lines)} scope_obs={len(parsed_obs)}")
+                report(ProgressCode.SCANNED_FILE, item=idx, count=len(parsed_obs))
             finally:
                 dest.unlink(missing_ok=True)
 
@@ -402,7 +441,7 @@ class SecretlineCollector:
         return CollectorResult(
             observations=observations,
             updated_checkpoint={"seen_ids": seen_list, "last_run": now_str},
-            logs=logs,
+            logs=[*logs, f"observations={len(observations)}"],
             metrics={
                 "pages": max_page,
                 "indexed": len(items),
@@ -420,4 +459,14 @@ class SecretlineCollector:
         *,
         scope: CollectionScope,
     ) -> CollectorResult:
-        return await asyncio.to_thread(self._collect_sync, config, checkpoint, dry_run, scope)
+        loop = asyncio.get_running_loop()
+        active = True
+
+        def report(code: ProgressCode, *, item: int = 0, count: int = 0) -> None:
+            if active and scope.on_progress is not None:
+                asyncio.run_coroutine_threadsafe(scope.report(code, item=item, count=count), loop).result()
+
+        try:
+            return await asyncio.to_thread(self._collect_sync, config, checkpoint, dry_run, scope, report)
+        finally:
+            active = False

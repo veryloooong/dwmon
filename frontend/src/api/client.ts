@@ -109,14 +109,35 @@ export async function uploadOathnetHtml(file: File): Promise<{ id: string; statu
   return apiFetch("/uploads/oathnet-html", { method: "POST", body: form })
 }
 
+export type RunLogLine = {
+  level: string
+  text: string
+}
+
+function parseRunLog(data: string): RunLogLine {
+  if (data.startsWith("{")) {
+    const event = JSON.parse(data) as {
+      timestamp: string
+      stage: string
+      level: string
+      message: string
+    }
+    return {
+      level: event.level,
+      text: `${event.timestamp} [${event.level}] [${event.stage}] ${event.message}`,
+    }
+  }
+  return { level: data.match(/\b(INFO|WARN|ERROR)\b/i)?.[0].toUpperCase() ?? "", text: data }
+}
+
 export async function streamRunLogs(
   runId: string,
-  onLine: (line: string) => void,
+  onLine: (line: RunLogLine) => void,
   signal?: AbortSignal,
 ): Promise<void> {
   const token = getStoredToken()
   const resp = await fetch(`/api/v1/runs/${runId}/logs`, {
-    headers: token ? { Authorization: `Bearer ${token}` } : {},
+    headers: { Accept: "text/event-stream", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
     signal,
   })
   if (!resp.ok || !resp.body) {
@@ -125,20 +146,26 @@ export async function streamRunLogs(
   const reader = resp.body.getReader()
   const decoder = new TextDecoder()
   let buffer = ""
-  while (true) {
-    const { done, value } = await reader.read()
-    if (done) break
-    buffer += decoder.decode(value, { stream: true })
-    const parts = buffer.split("\n")
-    buffer = parts.pop() ?? ""
-    for (const raw of parts) {
-      const trimmed = raw.trim()
-      if (trimmed.startsWith("data:")) {
-        onLine(trimmed.slice(5).trim())
+  let pending: string[] = []
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      const lines = buffer.split("\n")
+      buffer = lines.pop() ?? ""
+      for (const raw of lines) {
+        const line = raw.replace(/\r$/, "")
+        if (line === "" && pending.length > 0) {
+          onLine(parseRunLog(pending.join("\n")))
+          pending = []
+        } else if (line.startsWith("data:")) {
+          pending.push(line.slice(5).replace(/^ /, ""))
+        }
       }
     }
-  }
-  if (buffer.trim().startsWith("data:")) {
-    onLine(buffer.trim().slice(5).trim())
+  } finally {
+    await reader.cancel().catch(() => {})
+    reader.releaseLock()
   }
 }

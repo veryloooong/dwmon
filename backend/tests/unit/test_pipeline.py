@@ -46,7 +46,7 @@ class _FakeCollector:
 
     async def collect(self, config, checkpoint, dry_run=False, *, scope):
         if self._fail:
-            raise RuntimeError("upstream 503")
+            httpx.Response(503, request=httpx.Request("GET", "https://fixture.invalid")).raise_for_status()
         from app.collectors.base import CollectorResult, FetchArtifact
 
         return CollectorResult(
@@ -193,7 +193,7 @@ async def test_pipeline_runner_4_stages_exclusions_hibp_and_siem_output(db_sessi
 
     failed_run = await runner.run_source(src_fail.id, trigger="manual")
     assert failed_run.status == RunStatus.FAILED.value
-    assert "upstream 503" in (failed_run.error_summary or "")
+    assert failed_run.error_summary == "Fetch failed: upstream HTTP 503"
 
 
 class _FakeArqPool:
@@ -370,7 +370,7 @@ async def test_pipeline_isolates_webhook_output_failure_and_preserves_findings_a
 
     class _FailingWebhook:
         async def publish(self, url: str, payload: dict) -> None:
-            raise RuntimeError("SIEM HTTP 503")
+            httpx.Response(503, request=httpx.Request("POST", url)).raise_for_status()
 
     class _NoopHibp:
         async def lookup_password(self, _pw: str) -> int | None:
@@ -400,7 +400,7 @@ async def test_pipeline_isolates_webhook_output_failure_and_preserves_findings_a
     await db_session.commit()
 
     assert run.status == RunStatus.PARTIAL.value
-    assert "SIEM HTTP 503" in (run.error_summary or "")
+    assert "upstream HTTP 503" in (run.error_summary or "")
     stages = {st.stage: st for st in await SqlAlchemyRunRepository(db_session).list_stages(run.id)}
     assert stages["ingest"].status == StageStatus.SUCCEEDED.value
     assert stages["output"].status == StageStatus.FAILED.value

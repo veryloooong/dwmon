@@ -28,6 +28,7 @@ from app.repositories.sqlalchemy import (
     SqlAlchemyArtifactRepository,
     SqlAlchemyFindingRepository,
     SqlAlchemyNotificationRepository,
+    SqlAlchemyRunLogRepository,
     SqlAlchemyRunRepository,
     SqlAlchemyScopeRepository,
     SqlAlchemySourceRepository,
@@ -139,6 +140,7 @@ async def run_source_job(ctx: dict[str, Any], source_id_str: str, trigger: str =
             ),
             cipher=ctx["cipher"],
             hibp=HibpRangeEnricher(),
+            run_logs=SqlAlchemyRunLogRepository(factory),
         )
         redis_client = ctx.get("redis_client")
         job_id = ctx.get("job_id")

@@ -136,6 +136,29 @@ test("run log search and level filter compose", async ({ page, api }) => {
   await expect(log).not.toContainText(logLines[0])
 })
 
+test("timestamped run logs preserve multiline excerpts and filter on event severity", async ({ page, api }) => {
+  const timestamp = "2026-12-08T18:23:35+00:00"
+  const excerpt = "Skipped archive\n  filename filter matched"
+  const frames = [
+    { timestamp, stage: "fetch", level: "INFO", message: "ERROR text in an informational event" },
+    { timestamp, stage: "fetch", level: "ERROR", message: excerpt },
+  ]
+  api.stub("GET", `/runs/${run.id}/logs`, () => ({
+    contentType: "text/event-stream",
+    body: frames.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(""),
+  }))
+
+  await visit(page, "Runs")
+  await page.getByRole("link", { name: source.name, exact: true }).click()
+  await page.getByRole("tab", { name: "Logs" }).click()
+  const log = page.getByRole("log")
+  await expect(log).toContainText("ERROR text in an informational event")
+  await expect.poll(() => log.textContent()).toContain(`${timestamp} [ERROR] [fetch] ${excerpt}`)
+  await choose(page, page.getByLabel("Log level"), "Error")
+  await expect(log).not.toContainText("ERROR text in an informational event")
+  await expect(log).toContainText("filename filter matched")
+})
+
 for (const action of ["Copy", "Download"] as const) {
   test(`Run detail can ${action.toLowerCase()} the streamed logs`, async ({ page, api, context }) => {
     api.stub("GET", `/runs/${run.id}/logs`, () => ({

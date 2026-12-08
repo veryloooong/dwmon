@@ -74,17 +74,17 @@ class CompositePublisher:
         await self._dispatch(RUNS_STREAM, payload, output_settings)
 
     async def _dispatch(self, stream: str, payload: dict[str, Any], output_settings: dict[str, Any]) -> None:
-        errors: list[str] = []
+        errors: list[Exception] = []
         if output_settings.get("redis_streams_enabled", True) and self._redis is not None:
             try:
                 await self._redis.publish(stream, payload)
             except Exception as exc:
-                errors.append(f"redis: {exc}")
+                errors.append(exc)
         webhook_url = output_settings.get("webhook_url")
         if output_settings.get("webhook_enabled", False) and webhook_url:
             try:
                 await self._webhook.publish(str(webhook_url), payload)
             except Exception as exc:
-                errors.append(f"webhook: {exc}")
+                errors.append(exc)
         if errors:
-            raise RuntimeError("; ".join(errors))
+            raise ExceptionGroup("Output delivery failed", errors)

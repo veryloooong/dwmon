@@ -12,8 +12,12 @@ class ScriptBinding(BaseModel):
     version_id: UUID
 
 
+class UnapprovedScriptError(ValueError):
+    """The script is missing, unapproved, or does not match its approved digest."""
+
+
 async def approved_script(session: AsyncSession, binding: ScriptBinding) -> CollectorScript:
     version = await session.get(CollectorScript, binding.version_id, populate_existing=True)
     if version is None or version.status != "approved" or script_digest(version.code) != version.sha256:
-        raise ValueError("An approved script version with a matching digest is required")
+        raise UnapprovedScriptError("An approved script version with a matching digest is required")
     return version

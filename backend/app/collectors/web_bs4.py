@@ -7,6 +7,7 @@ import httpx
 from bs4 import BeautifulSoup
 
 from app.collectors.base import CollectionScope, CollectorResult, RawObservation, parse_ulp_line
+from app.domain.run_logs import ProgressCode
 from app.security.ssrf import make_pinned_async_client, validate_outbound_url_syntax
 
 
@@ -60,12 +61,14 @@ class WebBs4Collector:
         new_seen = list(seen_ids)
 
         for page_num in range(1, max_pages + 1):
+            await scope.report(ProgressCode.FETCH_PAGE, item=page_num)
             sep = "&" if "?" in base_url else "?"
             page_url = base_url if page_num == 1 and max_pages == 1 else f"{base_url}{sep}{urlencode({param: page_num})}"
             html = await self._fetch_text(page_url, headers=headers)
             soup = BeautifulSoup(html, "lxml")
             cards = soup.select(item_selector)
             logs.append(f"page={page_num} cards={len(cards)}")
+            await scope.report(ProgressCode.PARSED_PAGE, item=page_num, count=len(cards))
             if not cards:
                 break
 

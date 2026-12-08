@@ -11,6 +11,7 @@ from app.db.models import (
     Finding,
     Notification,
     PipelineRun,
+    RunLogEvent,
     RunStage,
     ScopeRule,
     Source,
@@ -102,6 +103,11 @@ class RunRepository(Protocol):
     ) -> tuple[list[PipelineRun], int]: ...
     async def create_stage(self, stage: RunStage) -> RunStage: ...
     async def list_stages(self, run_id: UUID) -> list[RunStage]: ...
+
+
+class RunLogRepository(Protocol):
+    async def append(self, run_id: UUID, level: str, message: str) -> None: ...
+    async def list_after(self, run_id: UUID, cursor: int, limit: int) -> list[RunLogEvent]: ...
 
 
 class ArtifactRepository(Protocol):

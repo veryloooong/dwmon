@@ -1,17 +1,32 @@
 import re
 import subprocess
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Protocol
 
 from app.domain.classifiers import normalize_domain_and_url
+from app.domain.run_logs import ProgressCode
+
+
+class CollectorSessionError(RuntimeError):
+    """A collector could not use its configured session."""
+
+
+class CollectorRuntimeError(RuntimeError):
+    """The collector runtime could not complete the operation."""
 
 
 @dataclass(frozen=True, slots=True)
 class CollectionScope:
     company_domains: tuple[str, ...]
     exclusion_patterns: tuple[str, ...]
+    on_progress: Callable[[str, str], Awaitable[None]] | None = field(default=None, repr=False, compare=False)
+
+    async def report(self, code: ProgressCode, *, item: int = 0, size: int = 0, count: int = 0) -> None:
+        if self.on_progress is not None:
+            await self.on_progress(*ProgressCode(code).format(item=item, size=size, count=count))
 
 
 @dataclass(slots=True)

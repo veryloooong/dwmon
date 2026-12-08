@@ -8,6 +8,7 @@ from sqlalchemy import (
     Date,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     LargeBinary,
     String,
@@ -145,6 +146,17 @@ class RunStage(Base):
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     metrics: Mapped[dict] = mapped_column(JSONType, nullable=False, default=dict)
     log_excerpt: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class RunLogEvent(Base):
+    __tablename__ = "run_log_events"
+    __table_args__ = (Index("ix_run_log_events_run_id_id", "run_id", "id"),)
+
+    id: Mapped[int] = mapped_column(BigInteger().with_variant(Integer(), "sqlite"), primary_key=True)
+    run_id: Mapped[UUID] = mapped_column(Uuid, ForeignKey("pipeline_runs.id", ondelete="CASCADE"))
+    timestamp: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    level: Mapped[str] = mapped_column(String(8))
+    message: Mapped[str] = mapped_column(Text)
 
 
 class Artifact(Base):

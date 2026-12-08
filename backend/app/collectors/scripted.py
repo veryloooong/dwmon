@@ -7,10 +7,11 @@ from typing import Any, BinaryIO
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.collectors.base import CollectionScope, CollectorResult, RawObservation
+from app.collectors.base import CollectionScope, CollectorResult, CollectorRuntimeError, RawObservation
 from app.collectors.custom.secretline import SecretlineCollector
 from app.config import Settings
 from app.domain.enums import SourceKind
+from app.domain.run_logs import ProgressCode
 from app.script_runtime.protocol import CHUNK_SIZE, CONTROL_LIMIT, ITEM_ID, MAX_ITEMS, FetchPolicy
 from app.script_runtime.runner import read_frame, write_frame
 from app.services.collector_scripts import ScriptBinding, approved_script
@@ -56,6 +57,7 @@ class ScriptedCollector:
         observations: list[RawObservation] = []
         fetched: list[str] = []
         received = 0
+        await scope.report(ProgressCode.SCRIPT_DISCOVER)
         try:
             async with asyncio.timeout(policy.timeout_seconds + 15):
                 reader, writer = await asyncio.open_unix_connection(self.settings.script_runner_socket, limit=CONTROL_LIMIT)
@@ -66,6 +68,8 @@ class ScriptedCollector:
                     })
                     while True:
                         frame = await read_frame(reader)
+                        if frame.get("status") == "timeout":
+                            raise TimeoutError("Scripted collector timed out")
                         if frame.get("status") == "done":
                             skipped, planned = frame.get("skipped"), frame.get("items")
                             ignored = frame.get("ignored", [])
@@ -76,6 +80,8 @@ class ScriptedCollector:
                                 and all(isinstance(item, str) and ITEM_ID.fullmatch(item) and item not in fetched for item in ignored)
                             ):
                                 raise ValueError("Invalid runner completion")
+                            if skipped:
+                                await scope.report(ProgressCode.SCRIPT_SKIPPED, count=skipped)
                             break
                         item_id, size = frame.get("id"), frame.get("size")
                         if frame.get("status") != "file" or dry_run or len(fetched) >= MAX_ITEMS or not (
@@ -83,6 +89,7 @@ class ScriptedCollector:
                             and item_id not in seen and type(size) is int and 0 <= size <= policy.max_download_bytes - received
                         ):
                             raise ValueError("Runner declined or returned invalid output")
+                        await scope.report(ProgressCode.SCRIPT_TRANSFER, item=len(fetched) + 1, size=size)
                         with tempfile.TemporaryFile(dir=Path(self.settings.scratch_dir)) as content:
                             remaining = size
                             while remaining:
@@ -98,8 +105,10 @@ class ScriptedCollector:
                     writer.close()
                     with suppress(OSError):
                         await writer.wait_closed()
-        except (OSError, ValueError, TimeoutError, EOFError, RecursionError):
-            raise RuntimeError("Scripted collector failed or exceeded its limits") from None
+        except TimeoutError:
+            raise
+        except (OSError, ValueError, EOFError, RecursionError):
+            raise CollectorRuntimeError("Scripted collector failed or exceeded its limits") from None
 
         if not config.get("preserve_secretline_label"):
             for observation in observations:

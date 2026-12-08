@@ -3345,11 +3345,13 @@
         "responses": {
           "200": {
             "content": {
-              "application/json": {
-                "schema": {}
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
               }
             },
-            "description": "Successful Response"
+            "description": "Timestamped run events with JSON data frames containing stage, level, and message."
           },
           "422": {
             "content": {

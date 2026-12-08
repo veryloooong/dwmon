@@ -1,3 +1,4 @@
+import json
 from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
@@ -360,10 +361,12 @@ async def test_fetch_failure_is_visible_in_stages_logs_and_notifications(api_cli
     assert (await api_client.get(f"{url}/logs")).status_code == 401
     logs = await api_client.get(f"{url}/logs", headers=headers)
     assert logs.headers["content-type"].startswith("text/event-stream")
-    events = logs.text.strip().split("\n\n")
+    events = [json.loads(line[6:]) for line in logs.text.splitlines() if line.startswith("data: ")]
     assert len(events) == 4
-    assert events[0].startswith("data: [fetch] status=failed")
-    assert "Synthetic source outage" in events[0]
+    assert events[0]["stage"] == "fetch"
+    assert events[0]["level"] == "ERROR"
+    assert events[0]["message"] == "status=failed\nFetch failed: unexpected error"
+    assert "Synthetic source outage" not in logs.text
     notifications = await api_client.get("/api/v1/notifications?unread_only=true", headers=headers)
     notice, = notifications.json()["items"]
     assert (notice["level"], notice["run_id"]) == ("error", run_id)

@@ -1,0 +1,74 @@
+import asyncio
+import json
+from collections.abc import AsyncIterator
+from datetime import UTC, datetime
+from uuid import UUID
+
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app.domain.enums import RunStatus, StageStatus
+from app.domain.run_logs import redact_stage_excerpt
+from app.repositories.sqlalchemy import SqlAlchemyRunLogRepository, SqlAlchemyRunRepository
+
+_ACTIVE = {RunStatus.RUNNING.value, RunStatus.QUEUED.value}
+_POLL_SECONDS = 1
+_HEARTBEAT_SECONDS = 10
+_BATCH_SIZE = 200
+
+
+def _event(timestamp: datetime, stage: str, level: str, message: str) -> str:
+    data = {
+        "timestamp": (timestamp.replace(tzinfo=UTC) if timestamp.tzinfo is None else timestamp.astimezone(UTC)).isoformat(),
+        "stage": stage,
+        "level": level,
+        "message": message,
+    }
+    return f"data: {json.dumps(data)}\n\n"
+
+
+async def run_log_events(factory: async_sessionmaker[AsyncSession], run_id: UUID) -> AsyncIterator[str]:
+    log_repo = SqlAlchemyRunLogRepository(factory)
+    cursor = 0
+    started = False
+    clock = asyncio.get_running_loop()
+    heartbeat_at = clock.time()
+    while True:
+        # Read status before progress so a terminal snapshot includes the last committed collector event.
+        async with factory() as session:
+            runs = SqlAlchemyRunRepository(session)
+            run = await runs.get_run(run_id)
+            if run is None:
+                return
+            finished = run.status not in _ACTIVE
+            stages = await runs.list_stages(run_id) if finished else []
+
+        events = await log_repo.list_after(run_id, cursor, _BATCH_SIZE)
+        if not started and (run.status == RunStatus.RUNNING.value or events):
+            started = True
+            yield _event(run.started_at, "fetch", "INFO", "Collector started")
+        for entry in events:
+            cursor = entry.id
+            yield _event(entry.timestamp, "fetch", entry.level, entry.message)
+        if len(events) == _BATCH_SIZE:
+            continue
+
+        if finished:
+            for stage in stages:
+                level = "ERROR" if stage.status == StageStatus.FAILED.value else (
+                    "WARN" if stage.status in {StageStatus.SKIPPED.value, StageStatus.CANCELLED.value} else "INFO"
+                )
+                excerpt = redact_stage_excerpt(stage.log_excerpt or "")
+                summary = f"status={stage.status}"
+                message = f"{summary}\n{excerpt}" if excerpt else summary
+                yield _event(stage.finished_at or stage.started_at or run.started_at, stage.stage, level, message)
+            if not stages:
+                level = "WARN" if run.status == RunStatus.CANCELLED.value else (
+                    "ERROR" if run.status == RunStatus.FAILED.value else "INFO"
+                )
+                yield _event(run.finished_at or run.started_at, "run", level, f"status={run.status}")
+            return
+
+        if clock.time() >= heartbeat_at:
+            yield ": heartbeat\n\n"
+            heartbeat_at = clock.time() + _HEARTBEAT_SECONDS
+        await asyncio.sleep(_POLL_SECONDS)

@@ -4,7 +4,7 @@ import { Button, Group, NativeSelect, Stack, Tabs, Text, TextInput, Title } from
 import { ArrowLeft, Copy, Download, ExternalLink, RotateCw, Square } from "lucide-react"
 import { Link, useNavigate, useParams } from "react-router-dom"
 
-import { apiFetch, streamRunLogs } from "../api/client"
+import { apiFetch, streamRunLogs, type RunLogLine } from "../api/client"
 import type { FindingOut, Paginated, PipelineRunOut, RunStageOut, SourceOut } from "../api/types"
 import { useAuth } from "../auth/AuthContext"
 import { SeverityPill, StatusPill } from "../components/SeverityPill"
@@ -29,7 +29,8 @@ export function RunDetailPage() {
   const queryClient = useQueryClient()
 
   const [activeTab, setActiveTab] = useState<string | null>("stages")
-  const [logLines, setLogLines] = useState<string[]>([])
+  const [logLines, setLogLines] = useState<RunLogLine[]>([])
+  const [logFinished, setLogFinished] = useState(false)
   const [logError, setLogError] = useState<string | null>(null)
   const [logSearch, setLogSearch] = useState("")
   const [logLevel, setLogLevel] = useState("")
@@ -75,28 +76,33 @@ export function RunDetailPage() {
     if (activeTab !== "logs" || !runId) return
     const controller = new AbortController()
     setLogLines([])
+    setLogFinished(false)
     setLogError(null)
     void streamRunLogs(
       runId,
       (line) => {
-        setLogLines((prev) => [...prev, line])
+        if (!controller.signal.aborted) setLogLines((prev) => [...prev, line])
       },
       controller.signal,
-    ).catch((err) => {
+    ).then(() => {
+      if (!controller.signal.aborted) {
+        setLogFinished(true)
+        void queryClient.invalidateQueries({ queryKey: ["run", runId] })
+        void queryClient.invalidateQueries({ queryKey: ["run-stages", runId] })
+      }
+    }).catch((err) => {
       if (!controller.signal.aborted) {
         setLogError(err instanceof Error ? err.message : "Failed to stream logs")
       }
     })
     return () => controller.abort()
-  }, [activeTab, runId])
+  }, [activeTab, queryClient, runId])
 
   const filteredLines = useMemo(() => {
     const q = logSearch.trim().toLowerCase()
-    return logLines.filter((line) => {
-      if (logLevel && !line.toUpperCase().includes(logLevel)) return false
-      if (q && !line.toLowerCase().includes(q)) return false
-      return true
-    })
+    return logLines
+      .filter(({ level, text }) => (!logLevel || level === logLevel) && (!q || text.toLowerCase().includes(q)))
+      .map(({ text }) => text)
   }, [logLines, logSearch, logLevel])
 
   const isActiveRun = runRecord?.status === "running" || runRecord?.status === "queued"
@@ -310,7 +316,9 @@ export function RunDetailPage() {
                       <StatusPill status={st.status} />
                     </td>
                     <td className="dw-mono">{JSON.stringify(st.metrics)}</td>
-                    <td className="dw-mono">{st.log_excerpt ?? ""}</td>
+                    <td className="dw-mono" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
+                      {st.log_excerpt ?? ""}
+                    </td>
                   </tr>
                 ))}
                 {!isLoading && (stages ?? []).length === 0 && (
@@ -425,7 +433,9 @@ export function RunDetailPage() {
               ? filteredLines.join("\n")
               : logLines.length > 0
                 ? "No log lines match the filter."
-                : "Connecting to SSE log stream..."}
+                : logFinished || logError
+                  ? "No log events available."
+                  : "Waiting for log events…"}
           </pre>
         </Tabs.Panel>
       </Tabs>

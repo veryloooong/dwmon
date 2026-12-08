@@ -1,5 +1,6 @@
 import asyncio
 import fcntl
+import logging
 import os
 import re
 import shutil
@@ -10,15 +11,25 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from telethon.errors import TimedOutError
+
 from app.collectors.base import (
     CollectionScope,
     CollectorResult,
+    CollectorSessionError,
     RawObservation,
     parse_ulp_line,
     scan_scope_lines,
 )
 from app.config import Settings, get_settings
 from app.domain.classifiers import matches_scope_target
+from app.domain.run_logs import ProgressCode
+
+_TRANSFER_PROGRESS_BYTES = 128 * 1024**2
+_TELETHON_DOWNLOAD_EVENTS = {
+    "Got timeout while downloading file, retrying once": ProgressCode.TELEGRAM_RETRY,
+    "Got two timeouts in a row while downloading file": ProgressCode.TELEGRAM_TIMEOUT,
+}
 
 
 def channel_cutoff(
@@ -94,6 +105,30 @@ async def _session_lock(lock_path: Path) -> AsyncIterator[None]:
             os.close(fd)
 
 
+class _TelegramProgressLogger(logging.Logger):
+    """Translate known Telethon timeout notices without forwarding records or interpolated arguments."""
+
+    def __init__(self, scope: CollectionScope) -> None:
+        super().__init__("dwmon.telegram.progress", level=logging.INFO)
+        self._scope = scope
+        self._reports: set[asyncio.Task[None]] = set()
+
+    def getChild(self, suffix: str) -> logging.Logger:
+        # Telethon gives each module a child logger. Keep all reports scoped to this client.
+        return self
+
+    def handle(self, record: logging.LogRecord) -> None:
+        code = _TELETHON_DOWNLOAD_EVENTS.get(record.msg) if isinstance(record.msg, str) else None
+        if code is not None:
+            task = asyncio.create_task(self._scope.report(code))
+            self._reports.add(task)
+            task.add_done_callback(self._reports.discard)
+
+    async def flush_reports(self) -> None:
+        if self._reports:
+            await asyncio.gather(*self._reports)
+
+
 class TelegramChannelCollector:
     """Telethon channel harvester with --catch-up window and 7z+rg scanning."""
 
@@ -104,14 +139,16 @@ class TelegramChannelCollector:
         client_factory: Callable[[str, int, str], Any] | None = None,
         settings: Settings | None = None,
     ) -> None:
-        self._client_factory = client_factory or self._default_client_factory
+        self._client_factory = client_factory
         self._settings = settings
 
     @staticmethod
-    def _default_client_factory(session_path: str, api_id: int, api_hash: str) -> Any:
+    def _default_client_factory(
+        session_path: str, api_id: int, api_hash: str, progress_logger: logging.Logger | None,
+    ) -> Any:
         from telethon import TelegramClient
 
-        return TelegramClient(session_path, api_id, api_hash)
+        return TelegramClient(session_path, api_id, api_hash, base_logger=progress_logger)
 
     @staticmethod
     def doc_name(msg: Any) -> str:
@@ -190,9 +227,9 @@ class TelegramChannelCollector:
             config.get("session_path") or settings.tg_session_path or os.environ.get("TG_SESSION_PATH") or "/var/lib/dwmon/sessions/tg"
         )
         if not api_id_raw or not api_hash:
-            raise RuntimeError("TG_API_ID and TG_API_HASH must be configured for TelegramChannelCollector")
+            raise CollectorSessionError("Telegram API credentials are required")
         if not (Path(f"{session_path}.session").exists() or Path(session_path).exists()):
-            raise RuntimeError(f"Telegram session file not found at {session_path}.session")
+            raise CollectorSessionError("Telegram session file not found")
 
         channel = str(config.get("channel") or "@example_channel_1")
         hours = int(config.get("hours", 24))
@@ -213,19 +250,24 @@ class TelegramChannelCollector:
         filtered = 0
         oversized = 0
         downloaded = 0
-        logs: list[str] = []
 
+        await scope.report(ProgressCode.WAIT_TELEGRAM)
         async with _session_lock(Path(f"{session_path}.lock")):
-            client = self._client_factory(session_path, int(api_id_raw), api_hash)
-            await client.connect()
+            progress_logger = None
+            if self._client_factory is None:
+                progress_logger = _TelegramProgressLogger(scope) if scope.on_progress is not None else None
+                client = self._default_client_factory(session_path, int(api_id_raw), api_hash, progress_logger)
+            else:
+                client = self._client_factory(session_path, int(api_id_raw), api_hash)
             try:
+                await client.connect()
                 if not await client.is_user_authorized():
-                    raise RuntimeError("tg.session is not authorized")
+                    raise CollectorSessionError("Telegram session is not authorized")
                 target: int | str = int(channel) if channel.lstrip("-").isdigit() else channel
                 entity = await client.get_entity(target)
                 ch_id = str(entity.id)
                 label = str(getattr(entity, "username", None) or ch_id)
-                logs.append(f"telegram_channel={label} (id={ch_id}) cutoff={cutoff.isoformat()[:16]}")
+                await scope.report(ProgressCode.SCAN_TELEGRAM)
 
                 async for msg in client.iter_messages(entity, offset_date=now):
                     msg_dt = getattr(msg, "date", None)
@@ -243,7 +285,7 @@ class TelegramChannelCollector:
                     matched_kw = should_skip_filename(fname, exclude_keywords)
                     if matched_kw is not None:
                         filtered += 1
-                        logs.append(f"skip filtered msg={msg.id} {fname} (keyword={matched_kw})")
+                        await scope.report(ProgressCode.SKIP_FILTERED, item=msg.id)
                         if not dry_run:
                             seen_list.append(int(msg.id))
                         continue
@@ -253,14 +295,14 @@ class TelegramChannelCollector:
 
                     if doc_size > max_bytes:
                         oversized += 1
-                        logs.append(f"skip oversized msg={msg.id} {fname} ({doc_size} B)")
+                        await scope.report(ProgressCode.SKIP_OVERSIZED, item=msg.id, size=doc_size)
                         if not dry_run:
                             seen_list.append(int(msg.id))
                         continue
 
                     if dry_run:
                         candidates += 1
-                        logs.append(f"dry_run candidate msg={msg.id} {fname} ({doc_size} B) pw={'yes' if pw else 'no'}")
+                        await scope.report(ProgressCode.PREVIEW_FILE, item=msg.id, size=doc_size)
                         continue
 
                     dl_dir = scratch_dir / "tg_dl"
@@ -268,8 +310,10 @@ class TelegramChannelCollector:
                     os.chmod(dl_dir, 0o700)
                     safe = re.sub(r"[^A-Za-z0-9._-]+", "_", fname)
                     dest = dl_dir / f"{ch_id}_{msg.id}_{safe}"
-                    await client.download_media(msg, file=str(dest))
+                    await scope.report(ProgressCode.DOWNLOAD_MESSAGE, item=msg.id, size=doc_size)
+                    await self._download(client, msg, dest, scope)
                     downloaded += 1
+                    await scope.report(ProgressCode.SCAN_MESSAGE, item=msg.id)
                     msg_date = msg_dt.date() if msg_dt is not None else None
                     msg_obs = await asyncio.to_thread(
                         self.extract_and_scan,
@@ -283,16 +327,22 @@ class TelegramChannelCollector:
                     )
                     observations.extend(msg_obs)
                     seen_list.append(int(msg.id))
-                    logs.append(f"processed msg={msg.id} {fname} scope_obs={len(msg_obs)}")
+                    await scope.report(ProgressCode.SCANNED_MESSAGE, item=msg.id, count=len(msg_obs))
+            except TimedOutError:
+                raise TimeoutError("Telegram request timed out") from None
             finally:
-                await client.disconnect()
+                try:
+                    await client.disconnect()
+                finally:
+                    if progress_logger is not None:
+                        await progress_logger.flush_reports()
 
         now_str = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S")
         updated_cp = None if dry_run else {**checkpoint, "seen": sorted(set(seen_list))[-500:], "last_run": now_str}
         return CollectorResult(
             observations=observations,
             updated_checkpoint=updated_cp,
-            logs=logs,
+            logs=[f"Telegram downloaded={downloaded} filtered={filtered} oversized={oversized}"],
             metrics={
                 "candidates": candidates if dry_run else downloaded,
                 "downloaded": downloaded,
@@ -301,3 +351,19 @@ class TelegramChannelCollector:
                 "observations": len(observations),
             },
         )
+
+    @staticmethod
+    async def _download(client: Any, msg: Any, dest: Path, scope: CollectionScope) -> None:
+        if scope.on_progress is None:
+            await client.download_media(msg, file=str(dest))
+            return
+
+        last_reported = 0
+
+        async def progress(received: int, total: int) -> None:
+            nonlocal last_reported
+            if received - last_reported >= _TRANSFER_PROGRESS_BYTES:
+                last_reported = received
+                await scope.report(ProgressCode.TRANSFER_MESSAGE, item=msg.id, size=received, count=total)
+
+        await client.download_media(msg, file=str(dest), progress_callback=progress)

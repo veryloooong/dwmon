@@ -3,11 +3,11 @@ import re
 from datetime import UTC, date, datetime
 from typing import Any
 
-import httpx
 from pydantic import BaseModel, ConfigDict, field_validator
 
 from app.collectors.base import CollectionScope, CollectorResult, RawObservation
 from app.domain.enums import SourceKind
+from app.domain.run_logs import ProgressCode
 from app.security.ssrf import make_pinned_async_client, validate_outbound_url_syntax
 
 _PATH = re.compile(r"[^.\s]+(?:\.[^.\s]+)*")
@@ -70,17 +70,14 @@ class RestApiCollector:
 
         safe_url = validate_outbound_url_syntax(source.url)
         body = bytearray()
-        try:
-            async with make_pinned_async_client(timeout=30.0) as client:
-                async with client.stream("GET", safe_url, headers={"Accept": "application/json"}) as response:
-                    if response.is_error or response.is_redirect:
-                        raise RuntimeError(f"REST source returned HTTP {response.status_code}")
-                    async for chunk in response.aiter_bytes(chunk_size=64 * 1024):
-                        if len(body) + len(chunk) > _MAX_RESPONSE_BYTES:
-                            raise RuntimeError("REST source response exceeds 8 MiB")
-                        body.extend(chunk)
-        except httpx.HTTPError:
-            raise RuntimeError("REST source request failed") from None
+        await scope.report(ProgressCode.FETCH_REST)
+        async with make_pinned_async_client(timeout=30.0) as client:
+            async with client.stream("GET", safe_url, headers={"Accept": "application/json"}) as response:
+                response.raise_for_status()
+                async for chunk in response.aiter_bytes(chunk_size=64 * 1024):
+                    if len(body) + len(chunk) > _MAX_RESPONSE_BYTES:
+                        raise ValueError("REST source response exceeds 8 MiB")
+                    body.extend(chunk)
 
         try:
             records = _read_path(json.loads(body), source.records_path)
@@ -88,6 +85,7 @@ class RestApiCollector:
             raise ValueError("REST source returned invalid JSON") from None
         if not isinstance(records, list):
             raise ValueError("REST records path must resolve to an array")
+        await scope.report(ProgressCode.PARSED_REST, count=len(records))
 
         observations = []
         for record in records:
