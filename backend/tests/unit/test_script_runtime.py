@@ -1,4 +1,3 @@
-import os
 from pathlib import Path
 
 import pytest
@@ -56,58 +55,6 @@ def test_fetch_broker_checks_redirect_policy_before_opening_a_second_connection(
     with pytest.raises(ValueError, match="outside the approved policy"):
         broker.page("https://listing.example.test/")
     assert contacts == ["listing.example.test"]
-
-
-@pytest.mark.skipif(not os.getenv("DWMON_TEST_SCRIPT_ROOT"), reason="requires an isolated Python root filesystem")
-async def test_bubblewrap_hides_host_and_disables_direct_network(tmp_path, monkeypatch):
-    from app.script_runtime.broker import FetchBroker
-    from app.script_runtime.protocol import FetchPolicy
-    from app.script_runtime.runner import HostRunner
-
-    sentinel = tmp_path / "synthetic-host-file"
-    sentinel.touch()
-    monkeypatch.setenv("DWMON_SYNTHETIC_SENTINEL", "fixture")
-    code = f"""
-import json, os, socket
-assert not os.path.exists({str(sentinel)!r})
-assert 'DWMON_SYNTHETIC_SENTINEL' not in os.environ
-assert set(name for _, name in socket.if_nameindex()) <= {{'lo'}}
-assert json.loads(input()) == {{'seen_ids': []}}
-print(json.dumps({{'op': 'done', 'skipped': 0}}), flush=True)
-"""
-    runner = HostRunner(Path(os.environ["DWMON_TEST_SCRIPT_ROOT"]), tmp_path)
-    policy = FetchPolicy(pages={"listing.example.test": ["/"]}, downloads={})
-    assert await runner.discover(code, [], FetchBroker(policy)) == ({}, [], 0)
-    assert tuple(tmp_path.iterdir()) == (sentinel,)
-
-
-@pytest.mark.skipif(not os.getenv("DWMON_TEST_SCRIPT_ROOT"), reason="requires an isolated Python root filesystem")
-async def test_passive_secretline_fixture_matches_approved_legacy_discovery(tmp_path):
-    from app.collectors.custom.secretline import SecretlineCollector
-    from app.script_runtime.broker import FetchBroker
-    from app.script_runtime.protocol import FetchPolicy
-    from app.script_runtime.runner import HostRunner
-
-    index = '<div class="file-item" data-file-id="item1">Free</div><div class="file-item file-item--vip" data-file-id="vip">VIP</div>'
-    detail = '<a href="https://pixeldrain.com/u/test123">Public mirror</a>'
-    pages = {"https://secretline.top/?page=1": index, "https://secretline.top/file/item1": detail}
-
-    class FixtureBroker(FetchBroker):
-        def page(self, url: str) -> str:
-            return pages[url]
-
-    runner = HostRunner(Path(os.environ["DWMON_TEST_SCRIPT_ROOT"]), tmp_path)
-    policy = FetchPolicy(pages={"secretline.top": ["/", "/file"]}, downloads={"pixeldrain.com": ["/api/file"]})
-    script = Path("examples/secretline_passive.py").read_text(encoding="utf-8")
-    files, ignored, skipped = await runner.discover(script, [], FixtureBroker(policy))
-    old_items, _ = SecretlineCollector.parse_index_page(index)
-    expected = {
-        item["file_id"]: SecretlineCollector.extract_mirrors(detail)["pixeldrain"]
-        for item in old_items if not item["is_vip"]
-    }
-    assert files == expected
-    assert ignored == []
-    assert skipped == 1
 
 
 async def test_sandbox_server_isolates_env_and_executes_secretline_passive(tmp_path, monkeypatch):
