@@ -108,7 +108,7 @@ export function FindingsPage() {
   const runId = searchParams.get("run_id") ?? ""
   const sortBy = searchParams.get("sort_by") ?? "retrieved_at"
   const sortDir = (searchParams.get("sort_dir") === "asc" ? "asc" : "desc") as "asc" | "desc"
-  const includeDeleted = searchParams.get("include_deleted") === "true"
+  const includeDeleted = canTriage && searchParams.get("include_deleted") === "true"
   const [includeDeletedChecked, setIncludeDeletedChecked] = useState(includeDeleted)
   useEffect(() => {
     setIncludeDeletedChecked(includeDeleted)
@@ -575,17 +575,19 @@ export function FindingsPage() {
           data={SORT_DIR_OPTIONS}
           onChange={(e) => updateParam("sort_dir", e.currentTarget.value === "desc" ? null : e.currentTarget.value)}
         />
-        <Checkbox
-          label="Include deleted"
-          size="xs"
-          mb={6}
-          checked={includeDeletedChecked}
-          onChange={(e) => {
-            const nextChecked = e.currentTarget.checked
-            setIncludeDeletedChecked(nextChecked)
-            updateParam("include_deleted", nextChecked ? "true" : null)
-          }}
-        />
+        {canTriage && (
+          <Checkbox
+            label="Include deleted"
+            size="xs"
+            mb={6}
+            checked={includeDeletedChecked}
+            onChange={(e) => {
+              const nextChecked = e.currentTarget.checked
+              setIncludeDeletedChecked(nextChecked)
+              updateParam("include_deleted", nextChecked ? "true" : null)
+            }}
+          />
+        )}
       </Group>
 
       {canTriage && selectedIds.length > 0 && (

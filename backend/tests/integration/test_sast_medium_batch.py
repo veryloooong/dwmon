@@ -19,9 +19,17 @@ async def test_soft_deleted_finding_cannot_be_revealed_or_viewed_by_readonly_and
     )
     assert deleted.status_code == 200
 
-    # Soft-deleted finding cannot be revealed.
+    # Soft-deleted finding cannot be revealed and records password.reveal_denied.
     reveal = await api_client.post(f"/api/v1/findings/{fid}/reveal", headers=analyst)
     assert reveal.status_code == 409
+    audit = (await api_client.get("/api/v1/audit", headers=admin)).json()["items"]
+    assert any(
+        e["action"] == "password.reveal_denied"
+        and e["actor"] == "analyst"
+        and e["target_id"] == fid
+        and e["diff"].get("status_code") == 409
+        for e in audit
+    )
 
     # Read-only viewer cannot view soft-deleted finding directly or via include_deleted=true.
     assert (await api_client.get(f"/api/v1/findings/{fid}", headers=viewer)).status_code == 404

@@ -455,6 +455,16 @@ async def reveal_finding_password(
     except LookupError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except ValueError as exc:
+        await SqlAlchemyAuditRepository(session).add(
+            AuditEvent(
+                actor=user.username,
+                action="password.reveal_denied",
+                target_type="finding",
+                target_id=finding_id,
+                diff={"status_code": status.HTTP_409_CONFLICT, "reason": "soft_deleted"},
+            )
+        )
+        await session.commit()
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     return RevealResponse(id=finding_id, password=plaintext)
 

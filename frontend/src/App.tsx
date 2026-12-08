@@ -16,10 +16,17 @@ import { SettingsPage } from "./pages/SettingsPage"
 import { SourcesPage } from "./pages/SourcesPage"
 import { UsersPage } from "./pages/UsersPage"
 
-function ProtectedRoute({ children }: { children: ReactNode }) {
-  const { user, isLoading } = useAuth()
+function ProtectedRoute({ children, adminOnly = false }: { children: ReactNode; adminOnly?: boolean }) {
+  const { user, isLoading, isAdmin } = useAuth()
   if (isLoading) return null
   if (!user) return <Navigate to="/login" replace />
+  if (adminOnly && !isAdmin) {
+    return (
+      <AppShellLayout>
+        <p style={{ color: "var(--dw-text-muted)", fontSize: 13 }}>Admin access required.</p>
+      </AppShellLayout>
+    )
+  }
   return <AppShellLayout>{children}</AppShellLayout>
 }
 
@@ -94,7 +101,7 @@ export function App() {
       <Route
         path="/settings"
         element={
-          <ProtectedRoute>
+          <ProtectedRoute adminOnly>
             <SettingsPage />
           </ProtectedRoute>
         }
@@ -102,7 +109,7 @@ export function App() {
       <Route
         path="/audit"
         element={
-          <ProtectedRoute>
+          <ProtectedRoute adminOnly>
             <AuditLogPage />
           </ProtectedRoute>
         }
@@ -110,7 +117,7 @@ export function App() {
       <Route
         path="/users"
         element={
-          <ProtectedRoute>
+          <ProtectedRoute adminOnly>
             <UsersPage />
           </ProtectedRoute>
         }
