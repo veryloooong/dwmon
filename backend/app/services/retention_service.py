@@ -40,7 +40,8 @@ class ArtifactRetentionService:
         size_bytes = len(content)
         digest = hashlib.sha256(content).hexdigest()
         max_bytes = max_mb * 1024 * 1024
-        safe_name = "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in Path(filename).name)[:200]
+        raw_safe = "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in Path(filename).name)
+        safe_name = raw_safe.encode("utf-8")[:200].decode("utf-8", errors="ignore")
 
         artifact_id = uuid4()
         storage_path: str | None = None

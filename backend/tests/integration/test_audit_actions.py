@@ -115,9 +115,9 @@ async def test_creating_source_audits_actor_and_source_without_config_secrets(ap
 
 
 @pytest.mark.parametrize("changes", [
-    {"queue": "heavy"}, {"enabled": False}, {"enabled": True}, {"cron_expr": "0 8 * * *"}, {"catch_up": False},
+    {"enabled": False}, {"enabled": True}, {"cron_expr": "0 8 * * *"}, {"catch_up": False},
     {"config": {"base_url": "https://updated.example.invalid"}},
-], ids=["queue", "pause", "enable", "schedule", "catch-up", "config"])
+], ids=["pause", "enable", "schedule", "catch-up", "config"])
 async def test_effective_source_edit_audits_once_without_config_secrets(
     api_client, login_as, web_source_config, changes,
 ):

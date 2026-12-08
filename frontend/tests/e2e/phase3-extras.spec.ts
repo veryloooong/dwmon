@@ -280,7 +280,6 @@ test("sources table shows Edit action and telegram form exposes max_gb, keyword 
     id: "00000000-0000-0000-0000-000000000777",
     name: "telegram-example-archive-channel",
     kind: "telegram_channel",
-    queue: "heavy",
     enabled: true,
     cron_expr: "5 9 * * *",
     catch_up: true,
@@ -320,7 +319,6 @@ test("source modal rejects string exclude_filename_keywords and hides telegram_b
     id: "00000000-0000-0000-0000-000000000778",
     name: "telegram-example-archive-channel",
     kind: "telegram_channel",
-    queue: "heavy",
     enabled: true,
     cron_expr: "5 9 * * *",
     catch_up: true,
@@ -335,7 +333,6 @@ test("source modal rejects string exclude_filename_keywords and hides telegram_b
   await dialog.getByRole("tab", { name: "JSON" }).click()
   await dialog.getByLabel("Source JSON").fill(
     JSON.stringify({
-      queue: tgSource.queue,
       enabled: tgSource.enabled,
       cron_expr: tgSource.cron_expr,
       catch_up: tgSource.catch_up,

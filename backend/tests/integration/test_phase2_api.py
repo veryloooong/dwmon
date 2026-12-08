@@ -101,7 +101,6 @@ async def test_sources_runs_notifications_and_oathnet_upload(phase2_client) -> N
         json={
             "name": "telegram-example_ch1",
             "kind": "telegram_channel",
-            "queue": "fast",
             "enabled": True,
             "cron_expr": "0 5 * * *",
             "catch_up": True,

@@ -88,19 +88,16 @@ _ACTIVE_TG_CHANNELS: dict[str, dict[str, object]] = {
     "1000000001": {
         "name": "telegram-example_channel_1",
         "channel": "@example_channel_1",
-        "queue": "fast",
         "cron_expr": "0 5 * * *",
     },
     "1000000002": {
         "name": "telegram-example_channel_2",
         "channel": "@example_channel_2",
-        "queue": "fast",
         "cron_expr": "0 5 * * *",
     },
     "1000000003": {
         "name": "telegram-example-archive-channel",
         "channel": "1000000003",
-        "queue": "heavy",
         "cron_expr": "30 5 * * *",
         "max_gb": 2,
         "exclude_filename_keywords": ["cookies", "token", "cards"],
@@ -135,7 +132,6 @@ def import_checkpoints(
                     src = Source(
                         name="secretline-free",
                         kind="secretline",
-                        queue="fast",
                         enabled=True,
                         cron_expr="0 5 * * *",
                         catch_up=True,
@@ -145,7 +141,6 @@ def import_checkpoints(
                     )
                     await repo.create(src)
                 else:
-                    src.queue = "fast"
                     src.cron_expr = "0 5 * * *"
                     src.checkpoint = checkpoint
                     await repo.save(src)
@@ -161,7 +156,6 @@ def import_checkpoints(
                     if not preserve_last_run:
                         ch_state["last_run"] = max(existing_last, now_str) if existing_last else now_str
                     name = str(spec["name"])
-                    queue = str(spec["queue"])
                     cron_expr = str(spec["cron_expr"])
                     src_cfg = {
                         "channel": str(spec["channel"]),
@@ -176,7 +170,6 @@ def import_checkpoints(
                         src = Source(
                             name=name,
                             kind=SourceKind.TELEGRAM_CHANNEL.value,
-                            queue=queue,
                             enabled=True,
                             cron_expr=cron_expr,
                             catch_up=True,
@@ -186,7 +179,6 @@ def import_checkpoints(
                         )
                         await repo.create(src)
                     else:
-                        src.queue = queue
                         src.cron_expr = cron_expr
                         src.config = src_cfg
                         src.checkpoint = ch_state

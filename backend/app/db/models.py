@@ -110,7 +110,6 @@ class Source(Base):
     id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
     name: Mapped[str] = mapped_column(String(128), unique=True, nullable=False, index=True)
     kind: Mapped[str] = mapped_column(String(32), nullable=False)
-    queue: Mapped[str] = mapped_column(String(16), nullable=False, default="fast")
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     cron_expr: Mapped[str] = mapped_column(String(64), nullable=False, default="0 5 * * *")
     catch_up: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)

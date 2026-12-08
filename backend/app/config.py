@@ -22,6 +22,10 @@ class Settings(BaseSettings):
     tg_api_id: int | None = None
     tg_api_hash: str = ""
     tg_session_path: str = "/var/lib/dwmon/sessions/tg"
+    worker_queue_name: str = "dwmon:jobs"
+    worker_max_jobs: int = 1
+    worker_lease_ttl_seconds: int = 120
+    worker_lease_renew_seconds: float = 30.0
 
     def resolved_encryption_key(self) -> str:
         key = self.dwmon_encryption_key.strip()

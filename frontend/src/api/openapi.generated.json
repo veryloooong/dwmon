@@ -1368,12 +1368,6 @@
             "minLength": 1,
             "title": "Name",
             "type": "string"
-          },
-          "queue": {
-            "default": "fast",
-            "pattern": "^(fast|heavy)$",
-            "title": "Queue",
-            "type": "string"
           }
         },
         "required": [
@@ -1432,10 +1426,6 @@
             "title": "Name",
             "type": "string"
           },
-          "queue": {
-            "title": "Queue",
-            "type": "string"
-          },
           "quota_state": {
             "additionalProperties": true,
             "title": "Quota State",
@@ -1451,7 +1441,6 @@
           "id",
           "name",
           "kind",
-          "queue",
           "enabled",
           "cron_expr",
           "catch_up",
@@ -1509,18 +1498,6 @@
               }
             ],
             "title": "Enabled"
-          },
-          "queue": {
-            "anyOf": [
-              {
-                "pattern": "^(fast|heavy)$",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Queue"
           }
         },
         "title": "SourceUpdateRequest",

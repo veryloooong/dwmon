@@ -108,7 +108,6 @@ async def test_pipeline_runner_4_stages_exclusions_hibp_and_siem_output(db_sessi
     src = Source(
         name="test-source",
         kind="fake_test",
-        queue="fast",
         enabled=True,
         config={},
         checkpoint={},
@@ -186,7 +185,7 @@ async def test_pipeline_runner_4_stages_exclusions_hibp_and_siem_output(db_sessi
     assert "p1" in notifs[0].title.lower()
 
     # A fetch exception should leave a failed run with an error summary.
-    src_fail = Source(name="failing", kind="fake_fail", queue="fast", enabled=True, config={}, checkpoint={})
+    src_fail = Source(name="failing", kind="fake_fail", enabled=True, config={}, checkpoint={})
     await SqlAlchemySourceRepository(db_session).create(src_fail)
     fail_col = _FakeCollector([], should_fail=True)
     fail_col.kind = "fake_fail"
@@ -200,9 +199,16 @@ async def test_pipeline_runner_4_stages_exclusions_hibp_and_siem_output(db_sessi
 class _FakeArqPool:
     def __init__(self) -> None:
         self.calls: list[dict] = []
+        self.seen_ids: set[str] = set()
 
-    async def enqueue_job(self, func_name: str, *args, **kwargs) -> None:
+    async def enqueue_job(self, func_name: str, *args, **kwargs):
         self.calls.append({"func": func_name, "args": args, "kwargs": kwargs})
+        job_id = kwargs.get("_job_id")
+        if job_id is not None:
+            if job_id in self.seen_ids:
+                return None
+            self.seen_ids.add(job_id)
+        return {"job_id": job_id}
 
 
 async def test_scheduler_tick_skips_manual_upload_and_uses_deterministic_job_id() -> None:
@@ -222,7 +228,6 @@ async def test_scheduler_tick_skips_manual_upload_and_uses_deterministic_job_id(
             Source(
                 name="manual-upload",
                 kind=SourceKind.MANUAL_UPLOAD.value,
-                queue="fast",
                 enabled=True,
                 cron_expr="0 0 31 2 *",
                 catch_up=False,
@@ -235,7 +240,6 @@ async def test_scheduler_tick_skips_manual_upload_and_uses_deterministic_job_id(
             Source(
                 name="bad-cron",
                 kind="secretline",
-                queue="fast",
                 enabled=True,
                 cron_expr="not a valid cron",
                 catch_up=True,
@@ -247,7 +251,6 @@ async def test_scheduler_tick_skips_manual_upload_and_uses_deterministic_job_id(
             Source(
                 name="secretline-free",
                 kind="secretline",
-                queue="fast",
                 enabled=True,
                 cron_expr="5 5 * * *",
                 catch_up=True,
@@ -265,13 +268,14 @@ async def test_scheduler_tick_skips_manual_upload_and_uses_deterministic_job_id(
     await engine.dispose()
 
     assert enqueued_1 == 1
-    assert enqueued_2 == 1
+    assert enqueued_2 == 0
     assert len(pool.calls) == 2
     assert pool.calls[0]["args"] == (str(due_src.id), "scheduled")
-    assert pool.calls[0]["kwargs"]["_queue_name"] == "dwmon:fast"
+    assert pool.calls[0]["kwargs"]["_queue_name"] == "dwmon:jobs"
     job_id_1 = pool.calls[0]["kwargs"].get("_job_id")
     job_id_2 = pool.calls[1]["kwargs"].get("_job_id")
     assert job_id_1 is not None and job_id_1.startswith(f"sched:{due_src.id}:")
+    assert job_id_1.endswith(":dwmon:jobs")
     assert job_id_1 == job_id_2
 
 
@@ -336,7 +340,7 @@ async def test_pipeline_isolates_webhook_output_failure_and_preserves_findings_a
     db_session, tmp_path: Path
 ) -> None:
     cipher = FernetPasswordCipher(Fernet.generate_key().decode())
-    src = Source(name="siem-outage-src", kind="fake_siem", queue="fast", enabled=True, config={}, checkpoint={})
+    src = Source(name="siem-outage-src", kind="fake_siem", enabled=True, config={}, checkpoint={})
     await SqlAlchemySourceRepository(db_session).create(src)
 
     scope_repo = SqlAlchemyScopeRepository(db_session)
@@ -418,7 +422,7 @@ async def test_pipeline_isolates_oversized_fields_and_invalid_exclusion_regex(
     db_session, tmp_path: Path
 ) -> None:
     cipher = FernetPasswordCipher(Fernet.generate_key().decode())
-    src = Source(name="malformed-obs-src", kind="fake_bad", queue="fast", enabled=True, config={}, checkpoint={})
+    src = Source(name="malformed-obs-src", kind="fake_bad", enabled=True, config={}, checkpoint={})
     await SqlAlchemySourceRepository(db_session).create(src)
 
     scope_repo = SqlAlchemyScopeRepository(db_session)
@@ -484,7 +488,7 @@ async def test_pipeline_does_not_advance_checkpoint_when_ingest_error_occurs(
 ) -> None:
     cipher = FernetPasswordCipher(Fernet.generate_key().decode())
     src = Source(
-        name="ingest-err-src", kind="fake_ing_err", queue="fast", enabled=True, config={}, checkpoint={"cursor": "old"}
+        name="ingest-err-src", kind="fake_ing_err", enabled=True, config={}, checkpoint={"cursor": "old"}
     )
     await SqlAlchemySourceRepository(db_session).create(src)
 
@@ -600,10 +604,19 @@ async def test_artifact_purge_preserves_legacy_shared_storage_path_and_handles_l
     assert len(Path(retained.storage_path).name.encode("utf-8")) <= 255
     assert svc.read_retained(retained) == payload
 
+    # 3) Multibyte UTF-8 filename (<200 chars, >255 bytes with prefix) must truncate by UTF-8 bytes, not code points.
+    multibyte_name = ("é" * 113) + ".html"
+    retained_mb = await svc.retain_if_small(
+        run_id=None, filename=multibyte_name, content=payload, max_mb=5, ttl_days=7
+    )
+    assert retained_mb.storage_path is not None
+    assert len(Path(retained_mb.storage_path).name.encode("utf-8")) <= 255
+    assert svc.read_retained(retained_mb) == payload
+
 
 async def test_pipeline_run_does_not_wedge_when_on_run_started_fails(db_session, tmp_path: Path) -> None:
     cipher = FernetPasswordCipher(Fernet.generate_key().decode())
-    src = Source(name="hook-err-src", kind="fake_hook_err", queue="fast", enabled=True, config={}, checkpoint={})
+    src = Source(name="hook-err-src", kind="fake_hook_err", enabled=True, config={}, checkpoint={})
     await SqlAlchemySourceRepository(db_session).create(src)
     await db_session.commit()
 
@@ -643,3 +656,136 @@ async def test_pipeline_run_does_not_wedge_when_on_run_started_fails(db_session,
     assert len(runs) == 1
     assert runs[0].status == RunStatus.FAILED.value
     assert runs[0].finished_at is not None
+
+
+def test_worker_settings_unified_queue_and_unlimited_timeout() -> None:
+    from arq.worker import create_worker
+
+    from app.workers import tasks
+
+    assert hasattr(tasks, "WorkerSettings")
+    assert not hasattr(tasks, "FastWorkerSettings")
+    assert not hasattr(tasks, "HeavyWorkerSettings")
+    assert tasks.WorkerSettings.queue_name == "dwmon:jobs"
+    assert tasks.WorkerSettings.job_timeout == 86_400 * 30
+    assert tasks.WorkerSettings.max_jobs == 1
+    assert tasks.WorkerSettings.allow_abort_jobs is True
+    assert not getattr(tasks.WorkerSettings, "cron_jobs", None)
+
+    worker = create_worker(tasks.WorkerSettings)
+    assert worker.queue_name == "dwmon:jobs"
+    assert worker.max_jobs == 1
+    assert worker.job_timeout_s == 86_400 * 30
+    assert worker.allow_abort_jobs is True
+
+
+async def test_run_source_job_renews_in_progress_and_cancel_leases(tmp_path: Path) -> None:
+    import asyncio
+
+    from arq.constants import in_progress_key_prefix
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+    from app.config import Settings
+    from app.db.models import Base
+    from app.workers.tasks import run_source_job
+
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+
+    async with factory() as session:
+        src = Source(name="lease-src", kind="fake_slow", enabled=True, config={}, checkpoint={})
+        await SqlAlchemySourceRepository(session).create(src)
+        await session.commit()
+        src_id = src.id
+
+    class _SlowCollector:
+        kind = "fake_slow"
+
+        async def collect(self, config, checkpoint, dry_run=False, *, scope):
+            from app.collectors.base import CollectorResult
+
+            await asyncio.sleep(0.12)
+            return CollectorResult(observations=[], updated_checkpoint=checkpoint)
+
+    reg = CollectorRegistry()
+    reg.register(_SlowCollector())
+
+    class _FakeRedis:
+        def __init__(self) -> None:
+            self.set_calls: list[tuple[str, str, int | None]] = []
+            self.pexpire_calls: list[tuple[str, int]] = []
+            self.deleted: list[str] = []
+
+        async def set(self, key: str, value: str, ex: int | None = None) -> None:
+            self.set_calls.append((key, value, ex))
+
+        async def pexpire(self, key: str, ms: int) -> None:
+            self.pexpire_calls.append((key, ms))
+
+        async def delete(self, key: str) -> None:
+            self.deleted.append(key)
+
+        async def xadd(self, *_args, **_kwargs) -> str:
+            return "1-0"
+
+    fake_redis = _FakeRedis()
+    key = Fernet.generate_key().decode()
+    cfg = Settings(
+        dwmon_encryption_key=key,
+        dwmon_jwt_secret="x" * 40,
+        artifact_dir=str(tmp_path / "artifacts"),
+        worker_lease_ttl_seconds=10,
+        worker_lease_renew_seconds=0.03,
+    )
+    ctx = {
+        "settings": cfg,
+        "session_factory": factory,
+        "redis_client": fake_redis,
+        "cipher": FernetPasswordCipher(key),
+        "registry": reg,
+        "job_id": "job-lease-123",
+    }
+    status = await run_source_job(ctx, str(src_id), trigger="scheduled")
+    await engine.dispose()
+
+    assert status == RunStatus.SUCCEEDED.value
+    in_prog_key = f"{in_progress_key_prefix}job-lease-123"
+    in_prog_renewals = [ms for k, ms in fake_redis.pexpire_calls if k == in_prog_key]
+    assert len(in_prog_renewals) >= 2
+    assert all(ms == 10_000 for ms in in_prog_renewals)
+    assert len(fake_redis.set_calls) == 1
+    run_job_key = fake_redis.set_calls[0][0]
+    assert run_job_key.startswith("dwmon:run:job:")
+    assert any(k == run_job_key and ms == 10_000 for k, ms in fake_redis.pexpire_calls)
+    assert run_job_key in fake_redis.deleted
+
+
+async def test_scheduler_enqueues_daily_artifact_purge_at_04_utc() -> None:
+    from datetime import UTC, datetime
+
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+    from app.db.models import Base
+    from app.workers.scheduler import tick_once
+
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+
+    pool = _FakeArqPool()
+    await tick_once(factory, pool, now=datetime(2026, 12, 8, 3, 59, 0, tzinfo=UTC))
+    assert pool.calls == []
+
+    await tick_once(factory, pool, now=datetime(2026, 12, 8, 4, 0, 15, tzinfo=UTC))
+    assert len(pool.calls) == 1
+    assert pool.calls[0]["func"] == "purge_expired_artifacts_job"
+    assert pool.calls[0]["kwargs"]["_queue_name"] == "dwmon:jobs"
+    assert pool.calls[0]["kwargs"]["_job_id"] == "purge:2026-12-08:dwmon:jobs"
+
+    pool.calls.clear()
+    await tick_once(factory, pool, now=datetime(2026, 12, 8, 4, 5, 0, tzinfo=UTC))
+    assert pool.calls == []
+    await engine.dispose()

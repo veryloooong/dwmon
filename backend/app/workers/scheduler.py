@@ -46,6 +46,7 @@ def scheduled_slot_id(
     checkpoint: dict,
     now: datetime,
     catch_up: bool = True,
+    queue_name: str | None = None,
 ) -> str:
     """Deterministic job_id for a due cron window to prevent duplicate enqueue on 60s ticks."""
     last_raw = checkpoint.get("last_run")
@@ -59,11 +60,18 @@ def scheduled_slot_id(
         slot_dt = croniter(cron_expr, now).get_prev(datetime)
     if slot_dt.tzinfo is None:
         slot_dt = slot_dt.replace(tzinfo=UTC)
-    return f"sched:{source_id}:{int(slot_dt.timestamp())}"
+    suffix = f":{queue_name}" if queue_name else ""
+    return f"sched:{source_id}:{int(slot_dt.timestamp())}{suffix}"
 
 
-async def tick_once(session_factory: async_sessionmaker[AsyncSession], redis_pool) -> int:
-    now = datetime.now(UTC)
+async def tick_once(
+    session_factory: async_sessionmaker[AsyncSession],
+    redis_pool,
+    *,
+    now: datetime | None = None,
+) -> int:
+    now = now or datetime.now(UTC)
+    queue_name = get_settings().worker_queue_name
     enqueued = 0
     async with session_factory() as session:
         sources = await SqlAlchemySourceRepository(session).list_enabled()
@@ -73,19 +81,37 @@ async def tick_once(session_factory: async_sessionmaker[AsyncSession], redis_poo
             try:
                 if not is_source_due(src.cron_expr, src.checkpoint, now, catch_up=src.catch_up):
                     continue
-                job_id = scheduled_slot_id(src.id, src.cron_expr, src.checkpoint, now, catch_up=src.catch_up)
-                queue_name = "dwmon:heavy" if src.queue == "heavy" else "dwmon:fast"
-                await redis_pool.enqueue_job(
+                job_id = scheduled_slot_id(
+                    src.id, src.cron_expr, src.checkpoint, now, catch_up=src.catch_up, queue_name=queue_name
+                )
+                job = await redis_pool.enqueue_job(
                     "run_source_job",
                     str(src.id),
                     "scheduled",
                     _queue_name=queue_name,
                     _job_id=job_id,
                 )
-                enqueued += 1
-                logger.info("Enqueued source=%s queue=%s job_id=%s", src.name, queue_name, job_id)
+                if job is not None:
+                    enqueued += 1
+                    logger.info("Enqueued source=%s queue=%s job_id=%s", src.name, queue_name, job_id)
+                else:
+                    logger.debug("Skipped already-queued source=%s queue=%s job_id=%s", src.name, queue_name, job_id)
             except Exception as exc:
                 logger.exception("Scheduler evaluation error for source=%s: %s", src.name, exc)
+
+    if now.hour == 4 and now.minute < 2:
+        purge_job_id = f"purge:{now.strftime('%Y-%m-%d')}:{queue_name}"
+        try:
+            purge_job = await redis_pool.enqueue_job(
+                "purge_expired_artifacts_job",
+                _queue_name=queue_name,
+                _job_id=purge_job_id,
+            )
+            if purge_job is not None:
+                enqueued += 1
+                logger.info("Enqueued artifact purge queue=%s job_id=%s", queue_name, purge_job_id)
+        except Exception as exc:
+            logger.exception("Scheduler artifact purge enqueue error: %s", exc)
     return enqueued
 
 

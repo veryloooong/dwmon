@@ -259,7 +259,6 @@ async def test_sources_reject_non_list_exclude_filename_keywords(api_client, log
         json={
             "name": "bad-tg-kw",
             "kind": "telegram_channel",
-            "queue": "fast",
             "enabled": True,
             "cron_expr": "0 5 * * *",
             "catch_up": True,
@@ -274,7 +273,6 @@ async def test_sources_reject_non_list_exclude_filename_keywords(api_client, log
         json={
             "name": "bad-tg-kw-item",
             "kind": "telegram_channel",
-            "queue": "fast",
             "enabled": True,
             "cron_expr": "0 5 * * *",
             "catch_up": True,
@@ -289,7 +287,6 @@ async def test_sources_reject_non_list_exclude_filename_keywords(api_client, log
         json={
             "name": "good-tg-kw",
             "kind": "telegram_channel",
-            "queue": "fast",
             "enabled": True,
             "cron_expr": "0 5 * * *",
             "catch_up": True,
@@ -354,7 +351,6 @@ async def test_list_sources_redacts_config_for_non_admin_and_non_admin_api_keys(
         json={
             "name": "secret-config-source",
             "kind": "telegram_channel",
-            "queue": "fast",
             "enabled": True,
             "cron_expr": "0 5 * * *",
             "catch_up": True,

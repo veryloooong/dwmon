@@ -1174,11 +1174,6 @@ export interface components {
             kind: components["schemas"]["SourceKind"];
             /** Name */
             name: string;
-            /**
-             * Queue
-             * @default fast
-             */
-            queue: string;
         };
         /**
          * SourceKind
@@ -1210,8 +1205,6 @@ export interface components {
             kind: string;
             /** Name */
             name: string;
-            /** Queue */
-            queue: string;
             /** Quota State */
             quota_state: {
                 [key: string]: unknown;
@@ -1234,8 +1227,6 @@ export interface components {
             cron_expr?: string | null;
             /** Enabled */
             enabled?: boolean | null;
-            /** Queue */
-            queue?: string | null;
         };
         /** TokenResponse */
         TokenResponse: {

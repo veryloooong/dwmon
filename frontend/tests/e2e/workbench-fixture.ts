@@ -44,7 +44,7 @@ export const account = {
 
 export const source = {
   id: "30000000-0000-4000-8000-000000000001", name: "Synthetic source", kind: "web_bs4",
-  queue: "fast", enabled: true, cron_expr: "0 5 * * *", catch_up: true,
+  enabled: true, cron_expr: "0 5 * * *", catch_up: true,
   config: { url: "https://synthetic.example.invalid" }, checkpoint: {}, quota_state: {}, updated_at: timestamp,
 }
 

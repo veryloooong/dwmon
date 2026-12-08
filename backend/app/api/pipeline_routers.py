@@ -71,7 +71,6 @@ def _validate_cron_expr(v: str | None) -> str | None:
 class SourceCreateRequest(BaseModel):
     name: str = Field(min_length=1, max_length=128)
     kind: SourceKind
-    queue: str = Field(default="fast", pattern="^(fast|heavy)$")
     enabled: bool = True
     cron_expr: str = "0 5 * * *"
     catch_up: bool = True
@@ -93,7 +92,6 @@ class SourceCreateRequest(BaseModel):
 
 
 class SourceUpdateRequest(BaseModel):
-    queue: str | None = Field(default=None, pattern="^(fast|heavy)$")
     enabled: bool | None = None
     cron_expr: str | None = None
     catch_up: bool | None = None
@@ -115,7 +113,6 @@ class SourceOut(BaseModel):
     id: UUID
     name: str
     kind: str
-    queue: str
     enabled: bool
     cron_expr: str
     catch_up: bool
@@ -316,7 +313,6 @@ async def create_source(
     src = Source(
         name=body.name,
         kind=body.kind.value,
-        queue=body.queue,
         enabled=body.enabled,
         cron_expr=body.cron_expr,
         catch_up=body.catch_up,
@@ -335,7 +331,6 @@ async def create_source(
             diff={
                 "name": created.name,
                 "kind": created.kind,
-                "queue": created.queue,
                 "enabled": created.enabled,
                 "cron_expr": created.cron_expr,
                 "catch_up": created.catch_up,
@@ -359,9 +354,6 @@ async def update_source(
     if src is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Source not found")
     diff: dict[str, Any] = {}
-    if body.queue is not None and body.queue != src.queue:
-        diff["queue"] = {"from": src.queue, "to": body.queue}
-        src.queue = body.queue
     if body.enabled is not None and body.enabled != src.enabled:
         diff["enabled"] = {"from": src.enabled, "to": body.enabled}
         src.enabled = body.enabled
@@ -619,7 +611,6 @@ async def upload_oathnet_html(
             Source(
                 name="manual-upload",
                 kind=SourceKind.MANUAL_UPLOAD.value,
-                queue="fast",
                 enabled=True,
                 cron_expr="0 0 31 2 *",
                 catch_up=False,

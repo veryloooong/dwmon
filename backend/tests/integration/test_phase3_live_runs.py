@@ -251,10 +251,9 @@ async def test_findings_filter_by_run_id(api_app, api_client, login_as):
 async def test_cancel_run_signals_arq_abort_for_worker_job(tmp_path):
     from arq.constants import abort_jobs_ss
 
-    from app.workers.tasks import FastWorkerSettings, HeavyWorkerSettings
+    from app.workers.tasks import WorkerSettings
 
-    assert FastWorkerSettings.allow_abort_jobs is True
-    assert HeavyWorkerSettings.allow_abort_jobs is True
+    assert WorkerSettings.allow_abort_jobs is True
 
     entered = asyncio.Event()
     release = asyncio.Event()

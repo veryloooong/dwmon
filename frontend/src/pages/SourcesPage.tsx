@@ -27,7 +27,6 @@ import { StatusPill } from "../components/SeverityPill"
 import { getNextCronRuns } from "../utils/cron"
 
 interface SourceDraft {
-  queue: string
   enabled: boolean
   cron_expr: string
   catch_up: boolean
@@ -117,7 +116,6 @@ export function SourcesPage() {
   const [createOpen, setCreateOpen] = useState(false)
   const [newName, setNewName] = useState("")
   const [newKind, setNewKind] = useState("telegram_channel")
-  const [newQueue, setNewQueue] = useState("fast")
   const [newCron, setNewCron] = useState("0 5 * * *")
   const [newChannel, setNewChannel] = useState("")
   const [newBaseUrl, setNewBaseUrl] = useState("")
@@ -151,7 +149,6 @@ export function SourcesPage() {
 
   const openEditor = (src: SourceOut) => {
     const initial: SourceDraft = {
-      queue: src.queue,
       enabled: src.enabled,
       cron_expr: src.cron_expr,
       catch_up: src.catch_up,
@@ -204,7 +201,6 @@ export function SourcesPage() {
         return
       }
       setDraft({
-        queue: typeof parsed.queue === "string" ? parsed.queue : draft.queue,
         enabled: typeof parsed.enabled === "boolean" ? parsed.enabled : draft.enabled,
         cron_expr: typeof parsed.cron_expr === "string" ? parsed.cron_expr : draft.cron_expr,
         catch_up: typeof parsed.catch_up === "boolean" ? parsed.catch_up : draft.catch_up,
@@ -281,7 +277,6 @@ export function SourcesPage() {
         body: JSON.stringify({
           name: newName.trim(),
           kind: newKind,
-          queue: newQueue,
           enabled: newKind !== "scripted",
           cron_expr: newCron.trim(),
           catch_up: true,
@@ -382,7 +377,6 @@ export function SourcesPage() {
             <tr>
               <th>Name</th>
               <th>Kind</th>
-              <th>Queue</th>
               <th>Schedule</th>
               <th>Enabled</th>
               <th>Actions</th>
@@ -395,7 +389,6 @@ export function SourcesPage() {
                   {src.name}
                 </td>
                 <td className="dw-mono">{src.kind}</td>
-                <td className="dw-mono">{src.queue}</td>
                 <td className="dw-mono">{src.cron_expr}</td>
                 <td>
                   <StatusPill status={src.enabled ? "enabled" : "disabled"} />
@@ -429,7 +422,7 @@ export function SourcesPage() {
             ))}
             {!isLoading && (sources ?? []).length === 0 && (
               <tr>
-                <td colSpan={6} style={{ color: "var(--dw-text-muted)" }}>
+                <td colSpan={5} style={{ color: "var(--dw-text-muted)" }}>
                   No sources configured.
                 </td>
               </tr>
@@ -442,23 +435,15 @@ export function SourcesPage() {
       <Modal opened={createOpen} onClose={() => setCreateOpen(false)} title="New source" size="md">
         <Stack gap="sm">
           <TextInput label="Name" value={newName} onChange={(e) => setNewName(e.currentTarget.value)} />
-          <Group grow>
-            <NativeSelect
-              label="Source kind"
-              value={newKind}
-              data={CREATE_SOURCE_KINDS.map((k) => ({
-                value: k,
-                label: SOURCE_KIND_LABELS[k] ?? k,
-              }))}
-              onChange={(e) => setNewKind(e.currentTarget.value)}
-            />
-            <NativeSelect
-              label="Queue"
-              value={newQueue}
-              data={["fast", "heavy"]}
-              onChange={(e) => setNewQueue(e.currentTarget.value)}
-            />
-          </Group>
+          <NativeSelect
+            label="Source kind"
+            value={newKind}
+            data={CREATE_SOURCE_KINDS.map((k) => ({
+              value: k,
+              label: SOURCE_KIND_LABELS[k] ?? k,
+            }))}
+            onChange={(e) => setNewKind(e.currentTarget.value)}
+          />
 
           {newKind === "telegram_channel" && (
             <TextInput
@@ -586,32 +571,24 @@ export function SourcesPage() {
                       </Text>
                     )}
                   </Box>
-                  <Group grow>
-                    <Select
-                      label="Queue"
-                      value={draft.queue}
-                      data={["fast", "heavy"]}
-                      onChange={(val) => updateDraft({ queue: val ?? "fast" })}
+                  {editing.kind === "telegram_channel" ? (
+                    <TextInput
+                      label="Channel"
+                      className="dw-mono"
+                      value={typeof draft.config.channel === "string" ? draft.config.channel : ""}
+                      onChange={(e) =>
+                        updateDraft({ config: { ...draft.config, channel: e.currentTarget.value } })
+                      }
                     />
-                    {editing.kind === "telegram_channel" ? (
-                      <TextInput
-                        label="Channel"
-                        className="dw-mono"
-                        value={typeof draft.config.channel === "string" ? draft.config.channel : ""}
-                        onChange={(e) =>
-                          updateDraft({ config: { ...draft.config, channel: e.currentTarget.value } })
-                        }
-                      />
-                    ) : (
-                      <TextInput
-                        label="Target URL"
-                        value={String(draft.config[editing.kind === "rest_api" ? "url" : "base_url"] ?? "")}
-                        onChange={(e) => updateDraft({ config: {
-                          ...draft.config, [editing.kind === "rest_api" ? "url" : "base_url"]: e.currentTarget.value,
-                        } })}
-                      />
-                    )}
-                  </Group>
+                  ) : (
+                    <TextInput
+                      label="Target URL"
+                      value={String(draft.config[editing.kind === "rest_api" ? "url" : "base_url"] ?? "")}
+                      onChange={(e) => updateDraft({ config: {
+                        ...draft.config, [editing.kind === "rest_api" ? "url" : "base_url"]: e.currentTarget.value,
+                      } })}
+                    />
+                  )}
                   {editing.kind === "telegram_channel" && (
                     <Group grow>
                       <TextInput
