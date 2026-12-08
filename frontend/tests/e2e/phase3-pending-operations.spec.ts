@@ -309,3 +309,40 @@ test("transient log stream read error retries while the run is active", async ({
   await expect(page.getByText(/\[output\] status=succeeded/)).toBeVisible({ timeout: 6000 })
   expect(logAttempts).toBe(2)
 })
+
+test("transient stream and status check failure still reconnects and captures final logs", async ({ page, api }) => {
+  let activeRun = { ...run, status: "running", finished_at: null as string | null, error_summary: null as string | null }
+  let logAttempts = 0
+  let failNextStatus = false
+  api.stub("GET", "/runs", ({ params }) => ({ json: paginated([activeRun], params) }))
+  api.stub("GET", `/runs/${run.id}`, () => {
+    if (failNextStatus) {
+      failNextStatus = false
+      return { status: 502, json: { detail: "Bad gateway" } }
+    }
+    return { json: activeRun }
+  })
+  api.stub("GET", `/runs/${run.id}/logs`, () => {
+    logAttempts += 1
+    if (logAttempts === 1) {
+      failNextStatus = true
+      return { status: 502, json: { detail: "Bad gateway" } }
+    }
+    activeRun = { ...run, status: "succeeded" }
+    return {
+      contentType: "text/event-stream",
+      body: [
+        `data: ${JSON.stringify({ timestamp: run.started_at, stage: "fetch", level: "INFO", message: "Collector started" })}\n\n`,
+        `data: ${JSON.stringify({ timestamp: run.finished_at, stage: "output", level: "INFO", message: "status=succeeded\npublished=3" })}\n\n`,
+        "event: done\n\n",
+      ].join(""),
+    }
+  })
+
+  await visit(page, "Runs")
+  await page.getByRole("link", { name: source.name, exact: true }).click()
+  await page.getByRole("tab", { name: "Logs" }).click()
+
+  await expect(page.getByText(/\[output\] status=succeeded/)).toBeVisible({ timeout: 6000 })
+  expect(logAttempts).toBe(2)
+})

@@ -144,14 +144,18 @@ export function RunDetailPage() {
           queryClient.setQueryData(["run", runId], latest)
           void queryClient.invalidateQueries({ queryKey: ["run-stages", runId] })
           latestStatus = latest.status
-        } catch {
+        } catch (statusErr) {
+          if (controller.signal.aborted) return
+          const nonRetryable = statusErr instanceof ApiError && statusErr.status >= 400 && statusErr.status < 500
+          if (!nonRetryable && (sawActive || streamErr !== null) && consecutiveErrors < 5) {
+            if (streamErr === null) consecutiveErrors += 1
+            await sleepAbortable(1_500)
+            continue
+          }
           void queryClient.invalidateQueries({ queryKey: ["run", runId] })
           void queryClient.invalidateQueries({ queryKey: ["run-stages", runId] })
-          if (streamErr !== null) {
-            setLogError(streamErr instanceof Error ? streamErr.message : "Failed to stream logs")
-          } else {
-            setLogFinished(true)
-          }
+          const err = streamErr ?? statusErr
+          setLogError(err instanceof Error ? err.message : "Failed to stream logs")
           return
         }
 
