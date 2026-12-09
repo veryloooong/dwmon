@@ -3,7 +3,7 @@ from functools import lru_cache
 from cryptography.fernet import Fernet
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from app.security.auth import DISALLOWED_JWT_SECRETS, MIN_JWT_SECRET_LENGTH
+from app.security.auth import MIN_JWT_SECRET_BYTES, validate_jwt_secret
 
 
 class Settings(BaseSettings):
@@ -38,12 +38,12 @@ class Settings(BaseSettings):
         return key
 
     def resolved_jwt_secret(self) -> str:
-        secret = self.dwmon_jwt_secret.strip()
-        if not secret or len(secret) < MIN_JWT_SECRET_LENGTH or secret in DISALLOWED_JWT_SECRETS:
+        try:
+            return validate_jwt_secret(self.dwmon_jwt_secret)
+        except ValueError:
             raise ValueError(
-                f"DWMON_JWT_SECRET must be set to a strong non-default secret (>= {MIN_JWT_SECRET_LENGTH} characters)"
-            )
-        return secret
+                f"DWMON_JWT_SECRET must be set to at least {MIN_JWT_SECRET_BYTES} generated random bytes encoded as hex"
+            ) from None
 
 
 @lru_cache

@@ -9,7 +9,13 @@ from uuid import UUID
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.collectors.base import CollectionScope, CollectorRegistry, CollectorResult, RawObservation
+from app.collectors.base import (
+    CollectionScope,
+    CollectorPlugin,
+    CollectorRegistry,
+    CollectorResult,
+    RawObservation,
+)
 from app.db.models import Account, Finding, PipelineRun, RunStage, ScopeRule, Source
 from app.domain.classifiers import (
     build_dedupe_key,
@@ -86,6 +92,10 @@ class SourceUnavailable(LookupError):
     pass
 
 
+class UnsupportedSourceKind(ValueError):
+    pass
+
+
 class PipelineRunner:
     """Execute the 4-stage pipeline (`fetch` -> `process` -> `ingest` -> `output`)."""
 
@@ -105,7 +115,7 @@ class PipelineRunner:
         hibp: EnricherPlugin,
         run_logs: RunLogRepository | None = None,
         hibp_quota: SourceQuotaRepository | None = None,
-        acquire_run_lock: Callable[[UUID], Awaitable[None]] | None = None,
+        acquire_run_lock: Callable[[UUID | str], Awaitable[None]] | None = None,
     ) -> None:
         self._session = session
         self._registry = registry
@@ -147,6 +157,14 @@ class PipelineRunner:
             if retry_of is not None and (retry is None or str(retry.failed_run_id) != retry_of):
                 raise SourceUnavailable(f"Source {source_id} retry has been superseded")
 
+        try:
+            collector = self._registry.get(source.kind)
+        except KeyError as exc:
+            raise UnsupportedSourceKind(f"No collector is registered for {source.kind!r}") from exc
+        if self._acquire_run_lock is not None and source.kind == SourceKind.SECRETLINE.value:
+            # Secretline relies on shared session and download paths across sources.
+            await self._acquire_run_lock(SourceKind.SECRETLINE.value)
+
         run = await self._runs.create_run(
             PipelineRun(
                 source_id=source.id,
@@ -169,7 +187,8 @@ class PipelineRunner:
                 await on_run_started(run_id)
             report = self._collector_progress(run_id) if report_progress and self._run_logs is not None else None
             result = await self._execute(
-                source, run, fetch_stage, rule, cfg, dry_run, report, publish_progress=report_progress and not dry_run
+                collector, source, run, fetch_stage, rule, cfg, dry_run, report,
+                publish_progress=report_progress and not dry_run,
             )
             if not dry_run and fetch_stage.status == StageStatus.SUCCEEDED.value and FETCH_RETRY_KEY in source.quota_state:
                 await self._clear_fetch_retry(source.id)
@@ -254,7 +273,8 @@ class PipelineRunner:
         return run.status == RunStatus.CANCELLED.value
 
     async def _execute(
-        self, source: Source, run: PipelineRun, fetch_stage: RunStage, rule: ScopeRule, cfg: dict[str, Any], dry_run: bool,
+        self, collector: CollectorPlugin, source: Source, run: PipelineRun, fetch_stage: RunStage, rule: ScopeRule,
+        cfg: dict[str, Any], dry_run: bool,
         report: Callable[[str, str], Awaitable[None]] | None, *, publish_progress: bool = False,
     ) -> PipelineRun:
         async def _save_checkpoint(cp: dict[str, Any]) -> None:
@@ -274,8 +294,9 @@ class PipelineRunner:
 
         # Stage 1: FETCH
         try:
-            plugin = self._registry.get(source.kind)
-            col_res: CollectorResult = await plugin.collect(cfg, dict(source.checkpoint), dry_run=dry_run, scope=scope)
+            col_res: CollectorResult = await collector.collect(
+                cfg, dict(source.checkpoint), dry_run=dry_run, scope=scope
+            )
             if await self._is_cancelled(run):
                 return run
             retained_ids: list[UUID] = []

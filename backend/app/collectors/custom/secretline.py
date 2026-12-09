@@ -25,6 +25,7 @@ from app.collectors.base import (
 )
 from app.config import get_settings
 from app.domain.classifiers import matches_scope_target
+from app.domain.enums import SourceKind
 from app.domain.run_logs import ProgressCode
 from app.security.ssrf import resolve_pinned_outbound_url, validate_outbound_url, validate_outbound_url_syntax
 
@@ -40,7 +41,7 @@ _DEFAULT_MAX_BYTES = 2 * 1024 * 1024 * 1024
 class SecretlineCollector:
     """Migrated Secretline.top free-dump index parser, captcha solver, and mirror harvester."""
 
-    kind = "secretline"
+    kind = SourceKind.SECRETLINE.value
 
     def __init__(
         self,
@@ -49,6 +50,10 @@ class SecretlineCollector:
     ) -> None:
         self._opener_factory = opener_factory or self._build_authenticated_opener
         self._downloader = downloader
+
+    @staticmethod
+    def validate_base_url(url: str) -> None:
+        validate_outbound_url_syntax(url, require_https=True, allowed_hosts=_ALLOWED_BASE_HOSTS)
 
     @staticmethod
     def solve_captcha(page_html: str) -> tuple[str, str]:

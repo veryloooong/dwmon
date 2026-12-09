@@ -11,8 +11,8 @@ Tracks all 35 confirmed findings from [final-report.md](./final-report.md) (base
 | Critical | 1 | 1 | 0 | 0 |
 | High | 13 | 13 | 0 | 0 |
 | Medium | 15 | 13 | 2 | 0 |
-| Low | 6 | 2 | 0 | 4 |
-| **Total** | **35** | **29** | **2** | **4** |
+| Low | 6 | 5 | 1 | 0 |
+| **Total** | **35** | **32** | **3** | **0** |
 
 ## Critical
 
@@ -54,9 +54,9 @@ Tracks all 35 confirmed findings from [final-report.md](./final-report.md) (base
 
 ## Low
 
-- [ ] **#30** — JWT signing secret validated by length only — weak operator-chosen secrets accepted (`JWT`) — `auth.py`.
-- [ ] **#31** — FastAPI documentation and OpenAPI schema unauthenticated and reachable on host (`Missing Auth`) — `main.py`, `docker-compose.yml`, `nginx.conf`.
+- [x] **#30** — JWT signing secret validated by length only — weak operator-chosen secrets accepted (`JWT`) — Require hex-encoded key material of at least 32 bytes and reject low-diversity, repeated, and sequential values.
+- [x] **#31** — FastAPI documentation and OpenAPI schema unauthenticated and reachable on host (`Missing Auth`) — Accepted as intended by the owner.
 - [x] **#32** — OathNet HTML / ULP manual upload endpoint accepts any file type with no validation (`File Upload`) — Fixed in `4c83d6d` (`.html`/`.htm` extension check, filename sanitization, bounded upload size).
-- [ ] **#33** — Upload OathNet HTML — Analyst-level endpoint performs Admin-only source creation (`Missing Auth`) — `pipeline_routers.py`.
-- [ ] **#34** — Source-kind enum and collector registry disagree (`Business Logic`) — `enums.py`, `tasks.py`, `pipeline_routers.py`.
+- [x] **#33** — Upload OathNet HTML — Analyst-level endpoint performs Admin-only source creation (`Missing Auth`) — Initial upload source creation requires Admin access and writes a source creation audit event.
+- [x] **#34** — Source-kind enum and collector registry disagree (`Business Logic`) — Secretline can be created through the API and UI. Unsupported legacy kinds are skipped during scheduling and rejected before manual collection. Secretline runs serialize access to shared files.
 - [x] **#35** — Artifact retention collides on content hash and does not react to policy changes (`Business Logic`) — Fixed (per-artifact storage paths, audited expiry updates when retention limits are lowered, and catch-up for overdue purges after a missed 04:00 UTC window).

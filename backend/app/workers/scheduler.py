@@ -77,7 +77,7 @@ async def tick_once(
     async with session_factory() as session:
         sources = await SqlAlchemySourceRepository(session).list_enabled()
         for src in sources:
-            if src.kind == SourceKind.MANUAL_UPLOAD.value:
+            if src.kind not in SourceKind or src.kind == SourceKind.MANUAL_UPLOAD.value:
                 continue
             try:
                 retry = FetchRetry.read(src.quota_state)

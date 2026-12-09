@@ -1,5 +1,6 @@
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from secrets import token_hex
 from threading import get_ident
 from uuid import uuid4
 
@@ -238,6 +239,7 @@ async def test_scheduler_tick_skips_manual_upload_and_uses_deterministic_job_id(
                 checkpoint={},
             )
         )
+        await repo.create(Source(name="legacy-bot", kind="telegram_bot"))
         # A malformed schedule must leave the valid source eligible for the same tick.
         await repo.create(
             Source(
@@ -747,7 +749,7 @@ async def test_run_source_job_renews_in_progress_and_cancel_leases(tmp_path: Pat
     key = Fernet.generate_key().decode()
     cfg = Settings(
         dwmon_encryption_key=key,
-        dwmon_jwt_secret="x" * 40,
+        dwmon_jwt_secret=token_hex(32),
         artifact_dir=str(tmp_path / "artifacts"),
         worker_lease_ttl_seconds=10,
         worker_lease_renew_seconds=0.03,
@@ -869,7 +871,7 @@ async def test_purge_expired_artifacts_job_shortens_in_progress_lease(tmp_path: 
     key = Fernet.generate_key().decode()
     cfg = Settings(
         dwmon_encryption_key=key,
-        dwmon_jwt_secret="x" * 40,
+        dwmon_jwt_secret=token_hex(32),
         artifact_dir=str(tmp_path / "artifacts"),
         worker_lease_ttl_seconds=120,
         worker_lease_renew_seconds=30.0,

@@ -1,3 +1,5 @@
+from secrets import token_hex
+
 import pytest
 from cryptography.fernet import Fernet
 from httpx import ASGITransport, AsyncClient
@@ -24,7 +26,7 @@ async def api_app():
     settings = Settings(
         database_url="sqlite+aiosqlite:///:memory:",
         dwmon_encryption_key=fernet_key,
-        dwmon_jwt_secret="integration-test-jwt-secret-key-32b!",
+        dwmon_jwt_secret=token_hex(32),
     )
     app = create_app(settings=settings, session_factory=factory)
 

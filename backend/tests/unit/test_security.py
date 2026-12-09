@@ -2,6 +2,7 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+from secrets import token_hex
 
 import pytest
 from cryptography.fernet import Fernet
@@ -40,7 +41,7 @@ def test_argon2_password_hasher() -> None:
 
 
 def test_jwt_token_provider() -> None:
-    provider = JwtTokenProvider(secret="test-secret-key-at-least-32-bytes-long", expire_minutes=30)
+    provider = JwtTokenProvider(secret=token_hex(32), expire_minutes=30)
     token = provider.create_access_token(user_id="user-123", username="alice", role=Role.ANALYST)
     claims = provider.decode_token(token)
     assert claims.sub == "user-123"
@@ -71,8 +72,25 @@ def test_settings_resolved_jwt_secret_fails_closed(monkeypatch: pytest.MonkeyPat
         Settings(_env_file=None, dwmon_jwt_secret="dev-insecure-jwt-secret-change-in-prod-32b").resolved_jwt_secret()
     with pytest.raises(ValueError, match="DWMON_JWT_SECRET"):
         Settings(_env_file=None, dwmon_jwt_secret="a" * 31).resolved_jwt_secret()
-    valid = "x" * 32
+    valid = token_hex(32)
     assert Settings(_env_file=None, dwmon_jwt_secret=valid).resolved_jwt_secret() == valid
+
+
+@pytest.mark.parametrize(
+    "bad_secret",
+    [
+        "correct-horse-battery-staple-2026!",
+        "a5" * 32,
+        bytes(range(16)).hex() * 2,
+        bytes(range(32)).hex(),
+    ],
+    ids=["passphrase", "repetition", "repeated-block", "sequence"],
+)
+def test_jwt_secret_rejects_predictable_values(bad_secret: str) -> None:
+    with pytest.raises(ValueError, match="generated"):
+        JwtTokenProvider(secret=bad_secret)
+    with pytest.raises(ValueError, match="DWMON_JWT_SECRET"):
+        Settings(_env_file=None, dwmon_jwt_secret=bad_secret).resolved_jwt_secret()
 
 
 def test_uvicorn_entrypoint_requires_jwt_secret(tmp_path: Path) -> None:
@@ -90,7 +108,7 @@ def test_uvicorn_entrypoint_requires_jwt_secret(tmp_path: Path) -> None:
     assert missing.returncode != 0
     assert "DWMON_JWT_SECRET must be set" in missing.stderr
 
-    env["DWMON_JWT_SECRET"] = "synthetic-entrypoint-test-value-32"
+    env["DWMON_JWT_SECRET"] = token_hex(32)
     configured = subprocess.run(command, cwd=tmp_path, env=env, capture_output=True, text=True, timeout=15)
     assert configured.returncode == 0, configured.stderr
 
@@ -115,7 +133,7 @@ def test_uvicorn_entrypoint_requires_encryption_key(tmp_path: Path) -> None:
     ]
     env = {
         "PYTHONPATH": str(Path(__file__).resolve().parents[2]),
-        "DWMON_JWT_SECRET": "synthetic-entrypoint-test-value-32",
+        "DWMON_JWT_SECRET": token_hex(32),
     }
     missing = subprocess.run(command, cwd=tmp_path, env=env, capture_output=True, text=True, timeout=15)
     assert missing.returncode != 0

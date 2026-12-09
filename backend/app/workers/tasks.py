@@ -20,8 +20,9 @@ from app.collectors.web_bs4 import WebBs4Collector
 from app.config import Settings, get_settings
 from app.db.session import create_engine_and_sessionmaker
 from app.db.source_runs import SourceAlreadyRunning, create_source_run_factory, source_run_session
+from app.domain.enums import SourceKind
 from app.enrichers.hibp import HibpRangeEnricher
-from app.pipeline.runner import PipelineRunner, SourceUnavailable
+from app.pipeline.runner import PipelineRunner, SourceUnavailable, UnsupportedSourceKind
 from app.publishers.sinks import CompositePublisher, RedisStreamPublisher, WebhookPublisher
 from app.repositories.quota import SqlAlchemySourceQuotaRepository
 from app.repositories.sqlalchemy import (
@@ -47,6 +48,8 @@ def build_default_registry(settings: Settings, factory: async_sessionmaker[Async
     reg.register(ScriptedCollector(settings, factory))
     reg.register(SecretlineCollector())
     reg.register(TelegramChannelCollector())
+    if set(reg.list_kinds()) != set(SourceKind):
+        raise RuntimeError("Default collectors and source kinds must match")
     return reg
 
 
@@ -181,7 +184,7 @@ async def run_source_job(
             return run.status
         except SourceAlreadyRunning:
             return "skipped"
-        except SourceUnavailable:
+        except (SourceUnavailable, UnsupportedSourceKind):
             if trigger != "scheduled":
                 raise
             return "skipped"

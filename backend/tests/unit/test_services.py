@@ -1,6 +1,7 @@
 import csv
 import io
 from pathlib import Path
+from secrets import token_hex
 
 import openpyxl
 import pytest
@@ -99,7 +100,7 @@ async def test_auth_service_user_and_api_key(db_session) -> None:
         users=SqlAlchemyUserRepository(db_session),
         api_keys=SqlAlchemyApiKeyRepository(db_session),
         hasher=PasswordHasher(),
-        jwt_provider=JwtTokenProvider("unit-test-jwt-secret-key-32bytes!", expire_minutes=60),
+        jwt_provider=JwtTokenProvider(token_hex(32), expire_minutes=60),
     )
     user = await svc.create_user("sec_admin", "AdminPass!123", Role.ADMIN)
     await db_session.commit()

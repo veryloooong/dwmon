@@ -6,4 +6,4 @@ export const SEVERITIES = ["p1_candidate","p1_confirmed","p2","p3","info"] as co
 
 export const ROLES = ["admin","analyst","read_only"] as const
 
-export const SOURCE_KINDS = ["scripted","telegram_channel","telegram_bot","web_bs4","rest_api","manual_upload"] as const
+export const SOURCE_KINDS = ["telegram_channel","web_bs4","rest_api","scripted","secretline","manual_upload"] as const

@@ -2,6 +2,7 @@ import json
 from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
+from secrets import token_hex
 from types import SimpleNamespace
 
 import pytest
@@ -39,7 +40,7 @@ async def phase2_client(tmp_path: Path, monkeypatch):
     settings = Settings(
         database_url="sqlite+aiosqlite:///:memory:",
         dwmon_encryption_key=Fernet.generate_key().decode(),
-        dwmon_jwt_secret="phase2-integration-jwt-secret-32b!",
+        dwmon_jwt_secret=token_hex(32),
         artifact_dir=str(tmp_path / "artifacts"),
         scratch_dir=str(tmp_path / "scratch"),
         tg_api_id=12345,

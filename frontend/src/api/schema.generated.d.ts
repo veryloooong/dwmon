@@ -1220,7 +1220,7 @@ export interface components {
          * SourceKind
          * @enum {string}
          */
-        SourceKind: "scripted" | "telegram_channel" | "telegram_bot" | "web_bs4" | "rest_api" | "manual_upload";
+        SourceKind: "telegram_channel" | "web_bs4" | "rest_api" | "scripted" | "secretline" | "manual_upload";
         /** SourceOut */
         SourceOut: {
             /** Catch Up */

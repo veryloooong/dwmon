@@ -134,7 +134,7 @@ def import_checkpoints(
                 if src is None:
                     src = Source(
                         name="secretline-free",
-                        kind="secretline",
+                        kind=SourceKind.SECRETLINE.value,
                         enabled=True,
                         cron_expr="0 5 * * *",
                         catch_up=True,

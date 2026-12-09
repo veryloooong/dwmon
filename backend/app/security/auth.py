@@ -1,8 +1,12 @@
 import hashlib
 import hmac
+import re
 import secrets
+from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from itertools import pairwise
+from math import log2
 from uuid import UUID, uuid4
 
 import jwt
@@ -38,25 +42,30 @@ class PasswordHasher:
             return False
 
 
-MIN_JWT_SECRET_LENGTH = 32
-DISALLOWED_JWT_SECRETS = frozenset(
-    {
-        "dev-insecure-jwt-secret-change-in-prod-32b",
-        "change_me_random_hex_secret_at_least_32_bytes",
-    }
-)
+MIN_JWT_SECRET_BYTES = 32
+_JWT_SECRET_FORMAT = re.compile(rf"(?:[0-9A-Fa-f]{{2}}){{{MIN_JWT_SECRET_BYTES},}}")
+
+
+def validate_jwt_secret(secret: str) -> str:
+    cleaned = secret.strip()
+    guidance = f"JWT secret must be generated from at least {MIN_JWT_SECRET_BYTES} random bytes encoded as hex"
+    if not _JWT_SECRET_FORMAT.fullmatch(cleaned):
+        raise ValueError(guidance)
+
+    key = bytes.fromhex(cleaned)
+    empirical_bits = sum(count * log2(len(key) / count) for count in Counter(key).values())
+    repeated = key in (key + key)[1:-1]
+    sequential = len({(right - left) % 256 for left, right in pairwise(key)}) == 1
+    if empirical_bits < 128 or repeated or sequential:
+        raise ValueError(guidance)
+    return cleaned
 
 
 class JwtTokenProvider:
     """HS256 JWT issuer and validator."""
 
     def __init__(self, secret: str, expire_minutes: int = 480, algorithm: str = "HS256") -> None:
-        cleaned = secret.strip()
-        if len(cleaned) < MIN_JWT_SECRET_LENGTH:
-            raise ValueError(f"JWT secret must be at least {MIN_JWT_SECRET_LENGTH} characters")
-        if cleaned in DISALLOWED_JWT_SECRETS:
-            raise ValueError("JWT secret must not use a known default or placeholder value")
-        self._secret = cleaned
+        self._secret = validate_jwt_secret(secret)
         self._expire_minutes = expire_minutes
         self._algorithm = algorithm
 

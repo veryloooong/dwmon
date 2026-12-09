@@ -323,6 +323,8 @@ test("source modal rejects string exclude_filename_keywords and hides telegram_b
     cron_expr: "5 9 * * *",
     catch_up: true,
     config: { channel: "1000000003", max_gb: 2, exclude_filename_keywords: ["cookies"] },
+    checkpoint: {},
+    quota_state: {},
   }
   api.stub("GET", "/sources", () => ({ json: [tgSource] }))
 
@@ -347,5 +349,13 @@ test("source modal rejects string exclude_filename_keywords and hides telegram_b
   const createDialog = page.getByRole("dialog", { name: "New source" })
   const kindOptions = await createDialog.getByLabel("Source kind").locator("option").allTextContents()
   expect(kindOptions).toContain("Telegram channel")
+  expect(kindOptions).toContain("Secretline")
   expect(kindOptions).not.toContain("Telegram bot")
+
+  api.stub("POST", "/sources", () => ({ status: 201, json: {} }))
+  await createDialog.getByLabel("Name", { exact: true }).fill("fixture-secretline")
+  await createDialog.getByLabel("Source kind").selectOption("secretline")
+  await createDialog.getByRole("button", { name: "Create source" }).click()
+  await expect.poll(() => api.requests.find(({ method, path }) => method === "POST" && path === "/sources")?.body)
+    .toMatchObject({ name: "fixture-secretline", kind: "secretline", config: {} })
 })

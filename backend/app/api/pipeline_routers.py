@@ -17,6 +17,7 @@ from app.api.bounded_upload import MAX_UPLOAD_REQUEST_BYTES, BoundedUploadRoute
 from app.api.deps import get_app_settings, get_cipher, get_session, require_roles
 from app.api.run_logs import run_log_events
 from app.collectors.base import CollectorRegistry, validate_rg_pattern
+from app.collectors.custom.secretline import SecretlineCollector
 from app.collectors.manual_upload import ManualUploadCollector
 from app.collectors.rest_api import RestSourceConfig
 from app.config import Settings
@@ -24,7 +25,7 @@ from app.db.models import AuditEvent, Source, User
 from app.db.source_runs import SourceAlreadyRunning, SourceRunSession, source_run_session
 from app.domain.enums import Role, RunStatus, SourceKind, StageStatus
 from app.enrichers.hibp import HibpRangeEnricher
-from app.pipeline.runner import PipelineRunner
+from app.pipeline.runner import PipelineRunner, UnsupportedSourceKind
 from app.publishers.sinks import CompositePublisher, RedisStreamPublisher, WebhookPublisher
 from app.repositories.quota import SqlAlchemySourceQuotaRepository
 from app.repositories.sqlalchemy import (
@@ -48,6 +49,7 @@ pipeline_router = APIRouter(prefix="/api/v1")
 
 oathnet_router = APIRouter(route_class=BoundedUploadRoute)
 HibpDailyLimit = Annotated[int, Field(strict=True, ge=1)]
+_MANUAL_UPLOAD_SOURCE = "manual-upload"
 
 
 def _validate_source_config(v: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -203,6 +205,8 @@ async def _get_source_run_session(
             yield locked
     except SourceAlreadyRunning as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+    except UnsupportedSourceKind as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
 
 
 def _build_runner(
@@ -299,7 +303,12 @@ def _serialize_source(src: Source, include_config: bool) -> SourceOut:
     return model.model_copy(update={"config": config, "hibp_daily_limit": src.quota_state.get("limit")})
 
 
-def _validate_rest_source(kind: str, config: dict[str, Any]) -> None:
+def _validate_collector_config(kind: str, config: dict[str, Any]) -> None:
+    if kind == SourceKind.SECRETLINE.value and config.get("base_url"):
+        try:
+            SecretlineCollector.validate_base_url(config["base_url"])
+        except ValueError as exc:
+            raise HTTPException(422, "Secretline requires an approved HTTPS base URL") from exc
     if kind != SourceKind.REST_API.value:
         return
     try:
@@ -327,6 +336,27 @@ async def _validate_script_binding(
     ))
 
 
+async def _audit_source_creation(session: AsyncSession, source: Source, actor: User) -> None:
+    limit = source.quota_state.get("limit")
+    await SqlAlchemyAuditRepository(session).add(
+        AuditEvent(
+            actor=actor.username,
+            action="source.create",
+            target_type="source",
+            target_id=source.id,
+            diff={
+                "name": source.name,
+                "kind": source.kind,
+                "enabled": source.enabled,
+                "cron_expr": source.cron_expr,
+                "catch_up": source.catch_up,
+                "config": _redact_sensitive_config(source.config),
+                **({"hibp_daily_limit": limit} if limit is not None else {}),
+            },
+        )
+    )
+
+
 @pipeline_router.get("/sources", response_model=list[SourceOut])
 async def list_sources(
     request: Request,
@@ -344,7 +374,7 @@ async def create_source(
     _user: User = Depends(require_roles(Role.ADMIN, scope="admin")),
     session: AsyncSession = Depends(get_session),
 ) -> SourceOut:
-    _validate_rest_source(body.kind.value, body.config)
+    _validate_collector_config(body.kind.value, body.config)
     repo = SqlAlchemySourceRepository(session)
     if await repo.get_by_name(body.name) is not None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Source name already exists")
@@ -360,23 +390,7 @@ async def create_source(
     )
     created = await repo.create(src)
     await _validate_script_binding(session, src.kind, src.config, _user, src.id)
-    await SqlAlchemyAuditRepository(session).add(
-        AuditEvent(
-            actor=_user.username,
-            action="source.create",
-            target_type="source",
-            target_id=created.id,
-            diff={
-                "name": created.name,
-                "kind": created.kind,
-                "enabled": created.enabled,
-                "cron_expr": created.cron_expr,
-                "catch_up": created.catch_up,
-                "config": _redact_sensitive_config(created.config),
-                **({"hibp_daily_limit": body.hibp_daily_limit} if body.hibp_daily_limit is not None else {}),
-            },
-        )
-    )
+    await _audit_source_creation(session, created, _user)
     await session.commit()
     return _serialize_source(created, include_config=True)
 
@@ -393,6 +407,8 @@ async def update_source(
     src = await repo.get_by_id(source_id, for_update=editing_limit)
     if src is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Source not found")
+    if body.enabled is True and src.kind not in SourceKind:
+        raise HTTPException(422, f"No collector is registered for {src.kind!r}")
     diff: dict[str, Any] = {}
     if body.enabled is not None and body.enabled != src.enabled:
         diff["enabled"] = {"from": src.enabled, "to": body.enabled}
@@ -413,7 +429,7 @@ async def update_source(
         src.quota_state = quota_state
     if body.config is not None:
         config = _restore_redacted_config(body.config, src.config)
-        _validate_rest_source(src.kind, config)
+        _validate_collector_config(src.kind, config)
         if config != src.config:
             await _validate_script_binding(session, src.kind, config, _user, src.id)
             diff["config"] = {
@@ -679,15 +695,17 @@ async def upload_oathnet_html(
         raise HTTPException(422, "Expected an OathNet HTML results page") from exc
 
     # Serialize creation of the reserved source before it has a database ID.
-    await locked.acquire("manual-upload")
+    await locked.acquire(_MANUAL_UPLOAD_SOURCE)
     session = locked.session
     src_repo = SqlAlchemySourceRepository(session)
-    src = await src_repo.get_by_name("manual-upload")
+    src = await src_repo.get_by_name(_MANUAL_UPLOAD_SOURCE)
     new_source = src is None
     if src is None:
+        if not _has_admin_config_access(request, user):
+            raise HTTPException(403, "An administrator must initialize OathNet uploads")
         src = await src_repo.create(
             Source(
-                name="manual-upload",
+                name=_MANUAL_UPLOAD_SOURCE,
                 kind=SourceKind.MANUAL_UPLOAD.value,
                 enabled=True,
                 cron_expr="0 0 31 2 *",
@@ -697,6 +715,7 @@ async def upload_oathnet_html(
                 quota_state={},
             )
         )
+        await _audit_source_creation(session, src, user)
     if src.kind != SourceKind.MANUAL_UPLOAD.value:
         raise HTTPException(409, "Manual upload source has the wrong kind")
 

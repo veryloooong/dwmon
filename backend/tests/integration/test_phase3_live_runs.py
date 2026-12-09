@@ -1,4 +1,5 @@
 import asyncio
+from secrets import token_hex
 from uuid import uuid4
 
 import pytest
@@ -16,12 +17,13 @@ from app.workers.tasks import run_source_job
 
 
 @pytest.mark.parametrize("first_status", ["succeeded", "failed"])
-async def test_same_source_runs_are_serialized(tmp_path, first_status):
+@pytest.mark.parametrize("source_kind", ["telegram_channel", "secretline"])
+async def test_same_source_runs_are_serialized(tmp_path, first_status, source_kind):
     entered = asyncio.Event()
     release = asyncio.Event()
 
     class PausedCollector:
-        kind = "telegram_channel"
+        kind = source_kind
 
         async def collect(self, config, checkpoint, dry_run=False, *, scope=None):
             if config.get("pause") and not entered.is_set():
@@ -35,7 +37,7 @@ async def test_same_source_runs_are_serialized(tmp_path, first_status):
         _env_file=None,
         database_url=f"sqlite+aiosqlite:///{tmp_path / 'source-lock.db'}",
         dwmon_encryption_key=Fernet.generate_key().decode(),
-        dwmon_jwt_secret="synthetic-source-lock-test-signing-key",
+        dwmon_jwt_secret=token_hex(32),
     )
     engine, factory = create_engine_and_sessionmaker(settings.database_url)
     try:
@@ -43,8 +45,8 @@ async def test_same_source_runs_are_serialized(tmp_path, first_status):
             await connection.run_sync(Base.metadata.create_all)
         async with factory() as session:
             admin = User(username="lock-admin", role=Role.ADMIN.value, password_hash="unused")
-            source = Source(name="paused", kind="telegram_channel", config={"pause": True})
-            other = Source(name="independent", kind="telegram_channel")
+            source = Source(name="paused", kind=source_kind, config={"pause": True})
+            other = Source(name="independent", kind=source_kind)
             session.add_all([admin, source, other, ScopeRule(output_settings={"redis_streams_enabled": False})])
             await session.commit()
 
@@ -70,7 +72,8 @@ async def test_same_source_runs_are_serialized(tmp_path, first_status):
                     response = await client.post(f"{source_path}/{action}")
                     assert response.status_code == 409
                 assert await run_source_job(ctx, str(source.id)) == "skipped"
-                assert await run_source_job(ctx, str(other.id)) == "succeeded"
+                other_status = "skipped" if source_kind == "secretline" else "succeeded"
+                assert await run_source_job(ctx, str(other.id)) == other_status
                 active = (await client.get("/api/v1/runs", params={"source_id": str(source.id)})).json()
                 assert active["total"] == 1
             finally:
@@ -81,6 +84,7 @@ async def test_same_source_runs_are_serialized(tmp_path, first_status):
             rerun = await client.post(f"{source_path}/run")
             assert rerun.status_code == 200
             assert rerun.json()["status"] == "succeeded"
+            assert await run_source_job(ctx, str(other.id)) == "succeeded"
     finally:
         await engine.dispose()
 
@@ -106,7 +110,7 @@ async def test_run_is_visible_to_other_requests_during_collection(tmp_path, trig
         _env_file=None,
         database_url=f"sqlite+aiosqlite:///{tmp_path / 'live-runs.db'}",
         dwmon_encryption_key=Fernet.generate_key().decode(),
-        dwmon_jwt_secret="synthetic-live-run-test-signing-key",
+        dwmon_jwt_secret=token_hex(32),
         artifact_dir=str(tmp_path / "artifacts"),
     )
     engine, factory = create_engine_and_sessionmaker(settings.database_url)
@@ -192,7 +196,7 @@ async def test_get_run_detail_and_cancel_active_run_prevents_overwrite(tmp_path)
         _env_file=None,
         database_url=f"sqlite+aiosqlite:///{tmp_path / 'cancel-run.db'}",
         dwmon_encryption_key=Fernet.generate_key().decode(),
-        dwmon_jwt_secret="synthetic-cancel-run-test-signing-key",
+        dwmon_jwt_secret=token_hex(32),
         artifact_dir=str(tmp_path / "artifacts"),
     )
     engine, factory = create_engine_and_sessionmaker(settings.database_url)
@@ -359,7 +363,7 @@ async def test_cancel_run_signals_arq_abort_for_worker_job(tmp_path):
         _env_file=None,
         database_url=f"sqlite+aiosqlite:///{tmp_path / 'arq-abort.db'}",
         dwmon_encryption_key=Fernet.generate_key().decode(),
-        dwmon_jwt_secret="synthetic-arq-abort-test-signing-key",
+        dwmon_jwt_secret=token_hex(32),
         artifact_dir=str(tmp_path / "artifacts"),
     )
     engine, factory = create_engine_and_sessionmaker(settings.database_url)

@@ -20,6 +20,7 @@ import { Play, Plus, Upload } from "lucide-react"
 import { useNavigate } from "react-router-dom"
 
 import { apiFetch } from "../api/client"
+import { SOURCE_KINDS } from "../api/enums.generated"
 import type { PipelineRunOut, RunStageOut, SourceOut } from "../api/types"
 import { useAuth } from "../auth/AuthContext"
 import { CollectorScriptsModal, useCollectorScripts } from "../components/CollectorScriptsModal"
@@ -46,10 +47,12 @@ const SOURCE_KIND_LABELS: Record<string, string> = {
   telegram_bot: "Telegram bot",
   web_bs4: "Web HTML",
   rest_api: "REST API",
+  secretline: "Secretline",
   manual_upload: "Manual upload",
   scripted: "Scripted",
 }
-const CREATE_SOURCE_KINDS = ["telegram_channel", "web_bs4", "rest_api", "scripted"] as const
+const CREATE_SOURCE_KINDS = SOURCE_KINDS.filter((kind) => kind !== "manual_upload")
+const RUNNABLE_SOURCE_KINDS = new Set<string>(CREATE_SOURCE_KINDS)
 
 function objectValue(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === "object" && !Array.isArray(value)
@@ -93,6 +96,11 @@ const SCHEMA_REFERENCE_BY_KIND: Record<string, Array<{ key: string; type: string
     { key: "url", type: "string", def: "-", desc: "Target endpoint URL" },
     { key: "records_path", type: "string", def: "-", desc: "Dotted path to the JSON records array" },
     { key: "fields", type: "object", def: "-", desc: "Map observation fields to dotted record paths. Domain and username are required." },
+  ],
+  secretline: [
+    { key: "base_url", type: "string", def: "https://secretline.top", desc: "Approved HTTPS Secretline endpoint" },
+    { key: "max_bytes", type: "number", def: "2147483648", desc: "Maximum download size in bytes" },
+    { key: "rg_pattern", type: "string", def: "Scope domains", desc: "Ripgrep pattern for filtering dump contents" },
   ],
 }
 
@@ -425,7 +433,7 @@ export function SourcesPage() {
                           size="compact-xs"
                           variant="subtle"
                           leftSection={<Play size={11} />}
-                          disabled={src.kind === "telegram_bot"}
+                          disabled={!RUNNABLE_SOURCE_KINDS.has(src.kind)}
                           onClick={() => void handleTriggerRun(src.id)}
                         >
                           Run
@@ -896,7 +904,12 @@ export function SourcesPage() {
 
             <Group justify="space-between">
               <Group gap="xs">
-                <Button variant="default" onClick={() => void handleDryRun()} loading={testing}>
+                <Button
+                  variant="default"
+                  onClick={() => void handleDryRun()}
+                  disabled={!RUNNABLE_SOURCE_KINDS.has(editing.kind)}
+                  loading={testing}
+                >
                   Dry run
                 </Button>
                 <Button variant="subtle" onClick={() => setShowSchemaRef((v) => !v)}>
