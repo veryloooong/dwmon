@@ -5,6 +5,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime, timedelta
@@ -236,6 +237,8 @@ class TelegramChannelCollector:
         catch_up = bool(config.get("catch_up", True))
         max_days = int(config.get("max_catchup_days", 14))
         max_bytes = int(float(config.get("max_gb", 4.0)) * (1024**3))
+        raw_budget = config.get("max_run_minutes")
+        max_run_minutes = float(raw_budget) if raw_budget is not None else 0.0
         exclude_keywords = parse_exclude_keywords(config.get("exclude_filename_keywords"))
         rg_pattern = str(config.get("rg_pattern") or "")
         scratch_dir = Path(config.get("scratch_dir") or settings.scratch_dir)
@@ -258,6 +261,7 @@ class TelegramChannelCollector:
         filtered = 0
         oversized = 0
         downloaded = 0
+        budget_reached = False
 
         await scope.report(ProgressCode.WAIT_TELEGRAM)
         async with _session_lock(Path(f"{session_path}.lock")):
@@ -276,6 +280,7 @@ class TelegramChannelCollector:
                 ch_id = str(entity.id)
                 label = str(getattr(entity, "username", None) or ch_id)
                 await scope.report(ProgressCode.SCAN_TELEGRAM)
+                scan_started = time.monotonic()
 
                 async for msg in client.iter_messages(entity, offset_date=now):
                     msg_dt = getattr(msg, "date", None)
@@ -314,6 +319,11 @@ class TelegramChannelCollector:
                         preview_logs.append(ProgressCode.PREVIEW_FILE.format(item=int(msg.id), size=doc_size)[1])
                         continue
 
+                    if max_run_minutes > 0 and (time.monotonic() - scan_started) >= max_run_minutes * 60:
+                        budget_reached = True
+                        await scope.report(ProgressCode.TIME_BUDGET_REACHED, count=int(round(max_run_minutes)))
+                        break
+
                     dl_dir = scratch_dir / "tg_dl"
                     dl_dir.mkdir(parents=True, exist_ok=True)
                     os.chmod(dl_dir, 0o700)
@@ -351,17 +361,27 @@ class TelegramChannelCollector:
                         await progress_logger.flush_reports()
 
         now_str = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S")
-        updated_cp = None if dry_run else {**checkpoint, "seen": sorted(set(seen_list))[-5_000:], "last_run": now_str}
+        if dry_run:
+            updated_cp = None
+        elif budget_reached:
+            # Preserve last_run so the next run resumes remaining older messages, while keeping all scanned seen IDs.
+            updated_cp = {**checkpoint, "seen": sorted(set(seen_list))[-5_000:]}
+        else:
+            updated_cp = {**checkpoint, "seen": sorted(set(seen_list))[-5_000:], "last_run": now_str}
+        summary_line = f"Telegram downloaded={downloaded} filtered={filtered} oversized={oversized}"
+        if budget_reached:
+            summary_line += f" stopped=time_budget({int(round(max_run_minutes))}m)"
         return CollectorResult(
             observations=observations,
             updated_checkpoint=updated_cp,
-            logs=[f"Telegram downloaded={downloaded} filtered={filtered} oversized={oversized}", *preview_logs],
+            logs=[summary_line, *preview_logs],
             metrics={
                 "candidates": candidates if dry_run else downloaded,
                 "downloaded": downloaded,
                 "filtered": filtered,
                 "oversized": oversized,
                 "observations": len(observations),
+                "budget_reached": budget_reached,
             },
         )
 

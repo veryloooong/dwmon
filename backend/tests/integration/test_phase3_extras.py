@@ -306,10 +306,18 @@ async def test_sources_reject_non_list_exclude_filename_keywords(api_client, log
     good_patch = await api_client.patch(
         f"/api/v1/sources/{source_id}",
         headers=admin_headers,
-        json={"config": {"channel": "@example_channel_1", "exclude_filename_keywords": ["cards"]}},
+        json={"config": {"channel": "@example_channel_1", "exclude_filename_keywords": ["cards"], "max_run_minutes": 30}},
     )
     assert good_patch.status_code == 200
     assert good_patch.json()["config"]["exclude_filename_keywords"] == ["cards"]
+    assert good_patch.json()["config"]["max_run_minutes"] == 30
+
+    bad_budget = await api_client.patch(
+        f"/api/v1/sources/{source_id}",
+        headers=admin_headers,
+        json={"config": {"channel": "@example_channel_1", "max_run_minutes": -5}},
+    )
+    assert bad_budget.status_code == 422
 
 
 async def test_exports_are_audited_and_rate_limited(api_app, api_client, login_as):

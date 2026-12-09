@@ -6,6 +6,7 @@ import {
   Group,
   Modal,
   NativeSelect,
+  NumberInput,
   Select,
   Stack,
   Switch,
@@ -30,6 +31,7 @@ interface SourceDraft {
   enabled: boolean
   cron_expr: string
   catch_up: boolean
+  hibp_daily_limit?: number | null
   config: Record<string, unknown>
 }
 
@@ -77,6 +79,7 @@ const SCHEMA_REFERENCE_BY_KIND: Record<string, Array<{ key: string; type: string
     { key: "catch_up", type: "boolean", def: "true", desc: "Resume from checkpoint.last_run with 2h overlap" },
     { key: "max_catchup_days", type: "number", def: "14", desc: "Max catch-up lookback days" },
     { key: "max_gb", type: "number", def: "4", desc: "Skip attachments larger than this size (GB)" },
+    { key: "max_run_minutes", type: "number", def: "0 (unlimited)", desc: "Soft fetch time budget in minutes; stops cleanly to ingest findings and resumes next run" },
     { key: "exclude_filename_keywords", type: "string[]", def: "[]", desc: "Case-insensitive filename substrings to skip before download" },
     { key: "rg_pattern", type: "string", def: "example.com|...", desc: "ripgrep regex applied inside extracted archives" },
   ],
@@ -117,6 +120,7 @@ export function SourcesPage() {
   const [newName, setNewName] = useState("")
   const [newKind, setNewKind] = useState("telegram_channel")
   const [newCron, setNewCron] = useState("0 5 * * *")
+  const [newHibpLimit, setNewHibpLimit] = useState<number | null>(null)
   const [newChannel, setNewChannel] = useState("")
   const [newBaseUrl, setNewBaseUrl] = useState("")
   const [newItemSelector, setNewItemSelector] = useState("")
@@ -152,6 +156,7 @@ export function SourcesPage() {
       enabled: src.enabled,
       cron_expr: src.cron_expr,
       catch_up: src.catch_up,
+      hibp_daily_limit: src.hibp_daily_limit ?? undefined,
       config: src.config ?? {},
     }
     setEditing(src)
@@ -200,10 +205,17 @@ export function SourcesPage() {
         setJsonError("config.exclude_filename_keywords must be an array of strings")
         return
       }
+      const hibpLimit = parsed.hibp_daily_limit
+      if (hibpLimit !== undefined && hibpLimit !== null &&
+          (typeof hibpLimit !== "number" || !Number.isSafeInteger(hibpLimit) || hibpLimit < 1)) {
+        setJsonError("hibp_daily_limit must be a positive integer or null")
+        return
+      }
       setDraft({
         enabled: typeof parsed.enabled === "boolean" ? parsed.enabled : draft.enabled,
         cron_expr: typeof parsed.cron_expr === "string" ? parsed.cron_expr : draft.cron_expr,
         catch_up: typeof parsed.catch_up === "boolean" ? parsed.catch_up : draft.catch_up,
+        hibp_daily_limit: hibpLimit === undefined ? draft.hibp_daily_limit : hibpLimit,
         config: nextConfig,
       })
       setCollectionSchema(formatCollectionSchema(nextConfig))
@@ -253,6 +265,8 @@ export function SourcesPage() {
     () => (draft ? getNextCronRuns(draft.cron_expr, 5, new Date()) : []),
     [draft],
   )
+  const cooldown = editing?.quota_state.circuit_open_until
+  const cooldownUntil = typeof cooldown === "string" ? new Date(cooldown) : null
 
   const handleCreateSource = async () => {
     setCreating(true)
@@ -260,7 +274,7 @@ export function SourcesPage() {
     try {
       let config: Record<string, unknown> = {}
       if (newKind === "telegram_channel") {
-        config = { channel: newChannel.trim(), max_gb: 4, catch_up: true }
+        config = { channel: newChannel.trim(), max_gb: 4, max_run_minutes: 30, catch_up: true }
       } else if (newKind === "web_bs4") {
         config = {
           base_url: newBaseUrl.trim(),
@@ -280,12 +294,14 @@ export function SourcesPage() {
           enabled: newKind !== "scripted",
           cron_expr: newCron.trim(),
           catch_up: true,
+          hibp_daily_limit: newHibpLimit ?? undefined,
           config,
         }),
       })
       await queryClient.invalidateQueries({ queryKey: ["sources"] })
       setCreateOpen(false)
       setNewName("")
+      setNewHibpLimit(null)
       setNewScriptVersion(null)
       setNewChannel("")
       setNewBaseUrl("")
@@ -506,6 +522,16 @@ export function SourcesPage() {
             value={newCron}
             onChange={(e) => setNewCron(e.currentTarget.value)}
           />
+          <NumberInput
+            label="HIBP daily lookup limit"
+            description="Leave blank for unlimited lookups. Resets at 00:00 UTC."
+            min={1}
+            max={Number.MAX_SAFE_INTEGER}
+            clampBehavior="strict"
+            allowDecimal={false}
+            value={newHibpLimit ?? ""}
+            onChange={(value) => setNewHibpLimit(typeof value === "number" ? value : null)}
+          />
 
           {createError && (
             <Text size="xs" c="red" role="alert">
@@ -546,6 +572,19 @@ export function SourcesPage() {
                     value={draft.cron_expr}
                     onChange={(e) => updateDraft({ cron_expr: e.currentTarget.value })}
                   />
+                  <NumberInput
+                    label="HIBP daily lookup limit"
+                    description="Leave blank for unlimited lookups. Resets at 00:00 UTC."
+                    min={1}
+                    max={Number.MAX_SAFE_INTEGER}
+                    clampBehavior="strict"
+                    allowDecimal={false}
+                    value={draft.hibp_daily_limit ?? ""}
+                    onChange={(value) => updateDraft({ hibp_daily_limit: typeof value === "number" ? value : null })}
+                  />
+                  {cooldownUntil && cooldownUntil.getTime() > Date.now() && (
+                    <Text size="xs" c="dimmed">HIBP paused until {cooldownUntil.toLocaleString()}.</Text>
+                  )}
                   <Box component="section" aria-label="Next 5 runs" className="dw-panel" p="xs">
                     <Text size="xs" fw={600} mb={4}>
                       Next 5 runs (UTC)
@@ -610,6 +649,31 @@ export function SourcesPage() {
                             const num = Number(raw)
                             if (Number.isFinite(num) && num > 0) {
                               nextConfig.max_gb = num
+                            }
+                          }
+                          updateDraft({ config: nextConfig })
+                        }}
+                      />
+                      <TextInput
+                        label="Max run minutes"
+                        type="number"
+                        min={0}
+                        step="5"
+                        placeholder="0 (unlimited)"
+                        value={
+                          draft.config.max_run_minutes !== undefined && draft.config.max_run_minutes !== null
+                            ? String(draft.config.max_run_minutes)
+                            : ""
+                        }
+                        onChange={(e) => {
+                          const raw = e.currentTarget.value.trim()
+                          const nextConfig = { ...draft.config }
+                          if (!raw) {
+                            delete nextConfig.max_run_minutes
+                          } else {
+                            const num = Number(raw)
+                            if (Number.isFinite(num) && num >= 0) {
+                              nextConfig.max_run_minutes = num
                             }
                           }
                           updateDraft({ config: nextConfig })

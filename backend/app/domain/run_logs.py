@@ -28,6 +28,7 @@ class ProgressCode(StrEnum):
     MIRROR_RETRY = "Retrying file {item} with another mirror"
     MIRROR_TIMEOUT = "Download attempt for file {item} timed out"
     PROGRESS_LIMIT = "Additional collector progress omitted after {count} events"
+    TIME_BUDGET_REACHED = "Reached max_run_minutes ({count} min); stopping fetch to ingest collected findings"
 
     def format(self, *, item: int = 0, size: int = 0, count: int = 0) -> tuple[str, str]:
         # Collector-controlled strings never enter progress messages.

@@ -89,17 +89,20 @@ _ACTIVE_TG_CHANNELS: dict[str, dict[str, object]] = {
         "name": "telegram-example_channel_1",
         "channel": "@example_channel_1",
         "cron_expr": "0 5 * * *",
+        "max_run_minutes": 30,
     },
     "1000000002": {
         "name": "telegram-example_channel_2",
         "channel": "@example_channel_2",
         "cron_expr": "0 5 * * *",
+        "max_run_minutes": 30,
     },
     "1000000003": {
         "name": "telegram-example-archive-channel",
         "channel": "1000000003",
         "cron_expr": "30 5 * * *",
         "max_gb": 2,
+        "max_run_minutes": 45,
         "exclude_filename_keywords": ["cookies", "token", "cards"],
     },
 }
@@ -160,6 +163,7 @@ def import_checkpoints(
                     src_cfg = {
                         "channel": str(spec["channel"]),
                         "max_gb": spec.get("max_gb", 4),
+                        "max_run_minutes": spec.get("max_run_minutes", 30),
                         "catch_up": True,
                         "skip_links": True,
                     }

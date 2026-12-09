@@ -1,8 +1,9 @@
 import time
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 from uuid import UUID
 
 from arq.constants import abort_jobs_ss
@@ -20,10 +21,12 @@ from app.collectors.manual_upload import ManualUploadCollector
 from app.collectors.rest_api import RestSourceConfig
 from app.config import Settings
 from app.db.models import AuditEvent, Source, User
+from app.db.source_runs import SourceAlreadyRunning, SourceRunSession, source_run_session
 from app.domain.enums import Role, RunStatus, SourceKind, StageStatus
 from app.enrichers.hibp import HibpRangeEnricher
 from app.pipeline.runner import PipelineRunner
 from app.publishers.sinks import CompositePublisher, RedisStreamPublisher, WebhookPublisher
+from app.repositories.quota import SqlAlchemySourceQuotaRepository
 from app.repositories.sqlalchemy import (
     SqlAlchemyAccountRepository,
     SqlAlchemyArtifactRepository,
@@ -44,6 +47,7 @@ from app.services.retention_service import ArtifactRetentionService
 pipeline_router = APIRouter(prefix="/api/v1")
 
 oathnet_router = APIRouter(route_class=BoundedUploadRoute)
+HibpDailyLimit = Annotated[int, Field(strict=True, ge=1)]
 
 
 def _validate_source_config(v: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -53,6 +57,10 @@ def _validate_source_config(v: dict[str, Any] | None) -> dict[str, Any] | None:
         val = v["exclude_filename_keywords"]
         if not isinstance(val, list) or not all(isinstance(x, str) for x in val):
             raise ValueError("config.exclude_filename_keywords must be a list of strings")
+    if "max_run_minutes" in v and v["max_run_minutes"] is not None:
+        budget = v["max_run_minutes"]
+        if isinstance(budget, bool) or not isinstance(budget, (int, float)) or budget < 0:
+            raise ValueError("config.max_run_minutes must be a non-negative number")
     if "rg_pattern" in v and v["rg_pattern"] is not None:
         validate_rg_pattern(v["rg_pattern"])
     if "base_url" in v and v["base_url"] is not None and str(v["base_url"]).strip():
@@ -75,6 +83,7 @@ class SourceCreateRequest(BaseModel):
     enabled: bool = True
     cron_expr: str = "0 5 * * *"
     catch_up: bool = True
+    hibp_daily_limit: HibpDailyLimit | None = None
     config: dict[str, Any] = Field(default_factory=dict)
 
     @field_validator("cron_expr")
@@ -96,6 +105,7 @@ class SourceUpdateRequest(BaseModel):
     enabled: bool | None = None
     cron_expr: str | None = None
     catch_up: bool | None = None
+    hibp_daily_limit: HibpDailyLimit | None = None
     config: dict[str, Any] | None = None
 
     @field_validator("cron_expr")
@@ -117,6 +127,7 @@ class SourceOut(BaseModel):
     enabled: bool
     cron_expr: str
     catch_up: bool
+    hibp_daily_limit: int | None = None
     config: dict[str, Any]
     checkpoint: dict[str, Any]
     quota_state: dict[str, Any]
@@ -173,12 +184,35 @@ class PaginatedNotificationsOut(BaseModel):
     offset: int
 
 
+class NotificationsMarkedOut(BaseModel):
+    marked: int
+
+
+async def _get_source_run_session(
+    request: Request,
+    auth_session: AsyncSession = Depends(get_session),
+) -> AsyncIterator[SourceRunSession]:
+    existing = None
+    if auth_session.get_bind().dialect.name == "sqlite":
+        existing = auth_session
+    else:
+        # Authentication is read-only. Release its connection before collecting.
+        await auth_session.close()
+    try:
+        async with source_run_session(request.app.state.source_run_factory, existing) as locked:
+            yield locked
+    except SourceAlreadyRunning as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+
+
 def _build_runner(
     request: Request,
-    session: AsyncSession,
+    locked: SourceRunSession,
     settings: Settings,
     cipher: FernetPasswordCipher,
+    *, new_source: bool = False,
 ) -> PipelineRunner:
+    session = locked.session
     registry: CollectorRegistry = request.app.state.collector_registry
     redis_client = getattr(request.app.state, "redis_client", None)
     publisher = CompositePublisher(
@@ -201,6 +235,8 @@ def _build_runner(
         cipher=cipher,
         hibp=HibpRangeEnricher(),
         run_logs=SqlAlchemyRunLogRepository(request.app.state.session_factory),
+        hibp_quota=SqlAlchemySourceQuotaRepository(session, None if new_source else request.app.state.session_factory),
+        acquire_run_lock=locked.acquire,
     )
 
 
@@ -260,7 +296,7 @@ def _serialize_source(src: Source, include_config: bool) -> SourceOut:
             config["fields"] = RestSourceConfig.model_validate(src.config).fields
         except ValueError:
             pass
-    return model.model_copy(update={"config": config})
+    return model.model_copy(update={"config": config, "hibp_daily_limit": src.quota_state.get("limit")})
 
 
 def _validate_rest_source(kind: str, config: dict[str, Any]) -> None:
@@ -320,7 +356,7 @@ async def create_source(
         catch_up=body.catch_up,
         config=body.config,
         checkpoint={},
-        quota_state={},
+        quota_state={"limit": body.hibp_daily_limit} if body.hibp_daily_limit is not None else {},
     )
     created = await repo.create(src)
     await _validate_script_binding(session, src.kind, src.config, _user, src.id)
@@ -337,6 +373,7 @@ async def create_source(
                 "cron_expr": created.cron_expr,
                 "catch_up": created.catch_up,
                 "config": _redact_sensitive_config(created.config),
+                **({"hibp_daily_limit": body.hibp_daily_limit} if body.hibp_daily_limit is not None else {}),
             },
         )
     )
@@ -352,7 +389,8 @@ async def update_source(
     session: AsyncSession = Depends(get_session),
 ) -> SourceOut:
     repo = SqlAlchemySourceRepository(session)
-    src = await repo.get_by_id(source_id)
+    editing_limit = "hibp_daily_limit" in body.model_fields_set
+    src = await repo.get_by_id(source_id, for_update=editing_limit)
     if src is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Source not found")
     diff: dict[str, Any] = {}
@@ -365,6 +403,14 @@ async def update_source(
     if body.catch_up is not None and body.catch_up != src.catch_up:
         diff["catch_up"] = {"from": src.catch_up, "to": body.catch_up}
         src.catch_up = body.catch_up
+    if editing_limit and body.hibp_daily_limit != src.quota_state.get("limit"):
+        diff["hibp_daily_limit"] = {"from": src.quota_state.get("limit"), "to": body.hibp_daily_limit}
+        quota_state = dict(src.quota_state)
+        if body.hibp_daily_limit is None:
+            quota_state.pop("limit", None)
+        else:
+            quota_state["limit"] = body.hibp_daily_limit
+        src.quota_state = quota_state
     if body.config is not None:
         config = _restore_redacted_config(body.config, src.config)
         _validate_rest_source(src.kind, config)
@@ -400,14 +446,14 @@ async def dry_run_source(
     source_id: UUID,
     request: Request,
     _user: User = Depends(require_roles(Role.ADMIN, scope="admin")),
-    session: AsyncSession = Depends(get_session),
+    locked: SourceRunSession = Depends(_get_source_run_session),
     settings: Settings = Depends(get_app_settings),
     cipher: FernetPasswordCipher = Depends(get_cipher),
 ) -> PipelineRunOut:
-    runner = _build_runner(request, session, settings, cipher)
+    runner = _build_runner(request, locked, settings, cipher)
     try:
         run = await runner.run_source(source_id, trigger="dry_run", dry_run=True)
-        await session.commit()
+        await locked.session.commit()
     except LookupError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     return PipelineRunOut.model_validate(run)
@@ -418,11 +464,12 @@ async def trigger_source_run(
     source_id: UUID,
     request: Request,
     _user: User = Depends(require_roles(Role.ADMIN, scope="admin")),
-    session: AsyncSession = Depends(get_session),
+    locked: SourceRunSession = Depends(_get_source_run_session),
     settings: Settings = Depends(get_app_settings),
     cipher: FernetPasswordCipher = Depends(get_cipher),
 ) -> PipelineRunOut:
-    runner = _build_runner(request, session, settings, cipher)
+    session = locked.session
+    runner = _build_runner(request, locked, settings, cipher)
     try:
         run = await runner.run_source(source_id, trigger="manual", report_progress=True)
     except LookupError as exc:
@@ -560,31 +607,53 @@ async def list_notifications(
     unread_only: bool = False,
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
-    _user: User = Depends(require_roles(Role.ADMIN, Role.ANALYST, Role.READ_ONLY, scope=("findings:read", "admin"))),
+    user: User = Depends(require_roles(
+        Role.ADMIN, Role.ANALYST, Role.READ_ONLY, scope=("findings:read", "notifications:write", "admin"),
+    )),
     session: AsyncSession = Depends(get_session),
 ) -> PaginatedNotificationsOut:
     items, total = await SqlAlchemyNotificationRepository(session).list_notifications(
-        unread_only=unread_only, limit=limit, offset=offset
+        user.id, unread_only=unread_only, limit=limit, offset=offset
     )
     return PaginatedNotificationsOut(
-        items=[NotificationOut.model_validate(n) for n in items],
+        items=[NotificationOut.model_validate(n).model_copy(update={"read": read}) for n, read in items],
         total=total,
         limit=limit,
         offset=offset,
     )
 
 
+@pipeline_router.patch("/notifications/read-all", response_model=NotificationsMarkedOut)
+async def mark_all_notifications_read(
+    user: User = Depends(require_roles(Role.ADMIN, Role.ANALYST, scope="notifications:write")),
+    session: AsyncSession = Depends(get_session),
+) -> NotificationsMarkedOut:
+    notification_ids = await SqlAlchemyNotificationRepository(session).mark_all_read(user.id)
+    if notification_ids:
+        await SqlAlchemyAuditRepository(session).add_many([
+            AuditEvent(actor=user.username, action="notification.read", target_type="notification", target_id=notice_id)
+            for notice_id in notification_ids
+        ])
+    await session.commit()
+    return NotificationsMarkedOut(marked=len(notification_ids))
+
+
 @pipeline_router.patch("/notifications/{notification_id}/read", response_model=NotificationOut)
 async def mark_notification_read(
     notification_id: UUID,
-    _user: User = Depends(require_roles(Role.ADMIN, Role.ANALYST, Role.READ_ONLY, scope=("findings:write", "admin"))),
+    user: User = Depends(require_roles(Role.ADMIN, Role.ANALYST, scope="notifications:write")),
     session: AsyncSession = Depends(get_session),
 ) -> NotificationOut:
-    row = await SqlAlchemyNotificationRepository(session).mark_read(notification_id)
-    if row is None:
+    result = await SqlAlchemyNotificationRepository(session).mark_read(notification_id, user.id)
+    if result is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Notification not found")
+    notification, recorded = result
+    if recorded:
+        await SqlAlchemyAuditRepository(session).add(
+            AuditEvent(actor=user.username, action="notification.read", target_type="notification", target_id=notification_id)
+        )
     await session.commit()
-    return NotificationOut.model_validate(row)
+    return NotificationOut.model_validate(notification).model_copy(update={"read": True})
 
 
 @oathnet_router.post("/uploads/oathnet-html", response_model=PipelineRunOut)
@@ -592,7 +661,7 @@ async def upload_oathnet_html(
     request: Request,
     file: UploadFile = File(...),
     user: User = Depends(require_roles(Role.ADMIN, Role.ANALYST, scope="findings:write")),
-    session: AsyncSession = Depends(get_session),
+    locked: SourceRunSession = Depends(_get_source_run_session),
     settings: Settings = Depends(get_app_settings),
     cipher: FernetPasswordCipher = Depends(get_cipher),
 ) -> PipelineRunOut:
@@ -609,8 +678,12 @@ async def upload_oathnet_html(
     except ValueError as exc:
         raise HTTPException(422, "Expected an OathNet HTML results page") from exc
 
+    # Serialize creation of the reserved source before it has a database ID.
+    await locked.acquire("manual-upload")
+    session = locked.session
     src_repo = SqlAlchemySourceRepository(session)
     src = await src_repo.get_by_name("manual-upload")
+    new_source = src is None
     if src is None:
         src = await src_repo.create(
             Source(
@@ -627,7 +700,7 @@ async def upload_oathnet_html(
     if src.kind != SourceKind.MANUAL_UPLOAD.value:
         raise HTTPException(409, "Manual upload source has the wrong kind")
 
-    runner = _build_runner(request, session, settings, cipher)
+    runner = _build_runner(request, locked, settings, cipher, new_source=new_source)
     run = await runner.run_source(
         src.id,
         trigger="manual",

@@ -652,3 +652,72 @@ async def test_telegram_persists_zero_hit_seen_ids_incrementally_and_keeps_5000_
     assert 9001 in res.updated_checkpoint["seen"]
     assert len(res.updated_checkpoint["seen"]) == 604
     assert res.updated_checkpoint["last_run"] != old_last_run
+
+
+async def test_telegram_stops_cleanly_at_max_run_minutes_and_preserves_last_run(tmp_path: Path, monkeypatch) -> None:
+    (tmp_path / "tg.session").write_bytes(b"synthetic session placeholder")
+    now = datetime.now(UTC)
+    old_last_run = (now - timedelta(hours=12)).strftime("%Y-%m-%d %H:%M:%S")
+    msgs = [
+        SimpleNamespace(
+            id=8002,
+            date=now - timedelta(minutes=5),
+            document=SimpleNamespace(size=100, attributes=[SimpleNamespace(file_name="first_hit.txt")]),
+            raw_text="",
+        ),
+        SimpleNamespace(
+            id=8001,
+            date=now - timedelta(minutes=10),
+            document=SimpleNamespace(size=100, attributes=[SimpleNamespace(file_name="second_file.txt")]),
+            raw_text="",
+        ),
+    ]
+
+    clock = [100.0]
+
+    def _fake_monotonic() -> float:
+        return clock[0]
+
+    monkeypatch.setattr("app.collectors.telegram_channel.time.monotonic", _fake_monotonic)
+
+    class _SlowFirstClient(_FakeTelethonClient):
+        async def download_media(self, msg, file, progress_callback=None):
+            self.downloaded.append(msg.id)
+            Path(file).write_text("https://portal.monitored.example:alice@monitored.example:StrongPass123\n", encoding="utf-8")
+            clock[0] += 1805.0  # Exceed 30-minute budget after first file
+
+    progress_events: list[tuple[str, str]] = []
+
+    async def _on_progress(level: str, msg: str) -> None:
+        progress_events.append((level, msg))
+
+    scope = CollectionScope(
+        company_domains=DEFAULT_SCOPE.company_domains,
+        exclusion_patterns=DEFAULT_SCOPE.exclusion_patterns,
+        on_progress=_on_progress,
+    )
+    client = _SlowFirstClient(msgs)
+    collector = TelegramChannelCollector(client_factory=lambda _s, _i, _h: client)
+    res = await collector.collect(
+        config={
+            "channel": "@example_channel_1",
+            "max_gb": 4,
+            "max_run_minutes": 30,
+            "catch_up": True,
+            "api_id": 12345,
+            "api_hash": "abc",
+            "session_path": str(tmp_path / "tg"),
+            "scratch_dir": str(tmp_path),
+        },
+        checkpoint={"seen": [7000], "last_run": old_last_run},
+        dry_run=False,
+        scope=scope,
+    )
+
+    assert client.downloaded == [8002]
+    assert len(res.observations) == 1
+    assert res.metrics["budget_reached"] is True
+    assert res.updated_checkpoint is not None
+    assert res.updated_checkpoint["last_run"] == old_last_run
+    assert set(res.updated_checkpoint["seen"]) == {7000, 8002}
+    assert any("max_run_minutes (30 min)" in msg for _, msg in progress_events)
