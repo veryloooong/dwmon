@@ -270,15 +270,28 @@ def test_broker_detects_login_redirect_and_401_as_session_expired(monkeypatch):
         (302, {"Location": "/login?next=%2F"}),
         (401, {}),
         (404, {}),
+        (403, {}),
+        (302, {"Location": "/authors"}),
+        (200, {}),
     ]
+
+    class _FakeHeaders:
+        def get_content_type(self):
+            return "text/html"
 
     class _FakeResp:
         def __init__(self, status: int, hdrs: dict[str, str]):
             self.status = status
             self._hdrs = hdrs
+            self.headers = _FakeHeaders()
+            self._body = b"<html>authors</html>" if status == 200 else b""
 
         def getheader(self, name: str, default=None):
             return self._hdrs.get(name, default)
+
+        def read1(self, _n: int) -> bytes:
+            out, self._body = self._body, b""
+            return out
 
     class _FakeConn:
         def __init__(self, *_a, **_kw):
@@ -307,6 +320,14 @@ def test_broker_detects_login_redirect_and_401_as_session_expired(monkeypatch):
     brk.last_request.clear()
     with pytest.raises(PageUnavailable):
         brk.page("https://secretline.top/?page=1")
+
+    # Public host (not in session_hosts): 403 remains skippable PageUnavailable, and /authors redirect is followed.
+    pub_pol = FetchPolicy(pages={"public.example": ["/", "/authors"]}, downloads={})
+    pub_brk = FetchBroker(pub_pol)
+    with pytest.raises(PageUnavailable):
+        pub_brk.page("https://public.example/")
+    pub_brk.last_request.clear()
+    assert pub_brk.page("https://public.example/") == "<html>authors</html>"
 
 
 async def test_host_runner_reloads_cookies_per_job_and_signals_session_expired(tmp_path, monkeypatch):

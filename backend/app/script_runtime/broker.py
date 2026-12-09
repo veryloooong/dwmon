@@ -121,13 +121,15 @@ class FetchBroker:
                     if not location:
                         raise ValueError("Fetch redirect lacked a destination")
                     next_url = urljoin(url, location)
-                    if html_only and urlsplit(next_url).path.lower().startswith(("/login", "/signin", "/auth")):
-                        raise SessionExpiredError("Session cookie expired")
+                    if html_only and host in self.policy.session_hosts:
+                        first_seg = urlsplit(next_url).path.lower().strip("/").split("/", 1)[0]
+                        if first_seg in {"login", "signin", "auth"}:
+                            raise SessionExpiredError("Session cookie expired")
                     url = next_url
                     continue
-                if html_only and response.status in {401, 403}:
+                if html_only and response.status in {401, 403} and host in self.policy.session_hosts:
                     raise SessionExpiredError("Session cookie expired")
-                if html_only and response.status == 404:
+                if html_only and response.status in {401, 403, 404}:
                     raise PageUnavailable("HTML page unavailable through approved access")
                 if response.status != 200:
                     raise ValueError(f"Fetch returned HTTP {response.status}")
