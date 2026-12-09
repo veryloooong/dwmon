@@ -7,7 +7,13 @@ from typing import Any, BinaryIO
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.collectors.base import CollectionScope, CollectorResult, CollectorRuntimeError, RawObservation
+from app.collectors.base import (
+    CollectionScope,
+    CollectorResult,
+    CollectorRuntimeError,
+    CollectorSessionError,
+    RawObservation,
+)
 from app.collectors.custom.secretline import SecretlineCollector
 from app.config import Settings
 from app.domain.enums import SourceKind
@@ -70,6 +76,8 @@ class ScriptedCollector:
                         frame = await read_frame(reader)
                         if frame.get("status") == "timeout":
                             raise TimeoutError("Scripted collector timed out")
+                        if frame.get("status") == "session_expired":
+                            raise CollectorSessionError("Scripted collector session expired")
                         if frame.get("status") == "done":
                             skipped, planned = frame.get("skipped"), frame.get("items")
                             ignored = frame.get("ignored", [])
@@ -105,7 +113,7 @@ class ScriptedCollector:
                     writer.close()
                     with suppress(OSError):
                         await writer.wait_closed()
-        except TimeoutError:
+        except (TimeoutError, CollectorSessionError):
             raise
         except (OSError, ValueError, EOFError, RecursionError):
             raise CollectorRuntimeError("Scripted collector failed or exceeded its limits") from None

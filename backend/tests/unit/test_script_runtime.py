@@ -257,3 +257,123 @@ def test_fetch_policy_accepts_max_download_mb_and_legacy_bytes():
     )
     assert p_legacy.max_download_mb == 512
     assert p_legacy.max_download_bytes == 512 * 1024 * 1024
+
+
+def test_broker_detects_login_redirect_and_401_as_session_expired(monkeypatch):
+    from app.script_runtime import broker as broker_mod
+    from app.script_runtime.broker import FetchBroker, PageUnavailable, SessionExpiredError
+    from app.script_runtime.protocol import FetchPolicy
+
+    monkeypatch.setattr(broker_mod, "_public_addresses", lambda _host: ["93.184.216.34"])
+
+    responses = [
+        (302, {"Location": "/login?next=%2F"}),
+        (401, {}),
+        (404, {}),
+    ]
+
+    class _FakeResp:
+        def __init__(self, status: int, hdrs: dict[str, str]):
+            self.status = status
+            self._hdrs = hdrs
+
+        def getheader(self, name: str, default=None):
+            return self._hdrs.get(name, default)
+
+    class _FakeConn:
+        def __init__(self, *_a, **_kw):
+            pass
+
+        def request(self, *_a, **_kw):
+            pass
+
+        def getresponse(self):
+            status, hdrs = responses.pop(0)
+            return _FakeResp(status, hdrs)
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(broker_mod, "_PinnedHTTPS", _FakeConn)
+    pol = FetchPolicy(pages={"secretline.top": ["/"]}, downloads={}, session_hosts=["secretline.top"])
+    brk = FetchBroker(pol, {"secretline.top": "sid=old"})
+    brk.last_request.clear()
+
+    with pytest.raises(SessionExpiredError):
+        brk.page("https://secretline.top/?page=1")
+    brk.last_request.clear()
+    with pytest.raises(SessionExpiredError):
+        brk.page("https://secretline.top/?page=1")
+    brk.last_request.clear()
+    with pytest.raises(PageUnavailable):
+        brk.page("https://secretline.top/?page=1")
+
+
+async def test_host_runner_reloads_cookies_per_job_and_signals_session_expired(tmp_path, monkeypatch):
+    import asyncio
+
+    from app.script_runtime.broker import SessionExpiredError
+    from app.script_runtime.protocol import CONTROL_LIMIT, FetchPolicy, script_digest
+    from app.script_runtime.runner import HostRunner, read_frame, write_frame
+
+    broker_scratch = tmp_path / "broker-scratch"
+    broker_scratch.mkdir()
+    runner_sock = tmp_path / "runner.sock"
+    dummy_sandbox = tmp_path / "sandbox.sock"
+
+    cookie_state = {"secretline.top": "sid=v1"}
+    seen_cookies: list[dict[str, str]] = []
+
+    class _CaptureBroker:
+        def __init__(self, pol, cookies):
+            self.policy = pol
+            seen_cookies.append(dict(cookies))
+
+    monkeypatch.setattr("app.script_runtime.runner.FetchBroker", _CaptureBroker)
+    runner = HostRunner(
+        sandbox_socket=dummy_sandbox,
+        scratch=broker_scratch,
+        cookie_loader=lambda: dict(cookie_state),
+    )
+
+    fail_session = False
+
+    async def _discover(_code, _seen, _broker):
+        if fail_session:
+            raise SessionExpiredError("Session cookie expired")
+        return ({}, [], 0)
+
+    monkeypatch.setattr(runner, "discover", _discover)
+    code = "# fixture\n"
+    policy = FetchPolicy(pages={"secretline.top": ["/"]}, downloads={}, session_hosts=["secretline.top"])
+    srv = await asyncio.start_unix_server(runner.handle, path=str(runner_sock), limit=CONTROL_LIMIT)
+    try:
+        for expected_cookie in ("sid=v1", "sid=v2"):
+            cookie_state["secretline.top"] = expected_cookie
+            r, w = await asyncio.open_unix_connection(str(runner_sock), limit=CONTROL_LIMIT)
+            await write_frame(w, {
+                "code": code, "sha256": script_digest(code), "policy": policy.model_dump(),
+                "seen_ids": [], "dry_run": True,
+            })
+            assert (await read_frame(r))["status"] == "done"
+            w.close()
+            await w.wait_closed()
+
+        fail_session = True
+        r3, w3 = await asyncio.open_unix_connection(str(runner_sock), limit=CONTROL_LIMIT)
+        await write_frame(w3, {
+            "code": code, "sha256": script_digest(code), "policy": policy.model_dump(),
+            "seen_ids": [], "dry_run": True,
+        })
+        assert await read_frame(r3) == {"status": "session_expired"}
+        w3.close()
+        await w3.wait_closed()
+    finally:
+        srv.close()
+        await srv.wait_closed()
+
+    assert seen_cookies == [
+        {"secretline.top": "sid=v1"},
+        {"secretline.top": "sid=v2"},
+        {"secretline.top": "sid=v2"},
+    ]

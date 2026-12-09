@@ -54,6 +54,10 @@ class DownloadBudgetExhausted(ValueError):
     pass
 
 
+class SessionExpiredError(ValueError):
+    pass
+
+
 class FetchBroker:
     def __init__(self, policy: FetchPolicy, cookies: dict[str, str] | None = None) -> None:
         self.policy = policy
@@ -116,9 +120,14 @@ class FetchBroker:
                     location = response.getheader("Location")
                     if not location:
                         raise ValueError("Fetch redirect lacked a destination")
-                    url = urljoin(url, location)
+                    next_url = urljoin(url, location)
+                    if html_only and urlsplit(next_url).path.lower().startswith(("/login", "/signin", "/auth")):
+                        raise SessionExpiredError("Session cookie expired")
+                    url = next_url
                     continue
-                if html_only and response.status in {401, 403, 404}:
+                if html_only and response.status in {401, 403}:
+                    raise SessionExpiredError("Session cookie expired")
+                if html_only and response.status == 404:
                     raise PageUnavailable("HTML page unavailable through approved access")
                 if response.status != 200:
                     raise ValueError(f"Fetch returned HTTP {response.status}")

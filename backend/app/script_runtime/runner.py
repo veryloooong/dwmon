@@ -5,10 +5,17 @@ import asyncio
 import json
 import os
 import tempfile
+from collections.abc import Callable
 from contextlib import suppress
 from pathlib import Path
 
-from app.script_runtime.broker import DownloadBudgetExhausted, FetchBroker, PageUnavailable, authorized_url
+from app.script_runtime.broker import (
+    DownloadBudgetExhausted,
+    FetchBroker,
+    PageUnavailable,
+    SessionExpiredError,
+    authorized_url,
+)
 from app.script_runtime.protocol import (
     CHUNK_SIZE,
     CONTROL_LIMIT,
@@ -46,6 +53,7 @@ class HostRunner:
         cookies: dict[str, str] | None = None,
         *,
         sandbox_socket: Path | None = None,
+        cookie_loader: Callable[[], dict[str, str]] | None = None,
     ) -> None:
         if (root is None) == (sandbox_socket is None):
             raise ValueError("Specify exactly one of root or sandbox_socket")
@@ -56,6 +64,7 @@ class HostRunner:
         self.scratch = scratch
         self.slot = asyncio.Lock()
         self.cookies = cookies or {}
+        self.cookie_loader = cookie_loader
 
     async def _run_discovery_loop(
         self,
@@ -169,7 +178,14 @@ class HostRunner:
                 policy = FetchPolicy.model_validate(request["policy"])
                 # The lock covers discovery and transfer, so disk use is capped by one download budget.
                 async with asyncio.timeout(policy.timeout_seconds):
-                    broker = FetchBroker(policy, self.cookies)
+                    if self.cookie_loader is not None:
+                        try:
+                            active_cookies = self.cookie_loader()
+                        except SystemExit as exc:
+                            raise ValueError("Invalid broker credential file") from exc
+                    else:
+                        active_cookies = self.cookies
+                    broker = FetchBroker(policy, active_cookies)
                     items, ignored, skipped = await self.discover(code, seen, broker)
                     delivered = 0
                     if request.get("dry_run") is not True:
@@ -196,7 +212,13 @@ class HostRunner:
         except Exception as exc:
             with suppress(OSError, TimeoutError):
                 async with asyncio.timeout(2):
-                    await write_frame(writer, {"status": "timeout" if isinstance(exc, TimeoutError) else "failed"})
+                    if isinstance(exc, TimeoutError):
+                        status = "timeout"
+                    elif isinstance(exc, SessionExpiredError):
+                        status = "session_expired"
+                    else:
+                        status = "failed"
+                    await write_frame(writer, {"status": status})
         finally:
             writer.close()
             with suppress(OSError, TimeoutError):
@@ -232,7 +254,8 @@ async def serve(
     sandbox_socket: Path | None,
     scratch: Path,
     socket_path: Path,
-    cookies: dict[str, str],
+    cookies: dict[str, str] | None = None,
+    cookie_loader: Callable[[], dict[str, str]] | None = None,
 ) -> None:
     if os.geteuid() == 0:
         raise SystemExit("Use an unprivileged account")
@@ -243,7 +266,9 @@ async def serve(
             raise SystemExit("Use a read-only runtime root")
         if not (root / "usr/local/bin/python3").is_file() or not (root / "collector.py").is_file():
             raise SystemExit("Missing trusted runtime directory")
-    supervisor = HostRunner(root=root, sandbox_socket=sandbox_socket, scratch=scratch, cookies=cookies)
+    supervisor = HostRunner(
+        root=root, sandbox_socket=sandbox_socket, scratch=scratch, cookies=cookies, cookie_loader=cookie_loader
+    )
     os.umask(0o077)
     socket_path.unlink(missing_ok=True)
     server = await asyncio.start_unix_server(supervisor.handle, path=str(socket_path), limit=CONTROL_LIMIT)
@@ -260,14 +285,14 @@ def main() -> None:
     parser.add_argument("--scratch", type=Path, required=True)
     parser.add_argument("--socket", type=Path, required=True)
     options = parser.parse_args()
-    cookies = load_broker_cookies()
+    load_broker_cookies()  # Validate on startup; reload per job via cookie_loader for zero-restart refresh.
     asyncio.run(
         serve(
             root=options.root,
             sandbox_socket=options.sandbox_socket,
             scratch=options.scratch,
             socket_path=options.socket,
-            cookies=cookies,
+            cookie_loader=load_broker_cookies,
         )
     )
 
