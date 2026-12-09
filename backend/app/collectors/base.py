@@ -23,10 +23,15 @@ class CollectionScope:
     company_domains: tuple[str, ...]
     exclusion_patterns: tuple[str, ...]
     on_progress: Callable[[str, str], Awaitable[None]] | None = field(default=None, repr=False, compare=False)
+    on_checkpoint: Callable[[dict[str, Any]], Awaitable[None]] | None = field(default=None, repr=False, compare=False)
 
     async def report(self, code: ProgressCode, *, item: int = 0, size: int = 0, count: int = 0) -> None:
         if self.on_progress is not None:
             await self.on_progress(*ProgressCode(code).format(item=item, size=size, count=count))
+
+    async def save_checkpoint(self, checkpoint: dict[str, Any]) -> None:
+        if self.on_checkpoint is not None:
+            await self.on_checkpoint(checkpoint)
 
 
 @dataclass(slots=True)

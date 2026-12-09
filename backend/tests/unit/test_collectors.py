@@ -570,3 +570,85 @@ def test_scan_scope_lines_rejects_unsafe_rg_pattern(tmp_path: Path, monkeypatch,
     with pytest.raises(ValueError, match="rg_pattern"):
         scan_scope_lines(target, CUSTOM_SCOPE, bad_pattern)
     assert not called
+
+
+async def test_telegram_persists_zero_hit_seen_ids_incrementally_and_keeps_5000_cap(tmp_path: Path) -> None:
+    (tmp_path / "tg.session").write_bytes(b"synthetic session placeholder")
+    now = datetime.now(UTC)
+    old_last_run = (now - timedelta(hours=12)).strftime("%Y-%m-%d %H:%M:%S")
+    existing_seen = list(range(1, 601))  # 600 existing IDs (> legacy 500 cap)
+    msgs = [
+        SimpleNamespace(
+            id=9004,
+            date=now - timedelta(minutes=5),
+            document=SimpleNamespace(size=50, attributes=[SimpleNamespace(file_name="cookies_dump.txt")]),
+            raw_text="",
+        ),
+        SimpleNamespace(
+            id=9003,
+            date=now - timedelta(minutes=10),
+            document=SimpleNamespace(size=6 * 1024**3, attributes=[SimpleNamespace(file_name="huge.rar")]),
+            raw_text="",
+        ),
+        SimpleNamespace(
+            id=9002,
+            date=now - timedelta(minutes=15),
+            document=SimpleNamespace(size=100, attributes=[SimpleNamespace(file_name="empty.txt")]),
+            raw_text="",
+        ),
+        SimpleNamespace(
+            id=9001,
+            date=now - timedelta(minutes=20),
+            document=SimpleNamespace(size=100, attributes=[SimpleNamespace(file_name="hit.txt")]),
+            raw_text="",
+        ),
+    ]
+
+    class _WritingClient(_FakeTelethonClient):
+        async def download_media(self, msg, file, progress_callback=None):
+            self.downloaded.append(msg.id)
+            if msg.id == 9001:
+                Path(file).write_text("https://portal.monitored.example:alice@monitored.example:StrongPass123\n", encoding="utf-8")
+            else:
+                Path(file).write_text("https://unrelated.example:bob@unrelated.example:pass123\n", encoding="utf-8")
+
+    saved_checkpoints: list[dict] = []
+
+    async def _on_checkpoint(cp: dict) -> None:
+        saved_checkpoints.append(cp)
+
+    scope = CollectionScope(
+        company_domains=DEFAULT_SCOPE.company_domains,
+        exclusion_patterns=DEFAULT_SCOPE.exclusion_patterns,
+        on_checkpoint=_on_checkpoint,
+    )
+    collector = TelegramChannelCollector(client_factory=lambda _s, _i, _h: _WritingClient(msgs))
+    res = await collector.collect(
+        config={
+            "channel": "@example_channel_1",
+            "max_gb": 4,
+            "catch_up": True,
+            "exclude_filename_keywords": ["cookies"],
+            "api_id": 12345,
+            "api_hash": "abc",
+            "session_path": str(tmp_path / "tg"),
+            "scratch_dir": str(tmp_path),
+        },
+        checkpoint={"seen": existing_seen, "last_run": old_last_run},
+        dry_run=False,
+        scope=scope,
+    )
+
+    # Filtered (9004), oversized (9003), and 0-match (9002) persisted incrementally without advancing last_run.
+    assert len(saved_checkpoints) == 3
+    for cp in saved_checkpoints:
+        assert cp["last_run"] == old_last_run
+        assert 9001 not in cp["seen"]  # Hit file held out until atomic commit!
+    assert {9004, 9003, 9002}.issubset(set(saved_checkpoints[-1]["seen"]))
+    assert len(saved_checkpoints[-1]["seen"]) == 603  # Exceeds legacy 500 cap cleanly.
+
+    # Final checkpoint includes hit file (9001) and advances last_run.
+    assert res.updated_checkpoint is not None
+    assert 9001 in res.updated_checkpoint["seen"]
+    assert len(res.updated_checkpoint["seen"]) == 604
+    assert res.updated_checkpoint["last_run"] != old_last_run

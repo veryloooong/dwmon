@@ -1,6 +1,7 @@
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from threading import get_ident
+from uuid import uuid4
 
 import httpx
 import pytest
@@ -182,9 +183,9 @@ async def test_pipeline_runner_4_stages_exclusions_hibp_and_siem_output(db_sessi
     assert "Password123!" not in str(fake_redis.events)
 
     # Notification created for P1 candidate
-    notifs, total_n = await SqlAlchemyNotificationRepository(db_session).list_notifications(unread_only=True)
+    notifs, total_n = await SqlAlchemyNotificationRepository(db_session).list_notifications(uuid4(), unread_only=True)
     assert total_n == 1
-    assert "p1" in notifs[0].title.lower()
+    assert "p1" in notifs[0][0].title.lower()
 
     # A fetch exception should leave a failed run with an error summary.
     src_fail = Source(name="failing", kind="fake_fail", enabled=True, config={}, checkpoint={})
@@ -414,10 +415,10 @@ async def test_pipeline_isolates_webhook_output_failure_and_preserves_findings_a
     reloaded_src = await SqlAlchemySourceRepository(db_session).get_by_id(src.id)
     assert reloaded_src is not None and reloaded_src.checkpoint == {"cursor": "next"}
     assert len(fake_redis.events) >= 1
-    notifs, total_n = await SqlAlchemyNotificationRepository(db_session).list_notifications(unread_only=True)
+    notifs, total_n = await SqlAlchemyNotificationRepository(db_session).list_notifications(uuid4(), unread_only=True)
     assert total_n >= 2
-    assert any("p1" in n.title.lower() for n in notifs)
-    assert any("output failed" in n.title.lower() for n in notifs)
+    assert any("p1" in n.title.lower() for n, _ in notifs)
+    assert any("output failed" in n.title.lower() for n, _ in notifs)
 
 
 async def test_pipeline_isolates_oversized_fields_and_invalid_exclusion_regex(
@@ -971,3 +972,67 @@ async def test_interrupted_output_rolls_back_findings_and_checkpoint_for_siem_re
 
     await engine.dispose()
     assert published == ["alice@monitored.example"]
+
+
+async def test_interrupted_fetch_preserves_incremental_checkpoint_seen_ids(tmp_path: Path) -> None:
+    import asyncio
+
+    from app.db.models import Base
+
+    engine, factory = create_engine_and_sessionmaker("sqlite+aiosqlite:///:memory:")
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+
+    cipher = FernetPasswordCipher(Fernet.generate_key().decode())
+    async with factory() as session:
+        src = Source(
+            name="tg-inc-cp",
+            kind="fake_tg_inc",
+            enabled=True,
+            config={},
+            checkpoint={"seen": [10], "last_run": "2026-12-01 05:00:00"},
+        )
+        await SqlAlchemySourceRepository(session).create(src)
+        await session.commit()
+        src_id = src.id
+
+    class _InterruptingCollector:
+        kind = "fake_tg_inc"
+
+        async def collect(self, config, checkpoint, dry_run=False, *, scope):
+            await scope.save_checkpoint({**checkpoint, "seen": [10, 11, 12]})
+            raise asyncio.CancelledError("interrupted mid-fetch")
+
+    reg = CollectorRegistry()
+    reg.register(_InterruptingCollector())
+
+    class _NoopHibp:
+        async def lookup_password(self, _pw: str) -> int | None:
+            return None
+
+    async with factory() as session:
+        runner = PipelineRunner(
+            session=session,
+            registry=reg,
+            sources=SqlAlchemySourceRepository(session),
+            runs=SqlAlchemyRunRepository(session),
+            accounts=SqlAlchemyAccountRepository(session),
+            findings=SqlAlchemyFindingRepository(session),
+            scope_repo=SqlAlchemyScopeRepository(session),
+            retention=ArtifactRetentionService(
+                session, SqlAlchemyArtifactRepository(session), tmp_path / "artifacts", cipher=cipher
+            ),
+            notifications=NotificationService(session, SqlAlchemyNotificationRepository(session)),
+            publisher=CompositePublisher(redis_publisher=None),
+            cipher=cipher,
+            hibp=_NoopHibp(),
+        )
+        with pytest.raises(asyncio.CancelledError):
+            await runner.run_source(src_id, trigger="scheduled", report_progress=True)
+
+    async with factory() as session:
+        refreshed = await SqlAlchemySourceRepository(session).get_by_id(src_id)
+        assert refreshed is not None
+        assert refreshed.checkpoint == {"seen": [10, 11, 12], "last_run": "2026-12-01 05:00:00"}
+
+    await engine.dispose()

@@ -33,6 +33,7 @@ from app.domain.enums import (
 )
 from app.domain.run_logs import ProgressCode
 from app.enrichers.hibp import EnricherPlugin
+from app.enrichers.quota import QuotaCircuitOpenError
 from app.publishers.mappers import FindingEventDTO, RunEventDTO
 from app.publishers.sinks import EventPublisher
 from app.repositories.protocols import (
@@ -41,9 +42,11 @@ from app.repositories.protocols import (
     RunLogRepository,
     RunRepository,
     ScopeRepository,
+    SourceQuotaRepository,
     SourceRepository,
 )
 from app.security.crypto import PasswordCipher
+from app.services.hibp_service import HibpEnrichmentService
 from app.services.notification_service import NotificationService
 from app.services.retention_service import ArtifactRetentionService
 from app.services.run_log_failures import safe_failure
@@ -96,6 +99,7 @@ class PipelineRunner:
         cipher: PasswordCipher,
         hibp: EnricherPlugin,
         run_logs: RunLogRepository | None = None,
+        hibp_quota: SourceQuotaRepository | None = None,
     ) -> None:
         self._session = session
         self._registry = registry
@@ -108,7 +112,7 @@ class PipelineRunner:
         self._notifications = notifications
         self._publisher = publisher
         self._cipher = cipher
-        self._hibp = hibp
+        self._hibp = HibpEnrichmentService(hibp, hibp_quota)
         self._run_logs = run_logs
 
     async def run_source(
@@ -200,7 +204,20 @@ class PipelineRunner:
         self, source: Source, run: PipelineRun, fetch_stage: RunStage, rule: ScopeRule, cfg: dict[str, Any], dry_run: bool,
         report: Callable[[str, str], Awaitable[None]] | None, *, publish_progress: bool = False,
     ) -> PipelineRun:
-        scope = CollectionScope(tuple(rule.company_domains), tuple(rule.exclusion_patterns), report)
+        async def _save_checkpoint(cp: dict[str, Any]) -> None:
+            if await self._is_cancelled(run):
+                return
+            source.checkpoint = cp
+            source.updated_at = datetime.now(UTC)
+            await self._sources.save(source)
+            await self._session.commit()
+
+        scope = CollectionScope(
+            tuple(rule.company_domains),
+            tuple(rule.exclusion_patterns),
+            report,
+            _save_checkpoint if publish_progress else None,
+        )
 
         # Stage 1: FETCH
         try:
@@ -270,6 +287,7 @@ class PipelineRunner:
         dupes = 0
         p1_count = 0
         ingest_errors = 0
+        hibp_checked = hibp_skipped = hibp_failed = 0
         seen_keys: set[str] = set()
         now = datetime.now(UTC)
         primary_art_id = retained_ids[0] if retained_ids else None
@@ -288,9 +306,12 @@ class PipelineRunner:
             hibp_count: int | None = None
             if pw_stat == PasswordStatus.LEAKED:
                 try:
-                    hibp_count = await self._hibp.lookup_password(obs.password)
+                    hibp_count = await self._hibp.lookup_password(source.id, obs.password)
+                    hibp_checked += 1
+                except QuotaCircuitOpenError:
+                    hibp_skipped += 1
                 except Exception:
-                    hibp_count = None
+                    hibp_failed += 1
 
             uname_lower = obs.username.lower()
             em_dom = email_domain(obs.username)[:255]
@@ -371,6 +392,10 @@ class PipelineRunner:
                         finding_id=f.id,
                     )
 
+        hibp_metrics = {}
+        if hibp_checked or hibp_skipped or hibp_failed:
+            hibp_metrics = {"hibp_checked": hibp_checked, "hibp_skipped": hibp_skipped, "hibp_failed": hibp_failed}
+        hibp_log = "".join(f" {key}={count}" for key, count in hibp_metrics.items())
         await self._finish_stage(
             ing_stage,
             StageStatus.SUCCEEDED,
@@ -379,8 +404,11 @@ class PipelineRunner:
                 "dupes": dupes,
                 "p1_candidates": p1_count,
                 "ingest_errors": ingest_errors,
+                **hibp_metrics,
             },
-            log_excerpt=f"new_rows={len(created_findings)} dupes={dupes} p1_candidates={p1_count} errors={ingest_errors}",
+            log_excerpt=(
+                f"new_rows={len(created_findings)} dupes={dupes} p1_candidates={p1_count} errors={ingest_errors}{hibp_log}"
+            ),
         )
 
         # Stage 4: OUTPUT
@@ -391,6 +419,7 @@ class PipelineRunner:
             "new_rows": len(created_findings),
             "dupes": dupes,
             "p1_candidates": p1_count,
+            **hibp_metrics,
         }
         if ingest_errors:
             run_metrics["ingest_errors"] = ingest_errors

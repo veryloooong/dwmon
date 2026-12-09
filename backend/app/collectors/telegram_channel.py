@@ -243,7 +243,14 @@ class TelegramChannelCollector:
         now = datetime.now(UTC)
         cutoff = channel_cutoff(checkpoint, now=now, hours=hours, catch_up=catch_up, max_days=max_days)
         seen_list: list[int] = [int(x) for x in (checkpoint.get("seen") or [])]
+        persisted_seen: list[int] = list(seen_list)
         done_ids = set(seen_list)
+
+        async def _persist_seen(msg_id: int) -> None:
+            done_ids.add(msg_id)
+            seen_list.append(msg_id)
+            persisted_seen.append(msg_id)
+            await scope.save_checkpoint({**checkpoint, "seen": sorted(set(persisted_seen))[-5_000:]})
 
         observations: list[RawObservation] = []
         preview_logs: list[str] = []
@@ -288,7 +295,7 @@ class TelegramChannelCollector:
                         filtered += 1
                         await scope.report(ProgressCode.SKIP_FILTERED, item=msg.id)
                         if not dry_run:
-                            seen_list.append(int(msg.id))
+                            await _persist_seen(int(msg.id))
                         continue
 
                     pw = caption_password(getattr(msg, "raw_text", "") or "")
@@ -298,7 +305,7 @@ class TelegramChannelCollector:
                         oversized += 1
                         await scope.report(ProgressCode.SKIP_OVERSIZED, item=msg.id, size=doc_size)
                         if not dry_run:
-                            seen_list.append(int(msg.id))
+                            await _persist_seen(int(msg.id))
                         continue
 
                     if dry_run:
@@ -328,7 +335,11 @@ class TelegramChannelCollector:
                         scope=scope,
                     )
                     observations.extend(msg_obs)
-                    seen_list.append(int(msg.id))
+                    if msg_obs:
+                        done_ids.add(int(msg.id))
+                        seen_list.append(int(msg.id))
+                    else:
+                        await _persist_seen(int(msg.id))
                     await scope.report(ProgressCode.SCANNED_MESSAGE, item=msg.id, count=len(msg_obs))
             except TimedOutError:
                 raise TimeoutError("Telegram request timed out") from None
@@ -340,7 +351,7 @@ class TelegramChannelCollector:
                         await progress_logger.flush_reports()
 
         now_str = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S")
-        updated_cp = None if dry_run else {**checkpoint, "seen": sorted(set(seen_list))[-500:], "last_run": now_str}
+        updated_cp = None if dry_run else {**checkpoint, "seen": sorted(set(seen_list))[-5_000:], "last_run": now_str}
         return CollectorResult(
             observations=observations,
             updated_checkpoint=updated_cp,
