@@ -271,8 +271,19 @@ class Notification(Base):
     finding_id: Mapped[UUID | None] = mapped_column(
         Uuid, ForeignKey("findings.id", ondelete="SET NULL"), nullable=True
     )
+    # Preserve the legacy flag for compatibility with older app versions.
     read: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class NotificationRead(Base):
+    __tablename__ = "notification_reads"
+
+    notification_id: Mapped[UUID] = mapped_column(
+        Uuid, ForeignKey("notifications.id", ondelete="CASCADE"), primary_key=True
+    )
+    user_id: Mapped[UUID] = mapped_column(Uuid, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True, index=True)
+    read_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
 
 
 class AuditEvent(Base):

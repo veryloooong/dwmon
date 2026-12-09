@@ -7,7 +7,7 @@ from app.repositories.protocols import ApiKeyRepository, UserRepository
 from app.security.auth import ApiKeyService, JwtTokenProvider, PasswordHasher
 
 ALLOWED_API_KEY_SCOPES = frozenset(
-    {"findings:read", "findings:reveal", "findings:write", "exports:read", "admin"}
+    {"findings:read", "findings:reveal", "findings:write", "exports:read", "notifications:write", "admin"}
 )
 
 

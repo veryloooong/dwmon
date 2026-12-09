@@ -14,6 +14,20 @@ const newSourceCases = [
     config: { url: "https://synthetic.example.invalid/api", ...restSchema } },
 ]
 
+test("source editors save a HIBP daily lookup limit", async ({ page, api }) => {
+  await visit(page, "Sources")
+  await page.getByRole("button", { name: "Edit Synthetic source" }).click()
+  const dialog = page.getByRole("dialog")
+  const limit = dialog.getByLabel("HIBP daily lookup limit")
+  await expect(limit).toBeVisible()
+  await limit.fill("100")
+  await dialog.getByRole("tab", { name: "JSON" }).click()
+  await expect(dialog.getByRole("textbox", { name: "Source JSON" })).toHaveValue(/"hibp_daily_limit": 100/)
+  await dialog.getByRole("button", { name: "Save", exact: true }).click()
+  await expect.poll(() => api.requests.find(({ method, path }) => method === "PATCH" && path === `/sources/${source.id}`)?.body)
+    .toMatchObject({ hibp_daily_limit: 100 })
+})
+
 for (const { kind, option, field, value, config } of newSourceCases) {
   test(`New source sends the ${kind} configuration and refreshes the list`, async ({ page, api }) => {
     const name = `Synthetic ${kind} source`

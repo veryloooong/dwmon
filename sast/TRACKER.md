@@ -2,17 +2,17 @@
 
 Tracks all 35 confirmed findings from [final-report.md](./final-report.md) (baseline `6584f13`, generated 2026-12-04).
 
-**Last updated:** 2026-12-07
+**Last updated:** 2026-12-09
 
 ## Progress Summary
 
-| Severity | Total | Fixed | Open |
-|---|---:|---:|---:|
-| Critical | 1 | 1 | 0 |
-| High | 13 | 13 | 0 |
-| Medium | 15 | 8 | 7 |
-| Low | 6 | 2 | 4 |
-| **Total** | **35** | **24** | **11** |
+| Severity | Total | Fixed | Ignored | Open |
+|---|---:|---:|---:|---:|
+| Critical | 1 | 1 | 0 | 0 |
+| High | 13 | 13 | 0 | 0 |
+| Medium | 15 | 13 | 2 | 0 |
+| Low | 6 | 2 | 0 | 4 |
+| **Total** | **35** | **29** | **2** | **4** |
 
 ## Critical
 
@@ -41,16 +41,16 @@ Tracks all 35 confirmed findings from [final-report.md](./final-report.md) (base
 - [x] **#17** — Run stage log excerpts and SSE log stream readable by `read_only` principals (`Missing Auth`) — Fixed (`GET /runs/{id}/stages` and `/logs` restricted to `ADMIN` and `ANALYST`).
 - [x] **#18** — No JWT revocation — 8-hour tokens survive logout and admin password reset (`JWT`) — Fixed (server-side logout revokes the current JWT, password resets invalidate all JWTs for the account, and active JWT-authenticated log streams recheck authorization).
 - [x] **#19** — False-positive and verified-invalid findings exported as live plaintext credentials (`Business Logic`) — Fixed (`ExportService._load_active_rows` excludes `false_positive` and `verified_invalid`).
-- [ ] **#20** — Notification read-state is global, writable by any authenticated principal, and unaudited (`IDOR / Missing Auth / Business Logic`) — `pipeline_routers.py`, `sqlalchemy.py`, `models.py`.
+- [x] **#20** — Notification read-state is global, writable by any authenticated principal, and unaudited (`IDOR / Missing Auth / Business Logic`) — Fixed (per-user read state, Analyst/Admin mutations, a dedicated API key scope, and one audit entry per acknowledgment).
 - [x] **#21** — No last-admin protection and no non-empty scope validation (`Business Logic`) — Fixed (last active admin protected in `PATCH /users/{id}`; non-empty `company_domains` enforced in `ScopeSettingsUpdateRequest`).
-- [ ] **#22** — Severity / verification-status cross-field rules unenforced (`Business Logic`) — `schemas.py`, `triage_service.py`.
+- [x] **#22** — Severity / verification-status cross-field rules unenforced (`Business Logic`) — Ignored at the owner's request.
 - [x] **#23** — Admin exclusion patterns are unvalidated regexes applied to untrusted content (`Business Logic`) — Fixed (validate syntax and length, accept up to 64 patterns per settings update, remove duplicates, and share a 5 ms search budget across all rules and fields for each observation. Pipeline processing runs off the API event loop).
-- [ ] **#24** — Secretline dry run registers external accounts, and transient download failures permanently skip files (`Business Logic`) — `secretline.py`.
-- [ ] **#25** — Cron schedule not enforced for `web_bs4` sources (`Business Logic`) — `scheduler.py`, `web_bs4.py`.
+- [x] **#24** — Secretline dry run registers external accounts, and transient download failures permanently skip files (`Business Logic`) — Ignored at the owner's request.
+- [x] **#25** — Cron schedule not enforced for `web_bs4` sources (`Business Logic`) — Fixed in `4c83d6d` (the collector saves `last_run` for the scheduler's cron check).
 - [x] **#26** — Cron expressions never validated server-side (`Business Logic`) — Fixed (`croniter.is_valid` enforced in `SourceCreateRequest` and `SourceUpdateRequest`).
-- [ ] **#27** — Quota guard and 429/403 circuit breaker are dead code; `quota_alerts` never fires (`Business Logic`) — `quota.py`, `hibp.py`, `runner.py`, `routers.py`.
-- [ ] **#28** — No concurrency guard on runs of the same source (`Business Logic`) — `pipeline_routers.py`, `runner.py`.
-- [ ] **#29** — Permanently failing sources retry forever with no backoff and flood notifications (`Business Logic`) — `scheduler.py`, `runner.py`.
+- [x] **#27** — Quota guard and 429/403 circuit breaker are dead code; `quota_alerts` never fires (`Business Logic`) — Fixed (per-source HIBP budgets and shared cooldowns, ingestion metrics for skipped and failed lookups, and active Overview alerts).
+- [x] **#28** — No concurrency guard on runs of the same source (`Business Logic`) — A PostgreSQL advisory lock covers each source through the final commit. Overlapping manual runs, dry runs, and uploads return HTTP 409. Scheduled jobs skip busy sources. Owner confirmed rollout.
+- [x] **#29** — Permanently failing sources retry forever with no backoff and flood notifications (`Business Logic`) — Deployed. Scheduled fetch retries wait at least 5, 10, 20, and 40 minutes, then pause after five consecutive failures. The first failure and the pause each generate an alert. A successful manual run resumes scheduling.
 
 ## Low
 

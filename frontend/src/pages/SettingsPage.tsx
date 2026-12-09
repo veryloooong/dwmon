@@ -20,7 +20,9 @@ import { apiFetch } from "../api/client"
 import type { ApiKeyCreatedOut, ApiKeyOut, ScopeSettingsOut } from "../api/types"
 import { useAuth } from "../auth/AuthContext"
 
-const ALL_KEY_SCOPES = ["findings:read", "findings:reveal", "findings:write", "exports:read", "admin"] as const
+const ALL_KEY_SCOPES = [
+  "findings:read", "findings:reveal", "findings:write", "exports:read", "notifications:write", "admin",
+] as const
 
 export function SettingsPage() {
   const { isAdmin } = useAuth()

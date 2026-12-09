@@ -3,13 +3,17 @@ import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Box, Button, Checkbox, Group, Stack, Text, Title } from "@mantine/core"
 
 import { apiFetch } from "../api/client"
+import { unreadNotificationsOptions } from "../api/notifications"
 import type { NotificationOut, Paginated } from "../api/types"
+import { useAuth } from "../auth/AuthContext"
+import { MarkAllNotificationsButton } from "../components/MarkAllNotificationsButton"
 import { PaginationBar } from "../components/PaginationBar"
 import { StatusPill } from "../components/SeverityPill"
 
 const PAGE_LIMIT = 50
 
 export function NotificationsPage() {
+  const { user, canTriage } = useAuth()
   const [unreadOnly, setUnreadOnly] = useState(false)
   const [offset, setOffset] = useState(0)
   const queryClient = useQueryClient()
@@ -21,9 +25,10 @@ export function NotificationsPage() {
   const qs = `?${p.toString()}`
 
   const { data, isLoading } = useQuery({
-    queryKey: ["notifications", unreadOnly, offset],
+    queryKey: ["notifications", user?.id, unreadOnly, offset],
     queryFn: () => apiFetch<Paginated<NotificationOut>>(`/notifications${qs}`),
   })
+  const { data: unreadData } = useQuery(unreadNotificationsOptions(user?.id))
 
   useEffect(() => {
     if (!data || offset <= 0) return
@@ -35,7 +40,7 @@ export function NotificationsPage() {
 
   const markRead = async (id: string) => {
     await apiFetch(`/notifications/${id}/read`, { method: "PATCH" })
-    await queryClient.invalidateQueries({ queryKey: ["notifications"] })
+    await queryClient.invalidateQueries({ queryKey: ["notifications", user?.id] })
   }
 
   const items = data?.items ?? []
@@ -51,15 +56,18 @@ export function NotificationsPage() {
             {data ? `${data.total.toLocaleString()} total` : ""}
           </Text>
         </Group>
-        <Checkbox
-          label="Unread only"
-          size="xs"
-          checked={unreadOnly}
-          onChange={(e) => {
-            setUnreadOnly(e.currentTarget.checked)
-            setOffset(0)
-          }}
-        />
+        <Group gap="sm">
+          <Checkbox
+            label="Unread only"
+            size="xs"
+            checked={unreadOnly}
+            onChange={(e) => {
+              setUnreadOnly(e.currentTarget.checked)
+              setOffset(0)
+            }}
+          />
+          <MarkAllNotificationsButton unreadCount={unreadData?.total ?? 0} />
+        </Group>
       </Group>
 
       <div className="dw-table-wrap">
@@ -87,7 +95,7 @@ export function NotificationsPage() {
                 <Text size="xs" c="dimmed" className="dw-mono">
                   {n.created_at.slice(0, 19).replace("T", " ")}
                 </Text>
-                {!n.read && (
+                {canTriage && !n.read && (
                   <Button size="compact-xs" variant="light" color="cyan" onClick={() => void markRead(n.id)}>
                     Mark as read
                   </Button>

@@ -762,6 +762,19 @@
         "title": "NotificationOut",
         "type": "object"
       },
+      "NotificationsMarkedOut": {
+        "properties": {
+          "marked": {
+            "title": "Marked",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "marked"
+        ],
+        "title": "NotificationsMarkedOut",
+        "type": "object"
+      },
       "OverviewStatsOut": {
         "properties": {
           "findings_by_day": {
@@ -1361,6 +1374,18 @@
             "title": "Enabled",
             "type": "boolean"
           },
+          "hibp_daily_limit": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hibp Daily Limit"
+          },
           "kind": {
             "$ref": "#/components/schemas/SourceKind"
           },
@@ -1413,6 +1438,17 @@
           "enabled": {
             "title": "Enabled",
             "type": "boolean"
+          },
+          "hibp_daily_limit": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hibp Daily Limit"
           },
           "id": {
             "format": "uuid",
@@ -1499,6 +1535,18 @@
               }
             ],
             "title": "Enabled"
+          },
+          "hibp_daily_limit": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hibp Daily Limit"
           }
         },
         "title": "SourceUpdateRequest",
@@ -3109,6 +3157,29 @@
           }
         ],
         "summary": "List Notifications"
+      }
+    },
+    "/api/v1/notifications/read-all": {
+      "patch": {
+        "operationId": "mark_all_notifications_read_api_v1_notifications_read_all_patch",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotificationsMarkedOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Mark All Notifications Read"
       }
     },
     "/api/v1/notifications/{notification_id}/read": {

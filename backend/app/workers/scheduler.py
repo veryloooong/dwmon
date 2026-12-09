@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.config import get_settings
 from app.db.session import create_engine_and_sessionmaker
 from app.domain.enums import SourceKind
+from app.domain.fetch_retry import FetchRetry
 from app.repositories.sqlalchemy import SqlAlchemyArtifactRepository, SqlAlchemySourceRepository
 
 logger = logging.getLogger("dwmon.scheduler")
@@ -79,15 +80,22 @@ async def tick_once(
             if src.kind == SourceKind.MANUAL_UPLOAD.value:
                 continue
             try:
+                retry = FetchRetry.read(src.quota_state)
+                if retry is not None and retry.is_blocked(now):
+                    continue
                 if not is_source_due(src.cron_expr, src.checkpoint, now, catch_up=src.catch_up):
                     continue
-                job_id = scheduled_slot_id(
-                    src.id, src.cron_expr, src.checkpoint, now, catch_up=src.catch_up, queue_name=queue_name
-                )
+                job_args: tuple[str, ...] = (str(src.id), "scheduled")
+                if retry is None:
+                    job_id = scheduled_slot_id(
+                        src.id, src.cron_expr, src.checkpoint, now, catch_up=src.catch_up, queue_name=queue_name
+                    )
+                else:
+                    job_id = f"sched:{src.id}:retry:{retry.failed_run_id}:{queue_name}"
+                    job_args = (*job_args, str(retry.failed_run_id))
                 job = await redis_pool.enqueue_job(
                     "run_source_job",
-                    str(src.id),
-                    "scheduled",
+                    *job_args,
                     _queue_name=queue_name,
                     _job_id=job_id,
                 )

@@ -59,3 +59,24 @@ test("a failed server sign-out can be retried", async ({ page, api }) => {
   await signOut.click()
   await expect(page).toHaveURL(/\/login$/)
 })
+
+test.describe("read-only notifications", () => {
+  test.use({ role: "read_only" })
+
+  test("viewers can see alerts without mark-as-read controls", async ({ page, api }) => {
+    await signIn(page)
+    await page.getByRole("button", { name: "Notification bell" }).click()
+    const popover = page.getByRole("dialog", { name: "Unread notifications" })
+    await expect(popover.getByText("Synthetic ingestion completed")).toBeVisible()
+    await expect(popover.getByRole("button", { name: "Mark as read" })).toHaveCount(0)
+    await expect(popover.getByRole("button", { name: "Mark all as read" })).toHaveCount(0)
+
+    await popover.getByRole("button", { name: "View all" }).click()
+    const main = page.getByRole("main")
+    await expect(main.getByRole("heading", { name: "Notifications" })).toBeVisible()
+    await expect(main.getByText("Synthetic ingestion completed")).toBeVisible()
+    await expect(main.getByRole("button", { name: "Mark as read" })).toHaveCount(0)
+    await expect(main.getByRole("button", { name: "Mark all as read" })).toHaveCount(0)
+    expect(api.requests.some(({ method, path }) => method === "PATCH" && path.endsWith("/read"))).toBe(false)
+  })
+})

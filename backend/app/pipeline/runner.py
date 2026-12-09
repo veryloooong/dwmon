@@ -31,6 +31,7 @@ from app.domain.enums import (
     StageStatus,
     VerificationStatus,
 )
+from app.domain.fetch_retry import FETCH_RETRY_KEY, FetchRetry
 from app.domain.run_logs import ProgressCode
 from app.enrichers.hibp import EnricherPlugin
 from app.enrichers.quota import QuotaCircuitOpenError
@@ -81,6 +82,10 @@ def _process_observations(
     return accepted
 
 
+class SourceUnavailable(LookupError):
+    pass
+
+
 class PipelineRunner:
     """Execute the 4-stage pipeline (`fetch` -> `process` -> `ingest` -> `output`)."""
 
@@ -100,6 +105,7 @@ class PipelineRunner:
         hibp: EnricherPlugin,
         run_logs: RunLogRepository | None = None,
         hibp_quota: SourceQuotaRepository | None = None,
+        acquire_run_lock: Callable[[UUID], Awaitable[None]] | None = None,
     ) -> None:
         self._session = session
         self._registry = registry
@@ -114,6 +120,7 @@ class PipelineRunner:
         self._cipher = cipher
         self._hibp = HibpEnrichmentService(hibp, hibp_quota)
         self._run_logs = run_logs
+        self._acquire_run_lock = acquire_run_lock
 
     async def run_source(
         self,
@@ -122,12 +129,23 @@ class PipelineRunner:
         dry_run: bool = False,
         config_override: dict[str, Any] | None = None,
         *,
+        retry_of: str | None = None,
         report_progress: bool = False,
         on_run_started: Callable[[UUID], Awaitable[None]] | None = None,
     ) -> PipelineRun:
+        if self._acquire_run_lock is not None:
+            await self._acquire_run_lock(source_id)
         source = await self._sources.get_by_id(source_id)
         if source is None:
-            raise LookupError(f"Source {source_id} not found")
+            raise SourceUnavailable(f"Source {source_id} not found")
+        if trigger == "scheduled":
+            if not source.enabled:
+                raise SourceUnavailable(f"Source {source_id} is disabled")
+            retry = FetchRetry.read(source.quota_state)
+            if retry is not None and retry.is_blocked(datetime.now(UTC)):
+                raise SourceUnavailable(f"Source {source_id} is waiting to retry")
+            if retry_of is not None and (retry is None or str(retry.failed_run_id) != retry_of):
+                raise SourceUnavailable(f"Source {source_id} retry has been superseded")
 
         run = await self._runs.create_run(
             PipelineRun(
@@ -153,13 +171,15 @@ class PipelineRunner:
             result = await self._execute(
                 source, run, fetch_stage, rule, cfg, dry_run, report, publish_progress=report_progress and not dry_run
             )
+            if not dry_run and fetch_stage.status == StageStatus.SUCCEEDED.value and FETCH_RETRY_KEY in source.quota_state:
+                await self._clear_fetch_retry(source.id)
             if report_progress:
                 await self._session.commit()
             return result
         except (Exception, CancelledError):
             if report_progress:
                 await self._session.rollback()
-                await self._fail_interrupted_run(run_id)
+                await self._fail_interrupted_run(run_id, dry_run=dry_run)
             raise
 
     def _collector_progress(self, run_id: UUID) -> Callable[[str, str], Awaitable[None]]:
@@ -184,7 +204,7 @@ class PipelineRunner:
 
         return report
 
-    async def _fail_interrupted_run(self, run_id: UUID) -> None:
+    async def _fail_interrupted_run(self, run_id: UUID, *, dry_run: bool) -> None:
         run = await self._runs.get_run(run_id)
         if run is None or run.status != RunStatus.RUNNING.value:
             return
@@ -194,7 +214,40 @@ class PipelineRunner:
         for stage in await self._runs.list_stages(run_id):
             if stage.status == StageStatus.RUNNING.value:
                 await self._finish_stage(stage, StageStatus.FAILED, {}, run.error_summary)
+                if stage.stage == StageName.FETCH.value and not dry_run:
+                    source = await self._sources.get_by_id(run.source_id)
+                    if source is not None:
+                        await self._record_fetch_failure(source, run, run.finished_at, run.error_summary)
         await self._session.commit()
+
+    async def _record_fetch_failure(
+        self, source: Source, run: PipelineRun, failed_at: datetime, failure: str
+    ) -> None:
+        title = f"Source {source.name} fetch failed"
+        if source.kind != SourceKind.MANUAL_UPLOAD.value:
+            current = await self._sources.get_by_id(source.id, for_update=True)
+            if current is None:
+                return
+            previous = FetchRetry.read(current.quota_state)
+            if previous is not None and previous.paused:
+                return
+            retry = FetchRetry.after_failure(previous, run.id, failed_at)
+            current.quota_state = {**current.quota_state, FETCH_RETRY_KEY: retry.as_state()}
+            if retry.paused:
+                title = f"Scheduled retries paused for {source.name}"
+                failure += (
+                    f". {retry.failure_count} consecutive fetch failures. "
+                    "Fix the source and use Run to resume scheduling."
+                )
+            elif previous is not None:
+                return
+        await self._notifications.notify(level="error", title=title, body=failure, run_id=run.id)
+
+    async def _clear_fetch_retry(self, source_id: UUID) -> None:
+        # Read the latest state under a row lock to preserve concurrent HIBP quota updates.
+        source = await self._sources.get_by_id(source_id, for_update=True)
+        if source is not None:
+            source.quota_state = {key: value for key, value in source.quota_state.items() if key != FETCH_RETRY_KEY}
 
     async def _is_cancelled(self, run: PipelineRun) -> bool:
         await self._session.refresh(run)
@@ -255,12 +308,8 @@ class PipelineRunner:
             run.status = RunStatus.FAILED.value
             run.finished_at = datetime.now(UTC)
             run.error_summary = failure
-            await self._notifications.notify(
-                level="error",
-                title=f"Source {source.name} fetch failed",
-                body=failure,
-                run_id=run.id,
-            )
+            if not dry_run:
+                await self._record_fetch_failure(source, run, run.finished_at, failure)
             await self._session.flush()
             return run
 

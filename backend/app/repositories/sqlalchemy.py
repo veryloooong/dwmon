@@ -1,8 +1,11 @@
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
-from sqlalchemy import Select, func, select
+from sqlalchemy import DateTime, Select, Uuid, func, literal, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.sql.selectable import Exists
 
 from app.db.models import (
     Account,
@@ -11,6 +14,7 @@ from app.db.models import (
     AuditEvent,
     Finding,
     Notification,
+    NotificationRead,
     PipelineRun,
     RunLogEvent,
     RunStage,
@@ -226,6 +230,10 @@ class SqlAlchemyAuditRepository:
         await self._s.flush()
         return event
 
+    async def add_many(self, events: list[AuditEvent]) -> None:
+        self._s.add_all(events)
+        await self._s.flush()
+
     async def list_events(self, limit: int = 100, offset: int = 0) -> tuple[list[AuditEvent], int]:
         total = int((await self._s.execute(select(func.count(AuditEvent.id)))).scalar_one())
         res = await self._s.execute(
@@ -238,8 +246,10 @@ class SqlAlchemySourceRepository:
     def __init__(self, session: AsyncSession) -> None:
         self._s = session
 
-    async def get_by_id(self, source_id: UUID) -> Source | None:
-        return await self._s.get(Source, source_id)
+    async def get_by_id(self, source_id: UUID, *, for_update: bool = False) -> Source | None:
+        # FOR NO KEY UPDATE allows concurrent FK inserts referencing this source.
+        lock = {"key_share": True} if for_update else None
+        return await self._s.get(Source, source_id, with_for_update=lock, populate_existing=for_update)
 
     async def get_by_name(self, name: str) -> Source | None:
         res = await self._s.execute(select(Source).where(Source.name == name))
@@ -393,23 +403,53 @@ class SqlAlchemyNotificationRepository:
         await self._s.flush()
         return notification
 
+    @staticmethod
+    def _is_read(user_id: UUID) -> Exists:
+        return select(NotificationRead.notification_id).where(
+            NotificationRead.notification_id == Notification.id,
+            NotificationRead.user_id == user_id,
+        ).exists()
+
     async def list_notifications(
-        self, unread_only: bool = False, limit: int = 50, offset: int = 0
-    ) -> tuple[list[Notification], int]:
-        stmt = select(Notification)
+        self, user_id: UUID, unread_only: bool = False, limit: int = 50, offset: int = 0
+    ) -> tuple[list[tuple[Notification, bool]], int]:
+        is_read = self._is_read(user_id)
+        stmt = select(Notification, is_read)
         count_stmt = select(func.count(Notification.id))
         if unread_only:
-            stmt = stmt.where(Notification.read.is_(False))
-            count_stmt = count_stmt.where(Notification.read.is_(False))
+            stmt = stmt.where(~is_read)
+            count_stmt = count_stmt.where(~is_read)
         total = int((await self._s.execute(count_stmt)).scalar_one())
         res = await self._s.execute(
-            stmt.order_by(Notification.created_at.desc()).limit(limit).offset(offset)
+            stmt.order_by(Notification.created_at.desc(), Notification.id.desc()).limit(limit).offset(offset)
         )
-        return list(res.scalars().all()), total
+        return [(notification, read) for notification, read in res], total
 
-    async def mark_read(self, notification_id: UUID) -> Notification | None:
-        row = await self._s.get(Notification, notification_id)
-        if row is not None:
-            row.read = True
-            await self._s.flush()
-        return row
+    async def mark_read(self, notification_id: UUID, user_id: UUID) -> tuple[Notification, bool] | None:
+        notification = await self._s.get(Notification, notification_id)
+        if notification is None:
+            return None
+        insert = sqlite_insert if self._s.get_bind().dialect.name == "sqlite" else pg_insert
+        stmt = (
+            insert(NotificationRead)
+            .values(notification_id=notification_id, user_id=user_id)
+            .on_conflict_do_nothing(index_elements=[NotificationRead.notification_id, NotificationRead.user_id])
+            .returning(NotificationRead.notification_id)
+        )
+        recorded = await self._s.scalar(stmt) is not None
+        return notification, recorded
+
+    async def mark_all_read(self, user_id: UUID) -> list[UUID]:
+        unread = (
+            select(Notification.id, literal(user_id, Uuid()), literal(datetime.now(UTC), DateTime(timezone=True)))
+            .where(~self._is_read(user_id))
+            .order_by(Notification.id)
+        )
+        insert = sqlite_insert if self._s.get_bind().dialect.name == "sqlite" else pg_insert
+        stmt = (
+            insert(NotificationRead)
+            .from_select(["notification_id", "user_id", "read_at"], unread)
+            .on_conflict_do_nothing(index_elements=[NotificationRead.notification_id, NotificationRead.user_id])
+            .returning(NotificationRead.notification_id)
+        )
+        return list(await self._s.scalars(stmt))

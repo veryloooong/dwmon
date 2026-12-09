@@ -9,6 +9,7 @@ from app.api.routers import router
 from app.api.script_routers import script_router
 from app.config import Settings, get_settings
 from app.db.session import create_engine_and_sessionmaker
+from app.db.source_runs import create_source_run_factory
 from app.security.auth import JwtTokenProvider
 from app.security.crypto import FernetPasswordCipher
 from app.services.export_service import SlidingWindowRateLimiter
@@ -29,6 +30,7 @@ def create_app(
     app = FastAPI(title="dwmon API", version="0.2.0")
     app.state.settings = cfg
     app.state.session_factory = session_factory
+    app.state.source_run_factory = create_source_run_factory(session_factory)
     app.state.redis_client = redis_client
     app.state.cipher = FernetPasswordCipher(cfg.resolved_encryption_key())
     app.state.jwt_provider = JwtTokenProvider(cfg.resolved_jwt_secret(), expire_minutes=cfg.jwt_expire_minutes)

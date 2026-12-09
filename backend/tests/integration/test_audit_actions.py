@@ -260,18 +260,26 @@ async def test_failed_sign_in_adds_no_audit_entry(api_client, login_as):
     assert await _audit_entries(api_client, admin) == before
 
 
-async def test_marking_notification_read_adds_no_audit_entry(api_app, api_client, login_as):
+async def test_marking_notification_read_audits_the_actor_once(api_app, api_client, login_as):
     admin = await login_as("admin")
+    analyst = await login_as("analyst")
     async with api_app.state.session_factory() as session:
         notice = Notification(title="Synthetic notice", body="Fixture notification")
         session.add(notice)
         await session.commit()
 
     before = await _audit_entries(api_client, admin)
-    response = await api_client.patch(f"/api/v1/notifications/{notice.id}/read", headers=admin)
-    assert response.status_code == 200
-    assert response.json()["read"] is True
-    assert await _audit_entries(api_client, admin) == before
+    path = f"/api/v1/notifications/{notice.id}/read"
+    for _ in range(2):
+        response = await api_client.patch(path, headers=analyst)
+        assert response.status_code == 200
+        assert response.json()["read"] is True
+
+    seen = {event["id"] for event in before}
+    (event,) = [row for row in await _audit_entries(api_client, admin) if row["id"] not in seen]
+    assert (event["actor"], event["action"], event["target_type"], event["target_id"], event["diff"]) == (
+        "analyst", "notification.read", "notification", str(notice.id), {},
+    )
 
 
 @pytest.mark.parametrize(("actor", "status"), [("viewer", 403), ("anonymous", 401)])

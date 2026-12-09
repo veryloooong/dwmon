@@ -43,6 +43,7 @@ from app.api.schemas import (
 )
 from app.db.models import AuditEvent, Finding, PipelineRun, Source, User
 from app.domain.enums import Role
+from app.enrichers.quota import QuotaGuard
 from app.repositories.protocols import FindingFilter, JwtRepository
 from app.repositories.sqlalchemy import (
     SqlAlchemyAccountRepository,
@@ -109,18 +110,7 @@ async def get_overview_stats(
     enabled_sources = (
         await session.execute(select(Source).where(Source.enabled.is_(True)))
     ).scalars().all()
-    quota_alerts = 0
-    for src in enabled_sources:
-        raw_until = (src.quota_state or {}).get("circuit_open_until")
-        if raw_until:
-            try:
-                until = datetime.fromisoformat(str(raw_until).replace("Z", "+00:00"))
-                if until.tzinfo is None:
-                    until = until.replace(tzinfo=UTC)
-                if until > now:
-                    quota_alerts += 1
-            except ValueError:
-                pass
+    quota_alerts = sum(QuotaGuard(src.quota_state or {}).is_blocked(now) for src in enabled_sources)
 
     by_source_rows = (
         await session.execute(

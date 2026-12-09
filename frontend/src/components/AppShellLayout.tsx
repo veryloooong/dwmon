@@ -36,8 +36,10 @@ import {
 import { Link, useLocation, useNavigate } from "react-router-dom"
 
 import { apiFetch } from "../api/client"
-import type { NotificationOut, OverviewStatsOut, Paginated } from "../api/types"
+import { unreadNotificationsOptions } from "../api/notifications"
+import type { OverviewStatsOut } from "../api/types"
 import { useAuth } from "../auth/AuthContext"
+import { MarkAllNotificationsButton } from "./MarkAllNotificationsButton"
 import { StatusPill } from "./SeverityPill"
 
 const NAV_SECTIONS = [
@@ -66,7 +68,7 @@ export function AppShellLayout({ children }: { children: ReactNode }) {
   const [opened, { toggle }] = useDisclosure(true)
   const [bellOpen, setBellOpen] = useState(false)
   const { colorScheme, setColorScheme } = useMantineColorScheme()
-  const { user, logout, isAdmin } = useAuth()
+  const { user, logout, isAdmin, canTriage } = useAuth()
   const [signingOut, setSigningOut] = useState(false)
   const [signOutFailed, setSignOutFailed] = useState(false)
 
@@ -86,10 +88,8 @@ export function AppShellLayout({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient()
 
   const { data: unreadData } = useQuery({
-    queryKey: ["notifications", "unread-popover"],
-    queryFn: () => apiFetch<Paginated<NotificationOut>>("/notifications?unread_only=true&limit=20"),
+    ...unreadNotificationsOptions(user?.id),
     refetchInterval: 30_000,
-    enabled: Boolean(user),
   })
 
   const { data: headerStats } = useQuery({
@@ -108,7 +108,7 @@ export function AppShellLayout({ children }: { children: ReactNode }) {
 
   const markReadInPlace = async (id: string) => {
     await apiFetch(`/notifications/${id}/read`, { method: "PATCH" })
-    await queryClient.invalidateQueries({ queryKey: ["notifications"] })
+    await queryClient.invalidateQueries({ queryKey: ["notifications", user?.id] })
   }
 
   const visibleNavSections = NAV_SECTIONS.map((section) => ({
@@ -228,16 +228,19 @@ export function AppShellLayout({ children }: { children: ReactNode }) {
                       <Text size="xs" fw={700} tt="uppercase">
                         Unread notifications ({unreadCount})
                       </Text>
-                      <Button
-                        size="compact-xs"
-                        variant="subtle"
-                        onClick={() => {
-                          setBellOpen(false)
-                          navigate("/notifications")
-                        }}
-                      >
-                        View all
-                      </Button>
+                      <Group gap={4}>
+                        <MarkAllNotificationsButton unreadCount={unreadCount} />
+                        <Button
+                          size="compact-xs"
+                          variant="subtle"
+                          onClick={() => {
+                            setBellOpen(false)
+                            navigate("/notifications")
+                          }}
+                        >
+                          View all
+                        </Button>
+                      </Group>
                     </Group>
                     {unreadItems.length === 0 ? (
                       <Text size="xs" c="dimmed">
@@ -258,15 +261,17 @@ export function AppShellLayout({ children }: { children: ReactNode }) {
                                 {n.body}
                               </Text>
                             </Stack>
-                            <Button
-                              size="compact-xs"
-                              variant="light"
-                              color="cyan"
-                              onClick={() => void markReadInPlace(n.id)}
-                              style={{ flexShrink: 0 }}
-                            >
-                              Mark as read
-                            </Button>
+                            {canTriage && (
+                              <Button
+                                size="compact-xs"
+                                variant="light"
+                                color="cyan"
+                                onClick={() => void markReadInPlace(n.id)}
+                                style={{ flexShrink: 0 }}
+                              >
+                                Mark as read
+                              </Button>
+                            )}
                           </Group>
                         </Box>
                       ))

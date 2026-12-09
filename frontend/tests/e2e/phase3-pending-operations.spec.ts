@@ -221,6 +221,36 @@ test("the notification bell opens an unread popover and marks a notice read in p
   expect(api.requests.filter(({ method, path }) => method === "PATCH" && path === markPath)).toHaveLength(1)
 })
 
+for (const surface of ["bell popup", "Notifications page"]) {
+  test(`Mark all as read clears 90 alerts from the ${surface}`, async ({ page, api }) => {
+    let alerts = Array.from({ length: 90 }, (_, index) => ({ ...notification, id: String(index), title: `Alert ${index}` }))
+    api.stub("GET", "/notifications", ({ params }) => ({
+      json: paginated(params.get("unread_only") === "true" ? alerts.filter((alert) => !alert.read) : alerts, params),
+    }))
+    api.stub("PATCH", "/notifications/read-all", () => {
+      const marked = alerts.filter((alert) => !alert.read).length
+      alerts = alerts.map((alert) => ({ ...alert, read: true }))
+      return { json: { marked } }
+    })
+
+    await visit(page, "Notifications")
+    await page.getByRole("checkbox", { name: "Unread only" }).check()
+    const main = page.getByRole("main")
+    await expect(main.getByText("90 total")).toBeVisible()
+    const bell = page.getByRole("button", { name: "Notification bell" })
+    const popover = page.getByRole("dialog", { name: "Unread notifications" })
+    if (surface === "bell popup") await bell.click()
+    const controls = surface === "bell popup" ? popover : main
+    await controls.getByRole("button", { name: "Mark all as read", exact: true }).click()
+
+    await expect(main.getByText("0 total")).toBeVisible()
+    if (surface === "Notifications page") await bell.click()
+    await expect(popover.getByText("Unread notifications (0)")).toBeVisible()
+    expect(api.requests.filter(({ method, path }) => method === "PATCH" && path.startsWith("/notifications"))
+      .map(({ path }) => path)).toEqual(["/notifications/read-all"])
+  })
+}
+
 test("Run detail shows metadata, findings tab, and cancels an active run", async ({ page, api }) => {
   let activeRun = { ...run, status: "running", finished_at: null as string | null, error_summary: null as string | null }
   api.stub("GET", "/runs", ({ params }) => ({ json: paginated([activeRun], params) }))

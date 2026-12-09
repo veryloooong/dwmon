@@ -15,6 +15,76 @@ from app.main import create_app
 from app.workers.tasks import run_source_job
 
 
+@pytest.mark.parametrize("first_status", ["succeeded", "failed"])
+async def test_same_source_runs_are_serialized(tmp_path, first_status):
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    class PausedCollector:
+        kind = "telegram_channel"
+
+        async def collect(self, config, checkpoint, dry_run=False, *, scope=None):
+            if config.get("pause") and not entered.is_set():
+                entered.set()
+                await release.wait()
+                if first_status == "failed":
+                    raise RuntimeError("Synthetic fetch failure")
+            return CollectorResult(observations=[])
+
+    settings = Settings(
+        _env_file=None,
+        database_url=f"sqlite+aiosqlite:///{tmp_path / 'source-lock.db'}",
+        dwmon_encryption_key=Fernet.generate_key().decode(),
+        dwmon_jwt_secret="synthetic-source-lock-test-signing-key",
+    )
+    engine, factory = create_engine_and_sessionmaker(settings.database_url)
+    try:
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        async with factory() as session:
+            admin = User(username="lock-admin", role=Role.ADMIN.value, password_hash="unused")
+            source = Source(name="paused", kind="telegram_channel", config={"pause": True})
+            other = Source(name="independent", kind="telegram_channel")
+            session.add_all([admin, source, other, ScopeRule(output_settings={"redis_streams_enabled": False})])
+            await session.commit()
+
+        app = create_app(settings=settings, session_factory=factory, redis_client=object())
+        app.state.collector_registry.register(PausedCollector())
+        token = app.state.jwt_provider.create_access_token(str(admin.id), admin.username, Role.ADMIN)
+        ctx = {
+            "settings": settings,
+            "session_factory": factory,
+            "registry": app.state.collector_registry,
+            "cipher": app.state.cipher,
+            "redis_client": app.state.redis_client,
+        }
+
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test", headers={"Authorization": f"Bearer {token}"}
+        ) as client:
+            source_path = f"/api/v1/sources/{source.id}"
+            running = asyncio.create_task(run_source_job(ctx, str(source.id)))
+            try:
+                await asyncio.wait_for(entered.wait(), timeout=5)
+                for action in ("run", "test"):
+                    response = await client.post(f"{source_path}/{action}")
+                    assert response.status_code == 409
+                assert await run_source_job(ctx, str(source.id)) == "skipped"
+                assert await run_source_job(ctx, str(other.id)) == "succeeded"
+                active = (await client.get("/api/v1/runs", params={"source_id": str(source.id)})).json()
+                assert active["total"] == 1
+            finally:
+                release.set()
+                status = await asyncio.wait_for(running, timeout=5)
+
+            assert status == first_status
+            rerun = await client.post(f"{source_path}/run")
+            assert rerun.status_code == 200
+            assert rerun.json()["status"] == "succeeded"
+    finally:
+        await engine.dispose()
+
+
 @pytest.mark.parametrize("trigger", ["scheduled", "manual"])
 @pytest.mark.parametrize("terminal_status", ["succeeded", "failed"])
 async def test_run_is_visible_to_other_requests_during_collection(tmp_path, trigger, terminal_status):
@@ -172,6 +242,8 @@ async def test_get_run_detail_and_cancel_active_run_prevents_overwrite(tmp_path)
 
                 again = await client.post(f"/api/v1/runs/{run_id}/cancel", headers=admin_h)
                 assert again.status_code == 409
+                rerun = await client.post(f"/api/v1/sources/{source.id}/run", headers=admin_h)
+                assert rerun.status_code == 409
             finally:
                 release.set()
                 await asyncio.wait_for(running, timeout=5)

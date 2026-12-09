@@ -399,6 +399,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/notifications/read-all": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Mark All Notifications Read */
+        patch: operations["mark_all_notifications_read_api_v1_notifications_read_all_patch"];
+        trace?: never;
+    };
     "/api/v1/notifications/{notification_id}/read": {
         parameters: {
             query?: never;
@@ -953,6 +970,11 @@ export interface components {
             /** Title */
             title: string;
         };
+        /** NotificationsMarkedOut */
+        NotificationsMarkedOut: {
+            /** Marked */
+            marked: number;
+        };
         /** OverviewStatsOut */
         OverviewStatsOut: {
             /** Findings By Day */
@@ -1188,6 +1210,8 @@ export interface components {
              * @default true
              */
             enabled: boolean;
+            /** Hibp Daily Limit */
+            hibp_daily_limit?: number | null;
             kind: components["schemas"]["SourceKind"];
             /** Name */
             name: string;
@@ -1213,6 +1237,8 @@ export interface components {
             cron_expr: string;
             /** Enabled */
             enabled: boolean;
+            /** Hibp Daily Limit */
+            hibp_daily_limit?: number | null;
             /**
              * Id
              * Format: uuid
@@ -1244,6 +1270,8 @@ export interface components {
             cron_expr?: string | null;
             /** Enabled */
             enabled?: boolean | null;
+            /** Hibp Daily Limit */
+            hibp_daily_limit?: number | null;
         };
         /** TokenResponse */
         TokenResponse: {
@@ -2147,6 +2175,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    mark_all_notifications_read_api_v1_notifications_read_all_patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationsMarkedOut"];
                 };
             };
         };

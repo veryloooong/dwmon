@@ -31,6 +31,18 @@ def test_quota_guard_enforces_cap_and_circuit_breaker() -> None:
         guard.consume(now=later + timedelta(minutes=10))
 
 
+def test_new_daily_quota_resets_at_utc_midnight() -> None:
+    now = datetime(2026, 12, 2, 23, 59, tzinfo=UTC)
+    state = {"limit": 1}
+    guard = QuotaGuard(state)
+    guard.consume(now=now)
+    with pytest.raises(QuotaCircuitOpenError):
+        guard.consume(now=now)
+
+    guard.consume(now=now + timedelta(minutes=1))
+    assert state["used"] == 1
+
+
 async def test_hibp_range_enricher_k_anonymity() -> None:
     secret = "Password123!"
     sha1 = hashlib.sha1(secret.encode("utf-8")).hexdigest().upper()
