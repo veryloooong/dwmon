@@ -1309,6 +1309,51 @@
         "title": "ScriptBinding",
         "type": "object"
       },
+      "ScriptCookieOut": {
+        "properties": {
+          "cookie_length": {
+            "title": "Cookie Length",
+            "type": "integer"
+          },
+          "host": {
+            "title": "Host",
+            "type": "string"
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At"
+          }
+        },
+        "required": [
+          "host",
+          "cookie_length"
+        ],
+        "title": "ScriptCookieOut",
+        "type": "object"
+      },
+      "ScriptCookieUpdateRequest": {
+        "properties": {
+          "cookie": {
+            "maxLength": 16384,
+            "minLength": 1,
+            "title": "Cookie",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cookie"
+        ],
+        "title": "ScriptCookieUpdateRequest",
+        "type": "object"
+      },
       "Severity": {
         "enum": [
           "p1_candidate",
@@ -3511,6 +3556,122 @@
           }
         ],
         "summary": "List Run Stages"
+      }
+    },
+    "/api/v1/script-cookies": {
+      "get": {
+        "operationId": "list_script_cookies_api_v1_script_cookies_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ScriptCookieOut"
+                  },
+                  "title": "Response List Script Cookies Api V1 Script Cookies Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Script Cookies"
+      }
+    },
+    "/api/v1/script-cookies/{host}": {
+      "delete": {
+        "operationId": "delete_script_cookie_api_v1_script_cookies__host__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "host",
+            "required": true,
+            "schema": {
+              "title": "Host",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Delete Script Cookie"
+      },
+      "put": {
+        "operationId": "upsert_script_cookie_api_v1_script_cookies__host__put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "host",
+            "required": true,
+            "schema": {
+              "title": "Host",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScriptCookieUpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScriptCookieOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Upsert Script Cookie"
       }
     },
     "/api/v1/settings": {

@@ -22,6 +22,7 @@ export type PipelineRunOut = Schemas["PipelineRunOut"]
 export type NotificationOut = Schemas["NotificationOut"]
 export type OverviewStatsOut = Schemas["OverviewStatsOut"]
 export type ScopeSettingsOut = Schemas["ScopeSettingsOut"]
+export type ScriptCookieOut = Schemas["ScriptCookieOut"]
 export type AuditEventOut = Schemas["AuditEventOut"]
 
 export interface Paginated<T> {

@@ -7,6 +7,7 @@ import {
   Group,
   Modal,
   NativeSelect,
+  PasswordInput,
   Stack,
   Switch,
   Text,
@@ -17,7 +18,7 @@ import {
 import { Check, Copy, Plus } from "lucide-react"
 
 import { apiFetch } from "../api/client"
-import type { ApiKeyCreatedOut, ApiKeyOut, ScopeSettingsOut } from "../api/types"
+import type { ApiKeyCreatedOut, ApiKeyOut, ScopeSettingsOut, ScriptCookieOut } from "../api/types"
 import { useAuth } from "../auth/AuthContext"
 
 const ALL_KEY_SCOPES = [
@@ -39,6 +40,12 @@ export function SettingsPage() {
     enabled: isAdmin,
   })
 
+  const { data: scriptCookies } = useQuery({
+    queryKey: ["script-cookies"],
+    queryFn: () => apiFetch<ScriptCookieOut[]>("/script-cookies"),
+    enabled: isAdmin,
+  })
+
   const [domainsText, setDomainsText] = useState("")
   const [exclusionsText, setExclusionsText] = useState("")
   const [maxMb, setMaxMb] = useState("1")
@@ -57,6 +64,15 @@ export function SettingsPage() {
   const [createdKey, setCreatedKey] = useState<ApiKeyCreatedOut | null>(null)
   const [keyCopied, setKeyCopied] = useState(false)
   const [keySaving, setKeySaving] = useState(false)
+
+  // Scripted collector cookie state
+  const [cookieModalOpen, setCookieModalOpen] = useState(false)
+  const [cookieHost, setCookieHost] = useState("")
+  const [cookieHostLocked, setCookieHostLocked] = useState(false)
+  const [cookieValue, setCookieValue] = useState("")
+  const [cookieSaving, setCookieSaving] = useState(false)
+  const [cookieError, setCookieError] = useState<string | null>(null)
+  const [cookieStatus, setCookieStatus] = useState<string | null>(null)
 
   useEffect(() => {
     if (!settings) return
@@ -153,6 +169,54 @@ export function SettingsPage() {
     setKeyName("")
     setKeyScopes(["findings:read"])
     setKeyCopied(false)
+  }
+
+  const openCookieModal = (host = "") => {
+    setCookieHost(host)
+    setCookieHostLocked(Boolean(host))
+    setCookieValue("")
+    setCookieError(null)
+    setCookieModalOpen(true)
+  }
+
+  const closeCookieModal = () => {
+    setCookieModalOpen(false)
+    setCookieHost("")
+    setCookieHostLocked(false)
+    setCookieValue("")
+    setCookieError(null)
+  }
+
+  const handleSaveCookie = async () => {
+    const cleanHost = cookieHost.trim().toLowerCase()
+    if (!cleanHost || !cookieValue.trim()) return
+    setCookieSaving(true)
+    setCookieError(null)
+    setCookieStatus(null)
+    try {
+      await apiFetch<ScriptCookieOut>(`/script-cookies/${encodeURIComponent(cleanHost)}`, {
+        method: "PUT",
+        body: JSON.stringify({ cookie: cookieValue }),
+      })
+      await queryClient.invalidateQueries({ queryKey: ["script-cookies"] })
+      setCookieStatus(`Saved session cookie for ${cleanHost} — active on next run.`)
+      closeCookieModal()
+    } catch (err) {
+      setCookieError(err instanceof Error ? err.message : "Failed to save cookie")
+    } finally {
+      setCookieSaving(false)
+    }
+  }
+
+  const handleDeleteCookie = async (host: string) => {
+    setCookieStatus(null)
+    try {
+      await apiFetch<void>(`/script-cookies/${encodeURIComponent(host)}`, { method: "DELETE" })
+      await queryClient.invalidateQueries({ queryKey: ["script-cookies"] })
+      setCookieStatus(`Removed session cookie for ${host}.`)
+    } catch (err) {
+      setCookieStatus(`Remove failed: ${err instanceof Error ? err.message : "Unknown error"}`)
+    }
   }
 
   const handleCopyKey = async () => {
@@ -311,6 +375,124 @@ export function SettingsPage() {
           </table>
         </Box>
       )}
+
+      {isAdmin && (
+        <Box className="dw-panel" p="md">
+          <Group justify="space-between" mb="xs">
+            <Box>
+              <Text size="xs" tt="uppercase" fw={600} c="dimmed">
+                Scripted Collector Cookies
+              </Text>
+              <Text size="xs" c="dimmed">
+                Write-only read-only session cookies for scripted collectors. Saved atomically (0600) and hot-reloaded on the next run.
+              </Text>
+            </Box>
+            <Button
+              size="compact-sm"
+              variant="default"
+              leftSection={<Plus size={12} />}
+              onClick={() => openCookieModal()}
+            >
+              Add cookie
+            </Button>
+          </Group>
+          {cookieStatus && (
+            <Text size="xs" c="cyan" mb="xs">
+              {cookieStatus}
+            </Text>
+          )}
+          <table className="dw-table">
+            <thead>
+              <tr>
+                <th>Host</th>
+                <th>Status</th>
+                <th>Updated</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {(scriptCookies ?? []).map((item) => (
+                <tr key={item.host}>
+                  <td className="dw-mono">{item.host}</td>
+                  <td className="dw-mono">Configured ({item.cookie_length} chars)</td>
+                  <td className="dw-mono">
+                    {item.updated_at ? item.updated_at.slice(0, 19).replace("T", " ") : "—"}
+                  </td>
+                  <td>
+                    <Group gap="xs" wrap="nowrap">
+                      <Button
+                        size="compact-xs"
+                        variant="default"
+                        onClick={() => openCookieModal(item.host)}
+                      >
+                        Update
+                      </Button>
+                      <Button
+                        size="compact-xs"
+                        variant="subtle"
+                        color="red"
+                        onClick={() => void handleDeleteCookie(item.host)}
+                      >
+                        Remove
+                      </Button>
+                    </Group>
+                  </td>
+                </tr>
+              ))}
+              {(scriptCookies ?? []).length === 0 && (
+                <tr>
+                  <td colSpan={4} style={{ color: "var(--dw-text-muted)" }}>
+                    No scripted collector cookies configured.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </Box>
+      )}
+
+      <Modal
+        opened={cookieModalOpen}
+        onClose={closeCookieModal}
+        title={cookieHostLocked ? `Update cookie for ${cookieHost}` : "Add scripted collector cookie"}
+        size="md"
+      >
+        <Stack gap="md">
+          <TextInput
+            label="Host"
+            placeholder="secretline.top"
+            className="dw-mono"
+            disabled={cookieHostLocked}
+            value={cookieHost}
+            onChange={(e) => setCookieHost(e.currentTarget.value)}
+          />
+          <PasswordInput
+            label="Cookie header value"
+            description="Paste the Cookie header from browser DevTools. Stored write-only and never displayed again."
+            placeholder="sid=...; cf_clearance=..."
+            value={cookieValue}
+            onChange={(e) => setCookieValue(e.currentTarget.value)}
+          />
+          {cookieError && (
+            <Text size="xs" c="red">
+              {cookieError}
+            </Text>
+          )}
+          <Group justify="flex-end">
+            <Button variant="default" onClick={closeCookieModal}>
+              Cancel
+            </Button>
+            <Button
+              color="cyan"
+              loading={cookieSaving}
+              disabled={!cookieHost.trim() || !cookieValue.trim()}
+              onClick={() => void handleSaveCookie()}
+            >
+              Save cookie
+            </Button>
+          </Group>
+        </Stack>
+      </Modal>
 
       <Modal opened={keyModalOpen} onClose={closeKeyModal} title="New API key" size="md">
         {!createdKey ? (

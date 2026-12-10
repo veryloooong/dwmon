@@ -481,3 +481,64 @@ async def test_api_key_scope_allowlist_enforcement_expiry_and_revocation(api_app
         e["action"] == "api_key.revoke" and e["target_id"] == export_key_id
         for e in audit.json()["items"]
     )
+
+
+async def test_admin_script_cookies_crud_redaction_and_rbac(api_app, api_client, login_as, tmp_path):
+    import json
+    from stat import S_IMODE
+
+    cookies_path = tmp_path / "secrets" / "readonly-cookies.json"
+    api_app.state.settings.dwmon_cookies_file = str(cookies_path)
+
+    admin_h = await login_as("admin")
+    analyst_h = await login_as("analyst")
+    viewer_h = await login_as("viewer")
+
+    for non_admin in (analyst_h, viewer_h):
+        assert (await api_client.get("/api/v1/script-cookies", headers=non_admin)).status_code == 403
+        assert (
+            await api_client.put("/api/v1/script-cookies/secretline.top", headers=non_admin, json={"cookie": "sid=abc"})
+        ).status_code == 403
+        assert (await api_client.delete("/api/v1/script-cookies/secretline.top", headers=non_admin)).status_code == 403
+
+    assert (await api_client.get("/api/v1/script-cookies", headers=admin_h)).json() == []
+
+    # Reject invalid host and CRLF header injection
+    assert (
+        await api_client.put("/api/v1/script-cookies/not_a_host", headers=admin_h, json={"cookie": "sid=abc"})
+    ).status_code == 422
+    assert (
+        await api_client.put(
+            "/api/v1/script-cookies/secretline.top", headers=admin_h, json={"cookie": "sid=abc\r\nX-Injected: 1"}
+        )
+    ).status_code == 422
+
+    # Save cookie (also strips accidental "Cookie:" prefix), never echoes value in response or audit
+    secret_cookie = "sid=SuperSecretCookieToken999; cf_clearance=xyz"
+    saved = await api_client.put(
+        "/api/v1/script-cookies/Secretline.Top",
+        headers=admin_h,
+        json={"cookie": f"Cookie: {secret_cookie}"},
+    )
+    assert saved.status_code == 200
+    assert saved.json()["host"] == "secretline.top"
+    assert saved.json()["cookie_length"] == len(secret_cookie)
+    assert "SuperSecretCookieToken999" not in saved.text
+
+    assert S_IMODE(cookies_path.stat().st_mode) == 0o600
+    assert json.loads(cookies_path.read_text(encoding="utf-8")) == {"secretline.top": secret_cookie}
+
+    listed = await api_client.get("/api/v1/script-cookies", headers=admin_h)
+    assert listed.status_code == 200
+    assert [item["host"] for item in listed.json()] == ["secretline.top"]
+    assert "SuperSecretCookieToken999" not in listed.text
+
+    removed = await api_client.delete("/api/v1/script-cookies/secretline.top", headers=admin_h)
+    assert removed.status_code == 204
+    assert (await api_client.delete("/api/v1/script-cookies/secretline.top", headers=admin_h)).status_code == 404
+    assert json.loads(cookies_path.read_text(encoding="utf-8")) == {}
+
+    audit = await api_client.get("/api/v1/audit", headers=admin_h)
+    assert "SuperSecretCookieToken999" not in audit.text
+    actions = [e["action"] for e in audit.json()["items"] if e["target_type"] == "script_cookie"]
+    assert {"script_cookie.update", "script_cookie.delete"}.issubset(set(actions))

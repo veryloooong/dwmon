@@ -39,6 +39,7 @@ services:
       DWMON_ENCRYPTION_KEY: ${DWMON_ENCRYPTION_KEY:?DWMON_ENCRYPTION_KEY must be set in .env}
       DWMON_JWT_SECRET: ${DWMON_JWT_SECRET:?DWMON_JWT_SECRET must be set}
       TG_SESSION_PATH: /var/lib/dwmon/sessions/tg
+      DWMON_COOKIES_FILE: /run/dwmon-secrets/readonly-cookies.json
       FORWARDED_ALLOW_IPS: ${DWMON_UI_PROXY_IP:-172.30.253.2}
     networks:
       default: {}
@@ -48,6 +49,7 @@ services:
       - ./data/artifacts:/var/lib/dwmon/artifacts
       - ./data/scratch:/var/lib/dwmon/scratch
       - ./sessions:/var/lib/dwmon/sessions
+      - ./secrets:/run/dwmon-secrets
       - script_runner_sock:/run/dwmon-script-runner:ro
     ports:
       - "8000:8000"

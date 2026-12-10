@@ -19,6 +19,9 @@ class Settings(BaseSettings):
     artifact_dir: str = "/var/lib/dwmon/artifacts"
     scratch_dir: str = "/var/lib/dwmon/scratch"
     script_runner_socket: str = "/run/dwmon-script-runner/runner.sock"
+    dwmon_cookies_file: str = "/run/dwmon-secrets/readonly-cookies.json"
+    script_broker_uid: int = 10001
+    script_broker_gid: int = 10001
     tg_api_id: int | None = None
     tg_api_hash: str = ""
     tg_session_path: str = "/var/lib/dwmon/sessions/tg"

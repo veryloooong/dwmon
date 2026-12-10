@@ -214,6 +214,7 @@ export const test = base.extend<{
       }
       if (method === "GET" && path === "/audit") return respond(paginated(audit, params, 100))
       if (method === "GET" && path === "/auth/api-keys") return respond([])
+      if (method === "GET" && path === "/script-cookies") return respond([])
       if (method === "GET" && path === "/assistant/settings") {
         return respond({ base_url: "https://provider.example.invalid/v1", model: "fixture-model", key_configured: true })
       }
