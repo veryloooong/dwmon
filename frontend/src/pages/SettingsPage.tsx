@@ -377,19 +377,14 @@ export function SettingsPage() {
       )}
 
       {isAdmin && (
-        <Box className="dw-panel" p="md">
-          <Group justify="space-between" mb="xs">
-            <Box>
-              <Text size="xs" tt="uppercase" fw={600} c="dimmed">
-                Scripted Collector Cookies
-              </Text>
-              <Text size="xs" c="dimmed">
-                Write-only read-only session cookies for scripted collectors. Saved atomically (0600) and hot-reloaded on the next run.
-              </Text>
-            </Box>
+        <Box className="dw-table-wrap">
+          <Group px="sm" py="xs" justify="space-between" style={{ borderBottom: "1px solid var(--dw-border)" }}>
+            <Text size="sm" fw={600}>
+              Scripted Collector Cookies ({scriptCookies?.length ?? 0})
+            </Text>
             <Button
-              size="compact-sm"
-              variant="default"
+              size="compact-xs"
+              color="cyan"
               leftSection={<Plus size={12} />}
               onClick={() => openCookieModal()}
             >
@@ -397,7 +392,7 @@ export function SettingsPage() {
             </Button>
           </Group>
           {cookieStatus && (
-            <Text size="xs" c="cyan" mb="xs">
+            <Text role="status" size="xs" c="cyan" className="dw-mono" px="sm" py="xs">
               {cookieStatus}
             </Text>
           )}
