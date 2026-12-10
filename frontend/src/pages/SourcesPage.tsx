@@ -201,6 +201,11 @@ export function SourcesPage() {
         setJsonError("JSON root must be an object")
         return
       }
+      const unknown = Object.keys(parsed).find((key) => !Object.hasOwn(draft, key))
+      if (unknown !== undefined) {
+        setJsonError(`Unknown source setting: ${unknown}`)
+        return
+      }
       const nextConfig =
         parsed.config && typeof parsed.config === "object" && !Array.isArray(parsed.config)
           ? (parsed.config as Record<string, unknown>)

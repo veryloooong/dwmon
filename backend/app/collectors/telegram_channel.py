@@ -230,7 +230,7 @@ class TelegramChannelCollector:
         api_id_raw = config.get("api_id") or settings.tg_api_id or os.environ.get("TG_API_ID")
         api_hash = str(config.get("api_hash") or settings.tg_api_hash or os.environ.get("TG_API_HASH") or "").strip()
         session_path = str(
-            config.get("session_path") or settings.tg_session_path or os.environ.get("TG_SESSION_PATH") or "/var/lib/dwmon/sessions/tg"
+            settings.tg_session_path or os.environ.get("TG_SESSION_PATH") or "/var/lib/dwmon/sessions/tg"
         )
         if not api_id_raw or not api_hash:
             raise CollectorSessionError("Telegram API credentials are required")
@@ -246,7 +246,7 @@ class TelegramChannelCollector:
         max_run_minutes = float(raw_budget) if raw_budget is not None else 0.0
         exclude_keywords = parse_exclude_keywords(config.get("exclude_filename_keywords"))
         rg_pattern = str(config.get("rg_pattern") or "")
-        scratch_dir = Path(config.get("scratch_dir") or settings.scratch_dir)
+        scratch_dir = Path(settings.scratch_dir)
 
         now = datetime.now(UTC)
         cutoff = channel_cutoff(checkpoint, now=now, hours=hours, catch_up=catch_up, max_days=max_days)

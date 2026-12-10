@@ -165,7 +165,6 @@ def import_checkpoints(
                         "max_gb": spec.get("max_gb", 4),
                         "max_run_minutes": spec.get("max_run_minutes", 30),
                         "catch_up": True,
-                        "skip_links": True,
                     }
                     if "exclude_filename_keywords" in spec:
                         src_cfg["exclude_filename_keywords"] = list(spec["exclude_filename_keywords"])

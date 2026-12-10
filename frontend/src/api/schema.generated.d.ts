@@ -1196,7 +1196,10 @@ export interface components {
              * @default true
              */
             catch_up: boolean;
-            /** Config */
+            /**
+             * Config
+             * @description telegram_channel accepts api_hash, api_id, catch_up, channel, exclude_filename_keywords, hours, max_catchup_days, max_gb, max_run_minutes, rg_pattern. web_bs4 accepts base_url, fields, headers, item_selector, pagination, skip_if_regex, source_label. rest_api accepts fields, records_path, url. scripted accepts version_id. secretline accepts base_url, item_delay_sec, max_bytes, page_delay_sec, rg_pattern. manual_upload uses an empty config.
+             */
             config?: {
                 [key: string]: unknown;
             };
@@ -1262,7 +1265,10 @@ export interface components {
         SourceUpdateRequest: {
             /** Catch Up */
             catch_up?: boolean | null;
-            /** Config */
+            /**
+             * Config
+             * @description telegram_channel accepts api_hash, api_id, catch_up, channel, exclude_filename_keywords, hours, max_catchup_days, max_gb, max_run_minutes, rg_pattern. web_bs4 accepts base_url, fields, headers, item_selector, pagination, skip_if_regex, source_label. rest_api accepts fields, records_path, url. scripted accepts version_id. secretline accepts base_url, item_delay_sec, max_bytes, page_delay_sec, rg_pattern. manual_upload uses an empty config.
+             */
             config?: {
                 [key: string]: unknown;
             } | null;

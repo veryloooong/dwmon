@@ -23,7 +23,7 @@ from app.collectors.base import (
     parse_ulp_line,
     scan_scope_lines,
 )
-from app.config import get_settings
+from app.config import Settings, get_settings
 from app.domain.classifiers import matches_scope_target
 from app.domain.enums import SourceKind
 from app.domain.run_logs import ProgressCode
@@ -47,9 +47,12 @@ class SecretlineCollector:
         self,
         opener_factory: Callable[[Path, str], Any] | None = None,
         downloader: Callable[[dict[str, str], Path, int], bool] | None = None,
+        *,
+        settings: Settings | None = None,
     ) -> None:
         self._opener_factory = opener_factory or self._build_authenticated_opener
         self._downloader = downloader
+        self._settings = settings
 
     @staticmethod
     def validate_base_url(url: str) -> None:
@@ -340,7 +343,7 @@ class SecretlineCollector:
             base_url = validate_outbound_url(raw_base, require_https=True, allowed_hosts=_ALLOWED_BASE_HOSTS)
         else:
             base_url = validate_outbound_url_syntax(raw_base)
-        scratch_dir = Path(config.get("scratch_dir") or get_settings().scratch_dir)
+        scratch_dir = Path((self._settings or get_settings()).scratch_dir)
         max_bytes = int(config.get("max_bytes", _DEFAULT_MAX_BYTES))
         rg_pattern = str(config.get("rg_pattern") or "")
         page_delay = float(config.get("page_delay_sec", 1.5))

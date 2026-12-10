@@ -333,6 +333,9 @@ test("source modal rejects string exclude_filename_keywords and hides telegram_b
 
   const dialog = page.getByRole("dialog", { name: "Edit telegram-example-archive-channel" })
   await dialog.getByRole("tab", { name: "JSON" }).click()
+  await dialog.getByLabel("Source JSON").fill(JSON.stringify({ config: tgSource.config, typo: true }))
+  await expect(dialog.getByText("Unknown source setting: typo")).toBeVisible()
+  await expect(dialog.getByRole("button", { name: "Save" })).toBeDisabled()
   await dialog.getByLabel("Source JSON").fill(
     JSON.stringify({
       enabled: tgSource.enabled,

@@ -364,9 +364,8 @@ async def test_list_sources_redacts_config_for_non_admin_and_non_admin_api_keys(
             "catch_up": True,
             "config": {
                 "channel": "@example_channel_1",
+                "api_id": 12345,
                 "api_hash": "secret_hash_val",
-                "session_path": "/var/lib/dwmon/sessions/tg",
-                "headers": {"Authorization": "Bearer topsecret"},
             },
         },
     )
@@ -388,16 +387,14 @@ async def test_list_sources_redacts_config_for_non_admin_and_non_admin_api_keys(
         assert row["checkpoint"] == {}
         assert row["quota_state"] == {}
         assert "secret_hash_val" not in resp.text
-        assert "topsecret" not in resp.text
 
     admin_resp = await api_client.get("/api/v1/sources", headers=admin_headers)
     assert admin_resp.status_code == 200
     admin_row = next(s for s in admin_resp.json() if s["name"] == "secret-config-source")
     assert admin_row["config"]["channel"] == "@example_channel_1"
+    assert admin_row["config"]["api_id"] == "***REDACTED***"
     assert admin_row["config"]["api_hash"] == "***REDACTED***"
-    assert admin_row["config"]["headers"] == "***REDACTED***"
     assert "secret_hash_val" not in admin_resp.text
-    assert "topsecret" not in admin_resp.text
 
 
 async def test_edit_web_source_preserves_redacted_configuration(api_app, api_client, login_as):

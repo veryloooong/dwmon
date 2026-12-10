@@ -46,8 +46,8 @@ def build_default_registry(settings: Settings, factory: async_sessionmaker[Async
     reg.register(ManualUploadCollector())
     reg.register(RestApiCollector())
     reg.register(ScriptedCollector(settings, factory))
-    reg.register(SecretlineCollector())
-    reg.register(TelegramChannelCollector())
+    reg.register(SecretlineCollector(settings=settings))
+    reg.register(TelegramChannelCollector(settings=settings))
     if set(reg.list_kinds()) != set(SourceKind):
         raise RuntimeError("Default collectors and source kinds must match")
     return reg

@@ -22,10 +22,15 @@ from app.collectors.telegram_channel import (
     parse_exclude_keywords,
 )
 from app.collectors.web_bs4 import WebBs4Collector
+from app.config import Settings
 from app.domain.classifiers import DEFAULT_COMPANY_DOMAINS, DEFAULT_EXCLUSION_PATTERNS
 
 DEFAULT_SCOPE = CollectionScope(DEFAULT_COMPANY_DOMAINS, DEFAULT_EXCLUSION_PATTERNS)
 CUSTOM_SCOPE = CollectionScope(("subsidiary.test",), (r"excluded@",))
+
+
+def _deployment_settings(tmp_path: Path) -> Settings:
+    return Settings(_env_file=None, scratch_dir=str(tmp_path), tg_session_path=str(tmp_path / "tg"))
 
 
 def _write_scope_fixture(path: Path) -> None:
@@ -210,9 +215,11 @@ async def test_secretline_collect_dry_run_skips_vip_and_seen(tmp_path: Path) -> 
     </body></html>
     """
     opener = _FakeSecretlineOpener({"https://secretline.top/?page=1": index_html})
-    collector = SecretlineCollector(opener_factory=lambda _cookie_path, _base_url: opener)
+    collector = SecretlineCollector(
+        opener_factory=lambda _cookie_path, _base_url: opener, settings=_deployment_settings(tmp_path),
+    )
     res = await collector.collect(
-        config={"base_url": "https://secretline.top", "scratch_dir": str(tmp_path)},
+        config={"base_url": "https://secretline.top"},
         checkpoint={"seen_ids": ["seen1"]},
         dry_run=True,
         scope=DEFAULT_SCOPE,
@@ -236,9 +243,11 @@ async def test_secretline_scans_and_filters_with_configured_scope(tmp_path: Path
         _write_scope_fixture(dest)
         return True
 
-    collector = SecretlineCollector(opener_factory=lambda *_args: opener, downloader=download_fixture)
+    collector = SecretlineCollector(
+        opener_factory=lambda *_args: opener, downloader=download_fixture, settings=_deployment_settings(tmp_path),
+    )
     result = await collector.collect(
-        config={"base_url": base_url, "scratch_dir": str(tmp_path), "item_delay_sec": 0, "rg_pattern": "monitored"},
+        config={"base_url": base_url, "item_delay_sec": 0, "rg_pattern": "monitored"},
         checkpoint={},
         scope=CUSTOM_SCOPE,
     )
@@ -255,7 +264,7 @@ async def test_secretline_reports_mirror_timeout_and_retry(tmp_path: Path, monke
             '<a href="https://pixeldrain.com/u/abcd1234">Second mirror</a>'
         ),
     })
-    collector = SecretlineCollector(opener_factory=lambda *_args: opener)
+    collector = SecretlineCollector(opener_factory=lambda *_args: opener, settings=_deployment_settings(tmp_path))
     monkeypatch.setattr("app.collectors.custom.secretline.validate_outbound_url", lambda url, **_: url)
     monkeypatch.setattr(
         "app.collectors.custom.secretline.resolve_pinned_outbound_url",
@@ -277,7 +286,7 @@ async def test_secretline_reports_mirror_timeout_and_retry(tmp_path: Path, monke
     monkeypatch.setattr("app.collectors.custom.secretline.subprocess.run", download)
     monkeypatch.setattr("app.collectors.custom.secretline.scan_scope_lines", lambda path, *_: path.read_text().splitlines())
     result = await collector.collect(
-        config={"base_url": base_url, "scratch_dir": str(tmp_path), "item_delay_sec": 0},
+        config={"base_url": base_url, "item_delay_sec": 0},
         checkpoint={},
         scope=CollectionScope(CUSTOM_SCOPE.company_domains, CUSTOM_SCOPE.exclusion_patterns, report),
     )
@@ -384,6 +393,61 @@ class _FakeTelethonClient:
         self.disconnected = True
 
 
+async def test_telegram_uses_deployment_paths_with_legacy_config(tmp_path: Path) -> None:
+    configured = tmp_path / "configured"
+    configured.mkdir()
+    legacy = tmp_path / "legacy"
+    legacy.mkdir()
+    for directory in (configured, legacy):
+        (directory / "tg.session").write_bytes(b"synthetic session placeholder")
+
+    opened_sessions = []
+    download_paths = []
+
+    class Client(_FakeTelethonClient):
+        async def download_media(self, msg, file: str) -> str:
+            download_paths.append(Path(file))
+            Path(file).write_text("", encoding="utf-8")
+            return await super().download_media(msg, file)
+
+    message = SimpleNamespace(
+        id=1, date=datetime.now(UTC), raw_text="",
+        document=SimpleNamespace(size=100, attributes=[SimpleNamespace(file_name="fixture.txt")]),
+    )
+
+    def client_factory(session_path, _api_id, _api_hash):
+        opened_sessions.append(Path(session_path))
+        return Client([message])
+
+    settings = Settings(_env_file=None, scratch_dir=str(configured), tg_session_path=str(configured / "tg"))
+    collector = TelegramChannelCollector(client_factory=client_factory, settings=settings)
+    result = await collector.collect(
+        config={"api_id": 123, "api_hash": "fixture", "scratch_dir": str(legacy), "session_path": str(legacy / "tg")},
+        checkpoint={}, scope=DEFAULT_SCOPE,
+    )
+    assert result.metrics["downloaded"] == 1
+    assert opened_sessions == [configured / "tg"]
+    assert [path.parent for path in download_paths] == [configured / "tg_dl"]
+
+
+async def test_secretline_uses_deployment_scratch_with_legacy_config(tmp_path: Path, monkeypatch) -> None:
+    configured = tmp_path / "configured"
+    expected_cookie_path = configured / "secretline_cookies.json"
+    settings = Settings(_env_file=None, scratch_dir=str(configured))
+    monkeypatch.setattr("app.collectors.custom.secretline.get_settings", lambda: settings)
+    opener = _FakeSecretlineOpener({"https://secretline.top/?page=1": "<html></html>"})
+    opened_caches = []
+
+    def opener_factory(cookie_path, _base_url):
+        opened_caches.append(cookie_path)
+        return opener
+
+    await SecretlineCollector(opener_factory=opener_factory).collect(
+        config={"scratch_dir": str(tmp_path / "legacy")}, checkpoint={}, dry_run=True, scope=DEFAULT_SCOPE,
+    )
+    assert opened_caches == [expected_cookie_path]
+
+
 async def test_telegram_collect_dry_run_with_mock_client(tmp_path: Path) -> None:
     sess = tmp_path / "tg.session"
     # A placeholder satisfies the file check. The fake client handles the session.
@@ -417,17 +481,16 @@ async def test_telegram_collect_dry_run_with_mock_client(tmp_path: Path) -> None
         ),
     ]
     fake_client = _FakeTelethonClient(msgs)
-    collector = TelegramChannelCollector(client_factory=lambda _s, _i, _h: fake_client)
+    collector = TelegramChannelCollector(
+        client_factory=lambda _s, _i, _h: fake_client, settings=_deployment_settings(tmp_path),
+    )
     res = await collector.collect(
         config={
             "channel": "@example_channel_1",
             "max_gb": 4,
             "catch_up": True,
-            "skip_links": True,
             "api_id": 12345,
             "api_hash": "abc",
-            "session_path": str(tmp_path / "tg"),
-            "scratch_dir": str(tmp_path),
         },
         checkpoint={"seen": [100], "last_run": (now - timedelta(hours=24)).strftime("%Y-%m-%d %H:%M:%S")},
         dry_run=True,
@@ -470,8 +533,8 @@ async def test_telegram_reports_a_transfer_retry_during_the_download(tmp_path: P
             retry_seen.set()
 
     monkeypatch.setattr("telethon.TelegramClient", RetryingClient)
-    result = await TelegramChannelCollector().collect(
-        config={"api_id": 123, "api_hash": "fixture", "session_path": str(tmp_path / "tg"), "scratch_dir": str(tmp_path)},
+    result = await TelegramChannelCollector(settings=_deployment_settings(tmp_path)).collect(
+        config={"api_id": 123, "api_hash": "fixture"},
         checkpoint={},
         scope=CollectionScope(DEFAULT_SCOPE.company_domains, DEFAULT_SCOPE.exclusion_patterns, report),
     )
@@ -517,13 +580,13 @@ async def test_telegram_collect_filters_excluded_filename_keywords(tmp_path: Pat
         "exclude_filename_keywords": ["cookies", "token", "cards"],
         "api_id": 12345,
         "api_hash": "abc",
-        "session_path": str(tmp_path / "tg"),
-        "scratch_dir": str(tmp_path),
         "rg_pattern": "monitored",
     }
 
     dry_client = _FakeTelethonClient(msgs)
-    collector = TelegramChannelCollector(client_factory=lambda _s, _i, _h: dry_client)
+    collector = TelegramChannelCollector(
+        client_factory=lambda _s, _i, _h: dry_client, settings=_deployment_settings(tmp_path),
+    )
     dry_res = await collector.collect(config=base_cfg, checkpoint={}, dry_run=True, scope=CUSTOM_SCOPE)
     assert dry_res.metrics["filtered"] == 3
     assert dry_res.metrics["candidates"] == 1
@@ -536,7 +599,9 @@ async def test_telegram_collect_filters_excluded_filename_keywords(tmp_path: Pat
             return path
 
     live_client = FixtureClient(msgs)
-    live_collector = TelegramChannelCollector(client_factory=lambda _s, _i, _h: live_client)
+    live_collector = TelegramChannelCollector(
+        client_factory=lambda _s, _i, _h: live_client, settings=_deployment_settings(tmp_path),
+    )
     live_res = await live_collector.collect(config=base_cfg, checkpoint={}, scope=CUSTOM_SCOPE)
     assert live_res.metrics["filtered"] == 3
     assert live_res.metrics["downloaded"] == 1
@@ -554,7 +619,9 @@ async def test_telegram_collect_rejects_string_exclude_filename_keywords(tmp_pat
 
     sess = tmp_path / "tg.session"
     sess.write_bytes(b"sqlite")
-    collector = TelegramChannelCollector(client_factory=lambda _s, _i, _h: _FakeTelethonClient([]))
+    collector = TelegramChannelCollector(
+        client_factory=lambda _s, _i, _h: _FakeTelethonClient([]), settings=_deployment_settings(tmp_path),
+    )
     with pytest.raises(ValueError, match="exclude_filename_keywords"):
         await collector.collect(
             config={
@@ -562,8 +629,6 @@ async def test_telegram_collect_rejects_string_exclude_filename_keywords(tmp_pat
                 "exclude_filename_keywords": "token",
                 "api_id": 12345,
                 "api_hash": "abc",
-                "session_path": str(tmp_path / "tg"),
-                "scratch_dir": str(tmp_path),
             },
             checkpoint={},
             dry_run=True,
@@ -672,7 +737,9 @@ async def test_telegram_persists_zero_hit_seen_ids_incrementally_and_keeps_5000_
         exclusion_patterns=DEFAULT_SCOPE.exclusion_patterns,
         on_checkpoint=_on_checkpoint,
     )
-    collector = TelegramChannelCollector(client_factory=lambda _s, _i, _h: _WritingClient(msgs))
+    collector = TelegramChannelCollector(
+        client_factory=lambda _s, _i, _h: _WritingClient(msgs), settings=_deployment_settings(tmp_path),
+    )
     res = await collector.collect(
         config={
             "channel": "@example_channel_1",
@@ -681,8 +748,6 @@ async def test_telegram_persists_zero_hit_seen_ids_incrementally_and_keeps_5000_
             "exclude_filename_keywords": ["cookies"],
             "api_id": 12345,
             "api_hash": "abc",
-            "session_path": str(tmp_path / "tg"),
-            "scratch_dir": str(tmp_path),
         },
         checkpoint={"seen": existing_seen, "last_run": old_last_run},
         dry_run=False,
@@ -747,7 +812,9 @@ async def test_telegram_stops_cleanly_at_max_run_minutes_and_preserves_last_run(
         on_progress=_on_progress,
     )
     client = _SlowFirstClient(msgs)
-    collector = TelegramChannelCollector(client_factory=lambda _s, _i, _h: client)
+    collector = TelegramChannelCollector(
+        client_factory=lambda _s, _i, _h: client, settings=_deployment_settings(tmp_path),
+    )
     res = await collector.collect(
         config={
             "channel": "@example_channel_1",
@@ -756,8 +823,6 @@ async def test_telegram_stops_cleanly_at_max_run_minutes_and_preserves_last_run(
             "catch_up": True,
             "api_id": 12345,
             "api_hash": "abc",
-            "session_path": str(tmp_path / "tg"),
-            "scratch_dir": str(tmp_path),
         },
         checkpoint={"seen": [7000], "last_run": old_last_run},
         dry_run=False,

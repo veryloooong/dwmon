@@ -50,6 +50,27 @@ pipeline_router = APIRouter(prefix="/api/v1")
 oathnet_router = APIRouter(route_class=BoundedUploadRoute)
 HibpDailyLimit = Annotated[int, Field(strict=True, ge=1)]
 _MANUAL_UPLOAD_SOURCE = "manual-upload"
+_SOURCE_CONFIG_KEYS: dict[str, frozenset[str]] = {
+    SourceKind.TELEGRAM_CHANNEL: frozenset({
+        "api_hash", "api_id", "catch_up", "channel", "exclude_filename_keywords",
+        "hours", "max_catchup_days", "max_gb", "max_run_minutes", "rg_pattern",
+    }),
+    SourceKind.WEB_BS4: frozenset({
+        "base_url", "fields", "headers", "item_selector", "pagination", "skip_if_regex", "source_label",
+    }),
+    SourceKind.REST_API: frozenset(RestSourceConfig.model_fields),
+    SourceKind.SCRIPTED: frozenset(ScriptBinding.model_fields),
+    SourceKind.SECRETLINE: frozenset({"base_url", "item_delay_sec", "max_bytes", "page_delay_sec", "rg_pattern"}),
+    SourceKind.MANUAL_UPLOAD: frozenset(),
+}
+_WEB_CONFIG_OBJECT_KEYS = {
+    "fields": frozenset({"domain", "id", "lines", "password", "title", "url", "username"}),
+    "pagination": frozenset({"max_pages", "param"}),
+}
+_SOURCE_CONFIG_DESCRIPTION = " ".join(
+    f"{kind} accepts {', '.join(sorted(keys))}." if keys else f"{kind} uses an empty config."
+    for kind, keys in _SOURCE_CONFIG_KEYS.items()
+)
 
 
 def _validate_source_config(v: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -80,13 +101,15 @@ def _validate_cron_expr(v: str | None) -> str | None:
 
 
 class SourceCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     name: str = Field(min_length=1, max_length=128)
     kind: SourceKind
     enabled: bool = True
     cron_expr: str = "0 5 * * *"
     catch_up: bool = True
     hibp_daily_limit: HibpDailyLimit | None = None
-    config: dict[str, Any] = Field(default_factory=dict)
+    config: dict[str, Any] = Field(default_factory=dict, description=_SOURCE_CONFIG_DESCRIPTION)
 
     @field_validator("cron_expr")
     @classmethod
@@ -104,11 +127,13 @@ class SourceCreateRequest(BaseModel):
 
 
 class SourceUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     enabled: bool | None = None
     cron_expr: str | None = None
     catch_up: bool | None = None
     hibp_daily_limit: HibpDailyLimit | None = None
-    config: dict[str, Any] | None = None
+    config: dict[str, Any] | None = Field(default=None, description=_SOURCE_CONFIG_DESCRIPTION)
 
     @field_validator("cron_expr")
     @classmethod
@@ -294,13 +319,37 @@ def _serialize_source(src: Source, include_config: bool) -> SourceOut:
     model = SourceOut.model_validate(src)
     if not include_config:
         return model.model_copy(update={"config": {}, "checkpoint": {}, "quota_state": {}})
-    config = _redact_sensitive_config(model.config)
+    # Legacy rows may contain retired settings. Keep the returned config suitable for editing.
+    allowed = _SOURCE_CONFIG_KEYS.get(src.kind, frozenset())
+    editable = {key: value for key, value in model.config.items() if key in allowed}
+    if src.kind == SourceKind.WEB_BS4.value:
+        for name, keys in _WEB_CONFIG_OBJECT_KEYS.items():
+            if isinstance(value := editable.get(name), dict):
+                editable[name] = {key: val for key, val in value.items() if key in keys}
+    config = _redact_sensitive_config(editable)
     if src.kind == SourceKind.REST_API.value:
         try:
             config["fields"] = RestSourceConfig.model_validate(src.config).fields
         except ValueError:
             pass
     return model.model_copy(update={"config": config, "hibp_daily_limit": src.quota_state.get("limit")})
+
+
+def _reject_unknown_keys(config: dict[str, Any], allowed: frozenset[str], field: str) -> None:
+    unknown = config.keys() - allowed
+    if unknown:
+        raise HTTPException(422, f"Unknown keys in {field}: {', '.join(sorted(unknown))}")
+
+
+def _validate_collector_keys(kind: str, config: dict[str, Any]) -> None:
+    _reject_unknown_keys(config, _SOURCE_CONFIG_KEYS.get(kind, frozenset()), "config")
+    if kind == SourceKind.WEB_BS4.value:
+        for name, keys in _WEB_CONFIG_OBJECT_KEYS.items():
+            if (value := config.get(name)) is None:
+                continue
+            if not isinstance(value, dict):
+                raise HTTPException(422, f"config.{name} must be an object")
+            _reject_unknown_keys(value, keys, f"config.{name}")
 
 
 def _validate_collector_config(kind: str, config: dict[str, Any]) -> None:
@@ -374,6 +423,7 @@ async def create_source(
     _user: User = Depends(require_roles(Role.ADMIN, scope="admin")),
     session: AsyncSession = Depends(get_session),
 ) -> SourceOut:
+    _validate_collector_keys(body.kind.value, body.config)
     _validate_collector_config(body.kind.value, body.config)
     repo = SqlAlchemySourceRepository(session)
     if await repo.get_by_name(body.name) is not None:
@@ -428,6 +478,7 @@ async def update_source(
             quota_state["limit"] = body.hibp_daily_limit
         src.quota_state = quota_state
     if body.config is not None:
+        _validate_collector_keys(src.kind, body.config)
         config = _restore_redacted_config(body.config, src.config)
         _validate_collector_config(src.kind, config)
         if config != src.config:
