@@ -1,10 +1,9 @@
 import asyncio
 import hashlib
 
-import pytest
 from sqlalchemy import select
 
-from app.db.models import CollectorScript, PipelineRun, Source, User
+from app.db.models import CollectorScript, Finding, Source, User
 from app.domain.enums import Role
 from app.script_runtime.runner import read_frame, write_frame
 
@@ -108,84 +107,7 @@ async def test_scripted_files_enter_normal_scope_and_checkpoint_only_on_success(
         async with api_app.state.session_factory() as session:
             source = await session.scalar(select(Source).where(Source.name == "scripted-transfer"))
             assert source.checkpoint["seen_ids"] == ["item1"]
-
-
-async def test_secretline_switch_preserves_source_and_rollback_restores_config(api_app, api_client, login_as):
-    headers = await login_as("admin")
-    checkpoint = {"seen_ids": ["previous-item"], "last_run": "2026-11-30 05:00:00"}
-    original = {"base_url": "https://collection.example.test"}
-    async with api_app.state.session_factory() as session:
-        admin = await session.scalar(select(User).where(User.username == "admin"))
-        source = Source(name="synthetic-legacy", kind="secretline", enabled=True, checkpoint=checkpoint, config=original)
-        code = "print('{}')"
-        version = CollectorScript(
-            name="fixture", code=code, sha256=hashlib.sha256(code.encode()).hexdigest(),
-            policy={"pages": {"listing.example.test": ["/"]}, "downloads": {}}, uploader_id=admin.id, status="approved",
-        )
-        session.add_all([source, version])
-        await session.commit()
-
-    base = f"/api/v1/collector-scripts/sources/{source.id}"
-    body = {"version_id": str(version.id)}
-    assert (await api_client.post(base + "/switch", headers=headers, json=body)).status_code == 409
-    await api_client.patch(f"/api/v1/sources/{source.id}", headers=headers, json={"enabled": False})
-    assert (await api_client.post(base + "/switch", headers=headers, json=body)).json() == {"kind": "scripted"}
-    async with api_app.state.session_factory() as session:
-        switched = await session.get(Source, source.id)
-        assert switched.checkpoint == checkpoint
-        assert switched.cron_expr == source.cron_expr
-        assert switched.config == body
-    assert (await api_client.post(base + "/rollback", headers=headers)).json() == {"kind": "secretline"}
-    async with api_app.state.session_factory() as session:
-        restored = await session.get(Source, source.id)
-        assert restored.config == original
-        assert restored.checkpoint == checkpoint
-        assert restored.script_rollback is None
-
-    audit = (await api_client.get("/api/v1/audit", headers=headers)).json()["items"]
-    source_events = {
-        e["action"]: e for e in audit if e["target_type"] == "source" and e["target_id"] == str(source.id)
-    }
-    assert source_events["collector_script.bind"]["diff"] == {
-        "version_id": str(version.id),
-        "sha256": version.sha256,
-    }
-    assert source_events["collector_script.rollback"]["diff"] == {"version_id": str(version.id)}
-
-
-@pytest.mark.parametrize(("action", "kind"), [("switch", "secretline"), ("rollback", "scripted")])
-async def test_active_run_blocks_collector_type_change(api_app, api_client, login_as, action, kind):
-    headers = await login_as("admin")
-    original_config = {"base_url": "https://collection.example.test"}
-    checkpoint = {"seen_ids": ["previous-item"]}
-    async with api_app.state.session_factory() as session:
-        admin = await session.scalar(select(User).where(User.username == "admin"))
-        code = "print('{}')"
-        version = CollectorScript(
-            name="fixture", code=code, sha256=hashlib.sha256(code.encode()).hexdigest(),
-            policy={"pages": {"listing.example.test": ["/"]}, "downloads": {}},
-            uploader_id=admin.id, status="approved",
-        )
-        session.add(version)
-        await session.flush()
-        binding = {"version_id": str(version.id)}
-        config = original_config if action == "switch" else binding
-        rollback = {"config": original_config, "checkpoint": checkpoint} if action == "rollback" else None
-        source = Source(
-            name="paused-fixture", kind=kind, enabled=False, config=config,
-            checkpoint=checkpoint, script_rollback=rollback,
-        )
-        session.add(source)
-        await session.flush()
-        # Pausing a source leaves an existing run active until it finishes.
-        session.add(PipelineRun(source_id=source.id, status="running", trigger="manual"))
-        await session.commit()
-
-    path = f"/api/v1/collector-scripts/sources/{source.id}/{action}"
-    response = await api_client.post(path, headers=headers, json=binding if action == "switch" else None)
-    assert response.status_code == 409
-    async with api_app.state.session_factory() as session:
-        stored = await session.get(Source, source.id)
-        assert (stored.kind, stored.config, stored.checkpoint, stored.script_rollback) == (
-            kind, config, checkpoint, rollback,
-        )
+            finding = await session.scalar(select(Finding).where(Finding.source_id == source.id))
+            assert (finding.username, finding.source_label, finding.external_record_id) == (
+                "scripted-fixture@monitored.example", "Scripted collector", "item1",
+            )

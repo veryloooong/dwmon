@@ -17,7 +17,6 @@ from app.api.bounded_upload import MAX_UPLOAD_REQUEST_BYTES, BoundedUploadRoute
 from app.api.deps import get_app_settings, get_cipher, get_session, require_roles
 from app.api.run_logs import run_log_events
 from app.collectors.base import CollectorRegistry, validate_rg_pattern
-from app.collectors.custom.secretline import SecretlineCollector
 from app.collectors.manual_upload import ManualUploadCollector
 from app.collectors.rest_api import RestSourceConfig
 from app.config import Settings
@@ -61,7 +60,6 @@ _SOURCE_CONFIG_KEYS: dict[str, frozenset[str]] = {
     }),
     SourceKind.REST_API: frozenset(RestSourceConfig.model_fields),
     SourceKind.SCRIPTED: frozenset(ScriptBinding.model_fields),
-    SourceKind.SECRETLINE: frozenset({"base_url", "item_delay_sec", "max_bytes", "page_delay_sec", "rg_pattern"}),
     SourceKind.MANUAL_UPLOAD: frozenset(),
 }
 _WEB_CONFIG_OBJECT_KEYS = {
@@ -354,11 +352,6 @@ def _validate_collector_keys(kind: str, config: dict[str, Any]) -> None:
 
 
 def _validate_collector_config(kind: str, config: dict[str, Any]) -> None:
-    if kind == SourceKind.SECRETLINE.value and config.get("base_url"):
-        try:
-            SecretlineCollector.validate_base_url(config["base_url"])
-        except ValueError as exc:
-            raise HTTPException(422, "Secretline requires an approved HTTPS base URL") from exc
     if kind != SourceKind.REST_API.value:
         return
     try:
@@ -458,6 +451,8 @@ async def update_source(
     src = await repo.get_by_id(source_id, for_update=editing_limit)
     if src is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Source not found")
+    if src.kind == "secretline":
+        raise HTTPException(422, "Legacy Secretline sources are retired")
     if body.enabled is True and src.kind not in SourceKind:
         raise HTTPException(422, f"No collector is registered for {src.kind!r}")
     diff: dict[str, Any] = {}

@@ -17,8 +17,8 @@ from app.workers.tasks import run_source_job
 
 
 @pytest.mark.parametrize("first_status", ["succeeded", "failed"])
-@pytest.mark.parametrize("source_kind", ["telegram_channel", "secretline"])
-async def test_same_source_runs_are_serialized(tmp_path, first_status, source_kind):
+async def test_same_source_runs_are_serialized(tmp_path, first_status):
+    source_kind = "telegram_channel"
     entered = asyncio.Event()
     release = asyncio.Event()
 
@@ -72,8 +72,7 @@ async def test_same_source_runs_are_serialized(tmp_path, first_status, source_ki
                     response = await client.post(f"{source_path}/{action}")
                     assert response.status_code == 409
                 assert await run_source_job(ctx, str(source.id)) == "skipped"
-                other_status = "skipped" if source_kind == "secretline" else "succeeded"
-                assert await run_source_job(ctx, str(other.id)) == other_status
+                assert await run_source_job(ctx, str(other.id)) == "succeeded"
                 active = (await client.get("/api/v1/runs", params={"source_id": str(source.id)})).json()
                 assert active["total"] == 1
             finally:

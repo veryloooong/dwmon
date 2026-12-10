@@ -110,7 +110,6 @@ _ACTIVE_TG_CHANNELS: dict[str, dict[str, object]] = {
 
 @app.command("import-checkpoints")
 def import_checkpoints(
-    secretline_json: Path | None = typer.Option(None, "--secretline", exists=True, dir_okay=False),
     tg_daily_json: Path | None = typer.Option(None, "--tg-daily", exists=True, dir_okay=False),
     preserve_last_run: bool = typer.Option(
         False,
@@ -118,7 +117,7 @@ def import_checkpoints(
         help="Keep legacy last_run instead of advancing past today's already-run host schedule.",
     ),
 ) -> None:
-    """Seed active dwmon sources with checkpoints from legacy secretline-dumps.json / tg-daily-progress.json."""
+    """Seed active Telegram sources with checkpoints from tg-daily-progress.json."""
     cfg = get_settings()
     now_str = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S")
 
@@ -126,29 +125,6 @@ def import_checkpoints(
         engine, factory = create_engine_and_sessionmaker(cfg.database_url)
         async with factory() as session:
             repo = SqlAlchemySourceRepository(session)
-            if secretline_json is not None:
-                dumps = json.loads(secretline_json.read_text(encoding="utf-8"))
-                seen_ids = [d["file_id"] for d in dumps if "file_id" in d]
-                checkpoint = {"seen_ids": seen_ids, "last_run": now_str}
-                src = await repo.get_by_name("secretline-free")
-                if src is None:
-                    src = Source(
-                        name="secretline-free",
-                        kind=SourceKind.SECRETLINE.value,
-                        enabled=True,
-                        cron_expr="0 5 * * *",
-                        catch_up=True,
-                        config={"base_url": "https://secretline.top"},
-                        checkpoint=checkpoint,
-                        quota_state={},
-                    )
-                    await repo.create(src)
-                else:
-                    src.cron_expr = "0 5 * * *"
-                    src.checkpoint = checkpoint
-                    await repo.save(src)
-                typer.echo(f"Imported secretline checkpoint: {len(seen_ids)} file_ids (next schedule 05:00 UTC)")
-
             if tg_daily_json is not None:
                 prog = json.loads(tg_daily_json.read_text(encoding="utf-8"))
                 channels = prog.get("channels", {})

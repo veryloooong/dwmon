@@ -58,7 +58,6 @@ def test_fetch_broker_checks_redirect_policy_before_opening_a_second_connection(
 
 
 async def test_sandbox_server_isolates_env_and_executes_secretline_passive(tmp_path, monkeypatch):
-    from app.collectors.custom.secretline import SecretlineCollector
     from app.script_runtime.broker import FetchBroker
     from app.script_runtime.protocol import FetchPolicy
     from app.script_runtime.runner import HostRunner
@@ -87,7 +86,7 @@ async def test_sandbox_server_isolates_env_and_executes_secretline_passive(tmp_p
         assert await runner.discover(env_check, [], FetchBroker(policy)) == ({}, [], 0)
         assert list(sandbox_tmp.iterdir()) == []
 
-        # 2. secretline_passive.py must produce exact parity over the socket sandbox.
+        # 2. The passive adapter discovers the free fixture over the socket sandbox.
         index = '<div class="file-item" data-file-id="item1">Free</div><div class="file-item file-item--vip" data-file-id="vip">VIP</div>'
         detail = '<a href="https://pixeldrain.com/u/test123">Public mirror</a>'
         pages = {"https://secretline.top/?page=1": index, "https://secretline.top/file/item1": detail}
@@ -98,12 +97,7 @@ async def test_sandbox_server_isolates_env_and_executes_secretline_passive(tmp_p
 
         script = Path("examples/secretline_passive.py").read_text(encoding="utf-8")
         files, ignored, skipped = await runner.discover(script, [], FixtureBroker(policy))
-        old_items, _ = SecretlineCollector.parse_index_page(index)
-        expected = {
-            item["file_id"]: SecretlineCollector.extract_mirrors(detail)["pixeldrain"]
-            for item in old_items if not item["is_vip"]
-        }
-        assert files == expected
+        assert files == {"item1": "https://pixeldrain.com/api/file/test123"}
         assert ignored == []
         assert skipped == 1
         assert list(sandbox_tmp.iterdir()) == []

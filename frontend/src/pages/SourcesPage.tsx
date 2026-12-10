@@ -47,7 +47,6 @@ const SOURCE_KIND_LABELS: Record<string, string> = {
   telegram_bot: "Telegram bot",
   web_bs4: "Web HTML",
   rest_api: "REST API",
-  secretline: "Secretline",
   manual_upload: "Manual upload",
   scripted: "Scripted",
 }
@@ -96,11 +95,6 @@ const SCHEMA_REFERENCE_BY_KIND: Record<string, Array<{ key: string; type: string
     { key: "url", type: "string", def: "-", desc: "Target endpoint URL" },
     { key: "records_path", type: "string", def: "-", desc: "Dotted path to the JSON records array" },
     { key: "fields", type: "object", def: "-", desc: "Map observation fields to dotted record paths. Domain and username are required." },
-  ],
-  secretline: [
-    { key: "base_url", type: "string", def: "https://secretline.top", desc: "Approved HTTPS Secretline endpoint" },
-    { key: "max_bytes", type: "number", def: "2147483648", desc: "Maximum download size in bytes" },
-    { key: "rg_pattern", type: "string", def: "Scope domains", desc: "Ripgrep pattern for filtering dump contents" },
   ],
 }
 
@@ -417,7 +411,7 @@ export function SourcesPage() {
                 <td className="dw-mono" style={{ fontWeight: 600 }}>
                   {src.name}
                 </td>
-                <td className="dw-mono">{src.kind}</td>
+                <td className="dw-mono">{src.kind === "secretline" ? "secretline (retired)" : src.kind}</td>
                 <td className="dw-mono">{src.cron_expr}</td>
                 <td>
                   <StatusPill status={src.enabled ? "enabled" : "disabled"} />
@@ -430,6 +424,7 @@ export function SourcesPage() {
                           size="compact-xs"
                           variant="default"
                           aria-label={`Edit ${src.name}`}
+                          disabled={src.kind === "secretline"}
                           onClick={() => openEditor(src)}
                         >
                           Edit

@@ -2,9 +2,9 @@ import asyncio
 import shutil
 import subprocess
 from datetime import UTC, date, datetime, timedelta
+from io import BytesIO
 from pathlib import Path
 from stat import S_IFLNK
-from subprocess import TimeoutExpired
 from types import SimpleNamespace
 from typing import Any
 from zipfile import ZipFile, ZipInfo
@@ -13,8 +13,8 @@ import httpx
 import pytest
 
 from app.collectors.base import CollectionScope, parse_ulp_line
-from app.collectors.custom.secretline import SecretlineCollector
 from app.collectors.manual_upload import ManualUploadCollector
+from app.collectors.scripted import _scan
 from app.collectors.telegram_channel import (
     TelegramChannelCollector,
     caption_password,
@@ -133,14 +133,7 @@ def test_manual_upload_oathnet_html_parser() -> None:
     assert row.occurred_date.isoformat() == "2026-10-01"
 
 
-def test_secretline_helpers_and_tg_catchup() -> None:
-    tok, ans = SecretlineCollector.solve_captcha(
-        '<span class="auth-captcha-question">14 - 5 =</span>'
-        '<input type="hidden" name="captcha_token" value="tok99">'
-    )
-    assert tok == "tok99"
-    assert ans == "9"
-
+def test_telegram_catchup_and_caption_password() -> None:
     now = datetime(2026, 12, 2, 12, 0, tzinfo=UTC)
     # Catch-up scans two hours before the last run to cover late arrivals.
     assert channel_cutoff({"last_run": "2026-11-30 05:00:00"}, now, 24, True, 14) == datetime(
@@ -150,149 +143,18 @@ def test_secretline_helpers_and_tg_catchup() -> None:
     assert isinstance(TelegramChannelCollector(), object)
 
 
-def test_secretline_extract_mirrors_and_parse_hit_lines() -> None:
-    html = """
-    <html><body>
-      <a href="https://pixeldrain.com/u/abcd1234">Pixeldrain</a>
-      <a href="https://www.mediafire.com/file/xyz999/dump.txt/file">Mediafire</a>
-      <a href="https://mega.nz/file/foo#bar">Mega</a>
-    </body></html>
-    """
-    mirrors = SecretlineCollector.extract_mirrors(html)
-    assert mirrors == {
-        "pixeldrain": "https://pixeldrain.com/api/file/abcd1234",
-        "mediafire": "https://www.mediafire.com/file/xyz999/dump.txt/file",
-        "mega": "https://mega.nz/file/foo#bar",
-    }
-
-    # Include a password-only match and a lookalike domain to exercise both scope exclusions.
-    lines = [
-        "https://identity.monitored.example/adfs/ls:alice@monitored.example:StrongPass1",
-        "https://unrelated.example.com/login:bob@gmail.com:monitored_in_password",
-        "https://falsematch1.example/login:alice@falsematch1.example:Pass123",
-    ]
-    obs = SecretlineCollector.parse_hit_lines(lines, dump_title="Daily Mix #1", file_id="f100", scope=DEFAULT_SCOPE)
-    assert len(obs) == 1
-    assert obs[0].domain == "identity.monitored.example"
-    assert obs[0].username == "alice@monitored.example"
-    assert obs[0].password == "StrongPass1"
-    assert obs[0].source_label == "Secretline: ulp dump"
-    assert obs[0].raw_source_file == "Daily Mix #1"
-    assert obs[0].external_record_id == "f100"
-
-
-class _FakeHttpResp:
-    def __init__(self, body: str, url: str = "https://secretline.top/", status: int = 200) -> None:
-        self._body = body.encode("utf-8")
-        self._url = url
-        self.status = status
-
-    def geturl(self) -> str:
-        return self._url
-
-    def read(self) -> bytes:
-        return self._body
-
-
-class _FakeSecretlineOpener:
-    def __init__(self, pages: dict[str, str]) -> None:
-        self.pages = pages
-        self.calls: list[str] = []
-
-    def open(self, req_or_url, timeout: int = 20):
-        url = req_or_url.full_url if hasattr(req_or_url, "full_url") else str(req_or_url)
-        self.calls.append(url)
-        return _FakeHttpResp(self.pages[url], url=url)
-
-
-async def test_secretline_collect_dry_run_skips_vip_and_seen(tmp_path: Path) -> None:
-    index_html = """
-    <html><body>
-      <div class="file-item" data-file-id="seen1"><a class="view-file-btn">Already Seen</a></div>
-      <div class="file-item file-item--vip" data-file-id="vip1"><a class="view-file-btn">VIP Pack [VIP]</a></div>
-      <div class="file-item" data-file-id="new1"><a class="view-file-btn">Fresh Free NEW</a></div>
-      <a href="/?page=1">1</a>
-    </body></html>
-    """
-    opener = _FakeSecretlineOpener({"https://secretline.top/?page=1": index_html})
-    collector = SecretlineCollector(
-        opener_factory=lambda _cookie_path, _base_url: opener, settings=_deployment_settings(tmp_path),
+def test_scripted_scan_preserves_ulp_scope_and_metadata() -> None:
+    content = BytesIO(
+        b"https://identity.monitored.example/adfs/ls:alice@monitored.example:fixture-value\n"
+        b"https://unrelated.example.com/login:bob@other.test:monitored_in_password\n"
+        b"https://falsematch1.example/login:alice@falsematch1.example:fixture-value\n"
     )
-    res = await collector.collect(
-        config={"base_url": "https://secretline.top"},
-        checkpoint={"seen_ids": ["seen1"]},
-        dry_run=True,
-        scope=DEFAULT_SCOPE,
-    )
-    assert res.observations == []
-    assert res.updated_checkpoint is None
-    assert res.metrics["pages"] == 1
-    assert res.metrics["targets"] == 1
-    # Dry run never fetches /file/ or /like/file/
-    assert opener.calls == ["https://secretline.top/?page=1"]
-
-
-async def test_secretline_scans_and_filters_with_configured_scope(tmp_path: Path) -> None:
-    base_url = "https://secretline.test"
-    opener = _FakeSecretlineOpener({
-        f"{base_url}/?page=1": '<div class="file-item" data-file-id="fixture"><a class="view-file-btn">Free</a></div>',
-        f"{base_url}/file/fixture": '<a href="https://pixeldrain.com/u/abcd1234">Mirror</a>',
-    })
-
-    def download_fixture(_mirrors, dest, _max_bytes):
-        _write_scope_fixture(dest)
-        return True
-
-    collector = SecretlineCollector(
-        opener_factory=lambda *_args: opener, downloader=download_fixture, settings=_deployment_settings(tmp_path),
-    )
-    result = await collector.collect(
-        config={"base_url": base_url, "item_delay_sec": 0, "rg_pattern": "monitored"},
-        checkpoint={},
-        scope=CUSTOM_SCOPE,
-    )
-
-    assert [obs.username for obs in result.observations] == ["match@subsidiary.test", "remote@subsidiary.test"]
-
-
-async def test_secretline_reports_mirror_timeout_and_retry(tmp_path: Path, monkeypatch) -> None:
-    base_url = "https://secretline.test"
-    opener = _FakeSecretlineOpener({
-        f"{base_url}/?page=1": '<div class="file-item" data-file-id="fixture"><a class="view-file-btn">Free</a></div>',
-        f"{base_url}/file/fixture": (
-            '<a href="https://mega.nz/file/abcdefgh">First mirror</a>'
-            '<a href="https://pixeldrain.com/u/abcd1234">Second mirror</a>'
-        ),
-    })
-    collector = SecretlineCollector(opener_factory=lambda *_args: opener, settings=_deployment_settings(tmp_path))
-    monkeypatch.setattr("app.collectors.custom.secretline.validate_outbound_url", lambda url, **_: url)
-    monkeypatch.setattr(
-        "app.collectors.custom.secretline.resolve_pinned_outbound_url",
-        lambda url, **_: (url, "pixeldrain.com", 443, "192.0.2.1"),
-    )
-    events = []
-
-    async def report(level, message):
-        events.append((level, message))
-
-    def download(args, **options):
-        if args[0] == "megadl":
-            raise TimeoutExpired(args, options["timeout"])
-        assert ("WARN", "Download attempt for file 1 timed out") in events
-        assert ("WARN", "Retrying file 1 with another mirror") in events
-        _write_scope_fixture(Path(args[args.index("-o") + 1]))
-        return SimpleNamespace(returncode=0)
-
-    monkeypatch.setattr("app.collectors.custom.secretline.subprocess.run", download)
-    monkeypatch.setattr("app.collectors.custom.secretline.scan_scope_lines", lambda path, *_: path.read_text().splitlines())
-    result = await collector.collect(
-        config={"base_url": base_url, "item_delay_sec": 0},
-        checkpoint={},
-        scope=CollectionScope(CUSTOM_SCOPE.company_domains, CUSTOM_SCOPE.exclusion_patterns, report),
-    )
-
-    assert result.metrics["scanned"] == 1
-    assert any("Scanned file 1" in message for _, message in events)
+    (observation,) = _scan(content, "f100", DEFAULT_SCOPE, max_matches=10)
+    assert observation.domain == "identity.monitored.example"
+    assert observation.username == "alice@monitored.example"
+    assert observation.source_label == "Secretline: ulp dump"
+    assert observation.raw_source_file == observation.external_record_id == "f100"
+    assert observation.metadata == {"file_id": "f100", "dump_title": "f100"}
 
 
 def test_telegram_extract_and_scan_filters_scope_and_cleans_up(tmp_path: Path) -> None:
@@ -428,24 +290,6 @@ async def test_telegram_uses_deployment_paths_with_legacy_config(tmp_path: Path)
     assert result.metrics["downloaded"] == 1
     assert opened_sessions == [configured / "tg"]
     assert [path.parent for path in download_paths] == [configured / "tg_dl"]
-
-
-async def test_secretline_uses_deployment_scratch_with_legacy_config(tmp_path: Path, monkeypatch) -> None:
-    configured = tmp_path / "configured"
-    expected_cookie_path = configured / "secretline_cookies.json"
-    settings = Settings(_env_file=None, scratch_dir=str(configured))
-    monkeypatch.setattr("app.collectors.custom.secretline.get_settings", lambda: settings)
-    opener = _FakeSecretlineOpener({"https://secretline.top/?page=1": "<html></html>"})
-    opened_caches = []
-
-    def opener_factory(cookie_path, _base_url):
-        opened_caches.append(cookie_path)
-        return opener
-
-    await SecretlineCollector(opener_factory=opener_factory).collect(
-        config={"scratch_dir": str(tmp_path / "legacy")}, checkpoint={}, dry_run=True, scope=DEFAULT_SCOPE,
-    )
-    assert opened_caches == [expected_cookie_path]
 
 
 async def test_telegram_collect_dry_run_with_mock_client(tmp_path: Path) -> None:
@@ -634,26 +478,6 @@ async def test_telegram_collect_rejects_string_exclude_filename_keywords(tmp_pat
             dry_run=True,
             scope=DEFAULT_SCOPE,
         )
-
-
-def test_secretline_rejects_path_traversal_file_ids(tmp_path: Path) -> None:
-    html = """
-    <div class="file-item" data-file-id="../../sessions/tg"><a class="view-file-btn">bad1</a></div>
-    <div class="file-item" data-file-id="/etc/passwd"><a class="view-file-btn">bad2</a></div>
-    <div class="file-item" data-file-id="a/b"><a class="view-file-btn">bad3</a></div>
-    <div class="file-item" data-file-id=".."><a class="view-file-btn">bad4</a></div>
-    <div class="file-item" data-file-id="100045"><a class="view-file-btn">good_dump</a></div>
-    <div class="file-item" data-file-id="abc_123-x"><a class="view-file-btn">good_dump_2</a></div>
-    """
-    rows, _ = SecretlineCollector.parse_index_page(html)
-    assert [r["file_id"] for r in rows] == ["100045", "abc_123-x"]
-
-    for bad_id in ("../../sessions/tg", "/etc/passwd", "a/b", "..", "", "bad id"):
-        with pytest.raises(ValueError, match="file_id"):
-            SecretlineCollector._safe_download_dest(tmp_path, bad_id)
-
-    safe_dest = SecretlineCollector._safe_download_dest(tmp_path, "100045")
-    assert safe_dest == (tmp_path / "100045.txt").resolve()
 
 
 @pytest.mark.parametrize(

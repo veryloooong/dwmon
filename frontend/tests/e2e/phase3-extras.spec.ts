@@ -311,7 +311,7 @@ test("sources table shows Edit action and telegram form exposes max_gb, keyword 
   })
 })
 
-test("source modal rejects string exclude_filename_keywords and hides telegram_bot in create modal", async ({
+test("source modal rejects invalid config and omits retired kinds", async ({
   page,
   api,
 }) => {
@@ -326,9 +326,21 @@ test("source modal rejects string exclude_filename_keywords and hides telegram_b
     checkpoint: {},
     quota_state: {},
   }
-  api.stub("GET", "/sources", () => ({ json: [tgSource] }))
+  const retiredSource = {
+    ...tgSource,
+    id: "00000000-0000-0000-0000-000000000779",
+    name: "retired-fixture",
+    kind: "secretline",
+    enabled: false,
+    config: {},
+  }
+  api.stub("GET", "/sources", () => ({ json: [tgSource, retiredSource] }))
 
   await visit(page, "Sources")
+  const retiredRow = page.getByRole("row", { name: /retired-fixture/ })
+  await expect(retiredRow.getByText("secretline (retired)")).toBeVisible()
+  await expect(retiredRow.getByRole("button", { name: "Edit retired-fixture" })).toBeDisabled()
+  await expect(retiredRow.getByRole("button", { name: "Run" })).toBeDisabled()
   await page.getByRole("button", { name: "Edit telegram-example-archive-channel" }).click()
 
   const dialog = page.getByRole("dialog", { name: "Edit telegram-example-archive-channel" })
@@ -352,13 +364,7 @@ test("source modal rejects string exclude_filename_keywords and hides telegram_b
   const createDialog = page.getByRole("dialog", { name: "New source" })
   const kindOptions = await createDialog.getByLabel("Source kind").locator("option").allTextContents()
   expect(kindOptions).toContain("Telegram channel")
-  expect(kindOptions).toContain("Secretline")
+  expect(kindOptions).toContain("Scripted")
+  expect(kindOptions).not.toContain("Secretline")
   expect(kindOptions).not.toContain("Telegram bot")
-
-  api.stub("POST", "/sources", () => ({ status: 201, json: {} }))
-  await createDialog.getByLabel("Name", { exact: true }).fill("fixture-secretline")
-  await createDialog.getByLabel("Source kind").selectOption("secretline")
-  await createDialog.getByRole("button", { name: "Create source" }).click()
-  await expect.poll(() => api.requests.find(({ method, path }) => method === "POST" && path === "/sources")?.body)
-    .toMatchObject({ name: "fixture-secretline", kind: "secretline", config: {} })
 })

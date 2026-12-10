@@ -8,7 +8,6 @@ from app.db.models import Source
     [
         ("telegram_channel", {"scratch_dir": "/var/lib/dwmon/scratch"}, "scratch_dir"),
         ("telegram_channel", {"session_path": "/var/lib/dwmon/sessions/tg"}, "session_path"),
-        ("secretline", {"scratch_dir": "/var/lib/dwmon/scratch"}, "scratch_dir"),
         ("web_bs4", {"page_delay_sec": 1}, "page_delay_sec"),
         ("web_bs4", {"fields": {"user": ".user"}}, "user"),
         ("web_bs4", {"pagination": {"max_page": 4}}, "max_page"),

@@ -9,10 +9,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.bounded_upload import BoundedUploadRoute
 from app.api.deps import get_optional_user, get_session, require_roles
-from app.db.models import AuditEvent, CollectorScript, PipelineRun, Source, User
-from app.domain.enums import Role, RunStatus, SourceKind
+from app.db.models import AuditEvent, CollectorScript, User
+from app.domain.enums import Role
 from app.script_runtime.protocol import SCRIPT_LIMIT, FetchPolicy, script_digest
-from app.services.collector_scripts import ScriptBinding, approved_script
 
 script_router = APIRouter(prefix="/api/v1/collector-scripts")
 _admin = require_roles(Role.ADMIN, scope="admin")
@@ -157,67 +156,6 @@ async def revoke(version_id: UUID, user: User = Depends(session_admin), session:
     await session.commit()
     await session.refresh(version)
     return version
-
-
-@script_router.post("/sources/{source_id}/switch")
-async def switch_secretline(
-    source_id: UUID, body: ScriptBinding, user: User = Depends(session_admin), session: AsyncSession = Depends(get_session),
-) -> dict[str, str]:
-    source = await session.get(Source, source_id, with_for_update=True)
-    if source is None or source.kind != "secretline" or source.enabled:
-        raise HTTPException(409, "Switch requires a paused Secretline source")
-    await _require_idle_source(session, source_id)
-    try:
-        version = await approved_script(session, body)
-    except ValueError as exc:
-        raise HTTPException(409, str(exc)) from exc
-    source.script_rollback = {"config": source.config, "checkpoint": source.checkpoint}
-    source.kind = SourceKind.SCRIPTED.value
-    source.config = {"version_id": str(version.id)}
-    session.add(
-        AuditEvent(
-            actor=user.username,
-            action="collector_script.bind",
-            target_type="source",
-            target_id=source_id,
-            diff={"version_id": str(version.id), "sha256": version.sha256},
-        )
-    )
-    await session.commit()
-    return {"kind": source.kind}
-
-
-@script_router.post("/sources/{source_id}/rollback")
-async def rollback_secretline(
-    source_id: UUID, user: User = Depends(session_admin), session: AsyncSession = Depends(get_session),
-) -> dict[str, str]:
-    source = await session.get(Source, source_id, with_for_update=True)
-    if source is None or source.kind != SourceKind.SCRIPTED.value or source.enabled or not source.script_rollback:
-        raise HTTPException(409, "Rollback requires a paused migrated source")
-    await _require_idle_source(session, source_id)
-    session.add(
-        AuditEvent(
-            actor=user.username,
-            action="collector_script.rollback",
-            target_type="source",
-            target_id=source_id,
-            diff={"version_id": str(source.config["version_id"])},
-        )
-    )
-    source.kind = "secretline"
-    source.config = source.script_rollback["config"]
-    source.checkpoint = source.script_rollback["checkpoint"]
-    source.script_rollback = None
-    await session.commit()
-    return {"kind": source.kind}
-
-
-async def _require_idle_source(session: AsyncSession, source_id: UUID) -> None:
-    active = await session.scalar(select(PipelineRun.id).where(
-        PipelineRun.source_id == source_id, PipelineRun.status == RunStatus.RUNNING.value,
-    ).limit(1))
-    if active is not None:
-        raise HTTPException(409, "Wait for the active run to finish before changing collector type")
 
 
 script_router.add_api_route(

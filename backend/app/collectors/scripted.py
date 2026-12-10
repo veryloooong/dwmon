@@ -13,9 +13,10 @@ from app.collectors.base import (
     CollectorRuntimeError,
     CollectorSessionError,
     RawObservation,
+    parse_ulp_line,
 )
-from app.collectors.custom.secretline import SecretlineCollector
 from app.config import Settings
+from app.domain.classifiers import matches_scope_target
 from app.domain.enums import SourceKind
 from app.domain.run_logs import ProgressCode
 from app.script_runtime.protocol import CHUNK_SIZE, CONTROL_LIMIT, ITEM_ID, MAX_ITEMS, FetchPolicy
@@ -38,7 +39,22 @@ def _bounded_lines(content: BinaryIO):
 def _scan(content: BinaryIO, file_id: str, scope: CollectionScope, max_matches: int) -> list[RawObservation]:
     observations: list[RawObservation] = []
     for line in _bounded_lines(content):
-        observations.extend(SecretlineCollector.parse_hit_lines([line], file_id, file_id, scope=scope))
+        parsed = parse_ulp_line(line)
+        if parsed is None:
+            continue
+        host, username, password = parsed
+        if not matches_scope_target(host, username, scope.company_domains, scope.exclusion_patterns):
+            continue
+        observations.append(RawObservation(
+            domain=host,
+            login_host=host,
+            username=username,
+            password=password,
+            source_label="Secretline: ulp dump",
+            raw_source_file=file_id,
+            external_record_id=file_id,
+            metadata={"file_id": file_id, "dump_title": file_id},
+        ))
         if len(observations) > max_matches:
             raise ValueError("Scripted collection exceeded the observation limit")
     return observations

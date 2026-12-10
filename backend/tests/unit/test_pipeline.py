@@ -240,11 +240,12 @@ async def test_scheduler_tick_skips_manual_upload_and_uses_deterministic_job_id(
             )
         )
         await repo.create(Source(name="legacy-bot", kind="telegram_bot"))
+        await repo.create(Source(name="retired-secretline", kind="secretline"))
         # A malformed schedule must leave the valid source eligible for the same tick.
         await repo.create(
             Source(
                 name="bad-cron",
-                kind="secretline",
+                kind=SourceKind.TELEGRAM_CHANNEL.value,
                 enabled=True,
                 cron_expr="not a valid cron",
                 catch_up=True,
@@ -254,8 +255,8 @@ async def test_scheduler_tick_skips_manual_upload_and_uses_deterministic_job_id(
         )
         due_src = await repo.create(
             Source(
-                name="secretline-free",
-                kind="secretline",
+                name="scheduled-telegram",
+                kind=SourceKind.TELEGRAM_CHANNEL.value,
                 enabled=True,
                 cron_expr="5 5 * * *",
                 catch_up=True,

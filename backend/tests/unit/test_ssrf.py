@@ -2,7 +2,6 @@ import httpx
 import pytest
 
 from app.collectors.base import CollectionScope
-from app.collectors.custom.secretline import SecretlineCollector
 from app.collectors.rest_api import RestSourceConfig
 from app.collectors.web_bs4 import WebBs4Collector
 from app.publishers.sinks import WebhookPublisher
@@ -69,34 +68,6 @@ async def test_webhook_publisher_blocks_non_https_and_private_urls() -> None:
     for bad in ("http://169.254.169.254/latest/api/token", "http://siem.example.com/hook", "https://127.0.0.1/hook"):
         with pytest.raises(ValueError):
             await pub.publish(bad, {"event": "test"})
-
-
-def test_secretline_extract_mirrors_rejects_substring_spoofing() -> None:
-    spoofed_html = """
-    <a href="http://169.254.169.254/latest/meta-data/?x=mediafire.com/file/abc">spoof1</a>
-    <a href="https://evil.example/mega.nz/file/abc">spoof2</a>
-    <a href="http://127.0.0.1/pixeldrain.com/u/abc123">spoof3</a>
-    <a href="https://pixeldrain.com/u/valid123">good1</a>
-    <a href="https://www.mediafire.com/file/abc123/dump.txt/file">good2</a>
-    <a href="https://mega.nz/file/xyz#key">good3</a>
-    """
-    mirrors = SecretlineCollector.extract_mirrors(spoofed_html)
-    assert mirrors == {
-        "pixeldrain": "https://pixeldrain.com/api/file/valid123",
-        "mediafire": "https://www.mediafire.com/file/abc123/dump.txt/file",
-        "mega": "https://mega.nz/file/xyz#key",
-    }
-
-
-async def test_secretline_collector_blocks_non_allowlisted_base_url(tmp_path) -> None:
-    collector = SecretlineCollector()
-    with pytest.raises(ValueError):
-        await collector.collect(
-            config={"base_url": "http://169.254.169.254", "scratch_dir": str(tmp_path)},
-            checkpoint={},
-            dry_run=True,
-            scope=CollectionScope(("monitored.example",), ()),
-        )
 
 
 @pytest.mark.parametrize("raw_host", ["rebind.test", b"rebind.test"])

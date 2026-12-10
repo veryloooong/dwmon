@@ -42,7 +42,6 @@ class SourceKind(StrEnum):
     WEB_BS4 = "web_bs4"
     REST_API = "rest_api"
     SCRIPTED = "scripted"
-    SECRETLINE = "secretline"
     MANUAL_UPLOAD = "manual_upload"
 
 

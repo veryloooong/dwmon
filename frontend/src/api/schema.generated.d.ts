@@ -159,40 +159,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/collector-scripts/sources/{source_id}/rollback": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Rollback Secretline */
-        post: operations["rollback_secretline_api_v1_collector_scripts_sources__source_id__rollback_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/collector-scripts/sources/{source_id}/switch": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Switch Secretline */
-        post: operations["switch_secretline_api_v1_collector_scripts_sources__source_id__switch_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/v1/collector-scripts/{version_id}": {
         parameters: {
             query?: never;
@@ -1199,14 +1165,6 @@ export interface components {
                 [key: string]: unknown;
             } | null;
         };
-        /** ScriptBinding */
-        ScriptBinding: {
-            /**
-             * Version Id
-             * Format: uuid
-             */
-            version_id: string;
-        };
         /** ScriptCookieOut */
         ScriptCookieOut: {
             /** Cookie Length */
@@ -1247,7 +1205,7 @@ export interface components {
             catch_up: boolean;
             /**
              * Config
-             * @description telegram_channel accepts api_hash, api_id, catch_up, channel, exclude_filename_keywords, hours, max_catchup_days, max_gb, max_run_minutes, rg_pattern. web_bs4 accepts base_url, fields, headers, item_selector, pagination, skip_if_regex, source_label. rest_api accepts fields, records_path, url. scripted accepts version_id. secretline accepts base_url, item_delay_sec, max_bytes, page_delay_sec, rg_pattern. manual_upload uses an empty config.
+             * @description telegram_channel accepts api_hash, api_id, catch_up, channel, exclude_filename_keywords, hours, max_catchup_days, max_gb, max_run_minutes, rg_pattern. web_bs4 accepts base_url, fields, headers, item_selector, pagination, skip_if_regex, source_label. rest_api accepts fields, records_path, url. scripted accepts version_id. manual_upload uses an empty config.
              */
             config?: {
                 [key: string]: unknown;
@@ -1272,7 +1230,7 @@ export interface components {
          * SourceKind
          * @enum {string}
          */
-        SourceKind: "telegram_channel" | "web_bs4" | "rest_api" | "scripted" | "secretline" | "manual_upload";
+        SourceKind: "telegram_channel" | "web_bs4" | "rest_api" | "scripted" | "manual_upload";
         /** SourceOut */
         SourceOut: {
             /** Catch Up */
@@ -1316,7 +1274,7 @@ export interface components {
             catch_up?: boolean | null;
             /**
              * Config
-             * @description telegram_channel accepts api_hash, api_id, catch_up, channel, exclude_filename_keywords, hours, max_catchup_days, max_gb, max_run_minutes, rg_pattern. web_bs4 accepts base_url, fields, headers, item_selector, pagination, skip_if_regex, source_label. rest_api accepts fields, records_path, url. scripted accepts version_id. secretline accepts base_url, item_delay_sec, max_bytes, page_delay_sec, rg_pattern. manual_upload uses an empty config.
+             * @description telegram_channel accepts api_hash, api_id, catch_up, channel, exclude_filename_keywords, hours, max_catchup_days, max_gb, max_run_minutes, rg_pattern. web_bs4 accepts base_url, fields, headers, item_selector, pagination, skip_if_regex, source_label. rest_api accepts fields, records_path, url. scripted accepts version_id. manual_upload uses an empty config.
              */
             config?: {
                 [key: string]: unknown;
@@ -1733,76 +1691,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Version"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    rollback_secretline_api_v1_collector_scripts_sources__source_id__rollback_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                source_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: string;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    switch_secretline_api_v1_collector_scripts_sources__source_id__switch_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                source_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ScriptBinding"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: string;
-                    };
                 };
             };
             /** @description Validation Error */

@@ -161,10 +161,6 @@ class PipelineRunner:
             collector = self._registry.get(source.kind)
         except KeyError as exc:
             raise UnsupportedSourceKind(f"No collector is registered for {source.kind!r}") from exc
-        if self._acquire_run_lock is not None and source.kind == SourceKind.SECRETLINE.value:
-            # Secretline relies on shared session and download paths across sources.
-            await self._acquire_run_lock(SourceKind.SECRETLINE.value)
-
         run = await self._runs.create_run(
             PipelineRun(
                 source_id=source.id,
