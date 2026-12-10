@@ -660,3 +660,58 @@ async def test_telegram_stops_cleanly_at_max_run_minutes_and_preserves_last_run(
     assert res.updated_checkpoint["last_run"] == old_last_run
     assert set(res.updated_checkpoint["seen"]) == {7000, 8002}
     assert any("max_run_minutes (30 min)" in msg for _, msg in progress_events)
+
+
+async def test_telegram_parallel_download_reassembles_chunks_and_falls_back_on_error(tmp_path: Path) -> None:
+    payload = bytes((i % 251) for i in range(3 * 1024 * 1024))  # 3 MiB (> 2 MiB threshold)
+    disconnected: list[int] = []
+
+    class _FakeSender:
+        def __init__(self, idx: int, fail: bool = False) -> None:
+            self.idx = idx
+            self.fail = fail
+
+        async def send(self, req):
+            if self.fail:
+                raise RuntimeError("transient dc error")
+            return SimpleNamespace(bytes=payload[req.offset : req.offset + req.limit])
+
+        async def disconnect(self) -> None:
+            disconnected.append(self.idx)
+
+    class _ParallelClient:
+        session = SimpleNamespace(dc_id=1)
+
+        def __init__(self, fail_parallel: bool = False) -> None:
+            self.fail_parallel = fail_parallel
+            self.created = 0
+            self.fallback_called = False
+
+        async def _create_exported_sender(self, _dc_id: int):
+            self.created += 1
+            return _FakeSender(self.created, fail=self.fail_parallel)
+
+        async def download_media(self, _msg, file: str, progress_callback=None) -> None:
+            self.fallback_called = True
+            Path(file).write_bytes(payload)
+
+    msg = SimpleNamespace(
+        id=555,
+        document=SimpleNamespace(id=1, access_hash=2, file_reference=b"ref", dc_id=4, size=len(payload)),
+    )
+
+    # 1) Parallel path reassembles exact 3 MiB payload and disconnects all 4 senders.
+    dest = tmp_path / "parallel.bin"
+    client_ok = _ParallelClient(fail_parallel=False)
+    await TelegramChannelCollector._download(client_ok, msg, dest, DEFAULT_SCOPE, connections=4)
+    assert dest.read_bytes() == payload
+    assert client_ok.created == 4
+    assert len(disconnected) == 4
+    assert not client_ok.fallback_called
+
+    # 2) On sender failure, cleanly falls back to sequential client.download_media.
+    dest2 = tmp_path / "fallback.bin"
+    client_fail = _ParallelClient(fail_parallel=True)
+    await TelegramChannelCollector._download(client_fail, msg, dest2, DEFAULT_SCOPE, connections=4)
+    assert dest2.read_bytes() == payload
+    assert client_fail.fallback_called

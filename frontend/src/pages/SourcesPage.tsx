@@ -82,6 +82,7 @@ const SCHEMA_REFERENCE_BY_KIND: Record<string, Array<{ key: string; type: string
     { key: "max_catchup_days", type: "number", def: "14", desc: "Max catch-up lookback days" },
     { key: "max_gb", type: "number", def: "4", desc: "Skip attachments larger than this size (GB)" },
     { key: "max_run_minutes", type: "number", def: "0 (unlimited)", desc: "Soft fetch time budget in minutes; stops cleanly to ingest findings and resumes next run" },
+    { key: "download_connections", type: "number", def: "4", desc: "Parallel MTProto download connections per file >= 2 MB (1–4)" },
     { key: "exclude_filename_keywords", type: "string[]", def: "[]", desc: "Case-insensitive filename substrings to skip before download" },
     { key: "rg_pattern", type: "string", def: "example.com|...", desc: "ripgrep regex applied inside extracted archives" },
   ],

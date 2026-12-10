@@ -83,6 +83,10 @@ def _validate_source_config(v: dict[str, Any] | None) -> dict[str, Any] | None:
         budget = v["max_run_minutes"]
         if isinstance(budget, bool) or not isinstance(budget, (int, float)) or budget < 0:
             raise ValueError("config.max_run_minutes must be a non-negative number")
+    if "download_connections" in v and v["download_connections"] is not None:
+        conns = v["download_connections"]
+        if isinstance(conns, bool) or not isinstance(conns, int) or not (1 <= conns <= 4):
+            raise ValueError("config.download_connections must be an integer between 1 and 4")
     if "rg_pattern" in v and v["rg_pattern"] is not None:
         validate_rg_pattern(v["rg_pattern"])
     if "base_url" in v and v["base_url"] is not None and str(v["base_url"]).strip():

@@ -12,7 +12,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
-from telethon.errors import TimedOutError
+from telethon.errors import FloodWaitError, TimedOutError
 
 from app.collectors.base import (
     CollectionScope,
@@ -244,6 +244,8 @@ class TelegramChannelCollector:
         max_bytes = int(float(config.get("max_gb", 4.0)) * (1024**3))
         raw_budget = config.get("max_run_minutes")
         max_run_minutes = float(raw_budget) if raw_budget is not None else 0.0
+        raw_conns = config.get("download_connections", 4)
+        download_connections = max(1, min(4, int(raw_conns))) if raw_conns is not None else 4
         exclude_keywords = parse_exclude_keywords(config.get("exclude_filename_keywords"))
         rg_pattern = str(config.get("rg_pattern") or "")
         scratch_dir = Path(settings.scratch_dir)
@@ -335,7 +337,7 @@ class TelegramChannelCollector:
                     safe = re.sub(r"[^A-Za-z0-9._-]+", "_", fname)
                     dest = dl_dir / f"{ch_id}_{msg.id}_{safe}"
                     await scope.report(ProgressCode.DOWNLOAD_MESSAGE, item=msg.id, size=doc_size)
-                    await self._download(client, msg, dest, scope)
+                    await self._download(client, msg, dest, scope, connections=download_connections)
                     downloaded += 1
                     await scope.report(ProgressCode.SCAN_MESSAGE, item=msg.id)
                     msg_date = msg_dt.date() if msg_dt is not None else None
@@ -391,7 +393,140 @@ class TelegramChannelCollector:
         )
 
     @staticmethod
-    async def _download(client: Any, msg: Any, dest: Path, scope: CollectionScope) -> None:
+    async def _open_parallel_sender(client: Any, dc_id: int) -> Any:
+        if dc_id != client.session.dc_id:
+            return await client._create_exported_sender(dc_id)
+        from telethon.network import MTProtoSender
+        from telethon.tl.alltlobjects import LAYER
+        from telethon.tl.functions import InvokeWithLayerRequest
+        from telethon.tl.functions.help import GetConfigRequest
+
+        dc = await client._get_dc(dc_id)
+        sender = MTProtoSender(client.session.auth_key, loggers=client._log)
+        await sender.connect(
+            client._connection(
+                dc.ip_address,
+                dc.port,
+                dc.id,
+                loggers=client._log,
+                proxy=client._proxy,
+                local_addr=client._local_addr,
+            )
+        )
+        init_req = client._init_request
+        init_req.query = GetConfigRequest()
+        await sender.send(InvokeWithLayerRequest(LAYER, init_req))
+        return sender
+
+    @classmethod
+    async def _download_parallel(
+        cls,
+        client: Any,
+        msg: Any,
+        dest: Path,
+        scope: CollectionScope,
+        *,
+        connections: int = 4,
+        chunk_size: int = 512 * 1024,
+    ) -> bool:
+        doc = getattr(msg, "document", None)
+        doc_size = int(getattr(doc, "size", 0) or 0)
+        dc_id = getattr(doc, "dc_id", None)
+        access_hash = getattr(doc, "access_hash", None)
+        file_ref = getattr(doc, "file_reference", None)
+        doc_id = getattr(doc, "id", None)
+        if (
+            connections <= 1
+            or doc_size < 2 * 1024 * 1024
+            or dc_id is None
+            or doc_id is None
+            or access_hash is None
+            or file_ref is None
+            or not hasattr(client, "_create_exported_sender")
+        ):
+            return False
+
+        from telethon.tl.functions.upload import GetFileRequest
+        from telethon.tl.types import InputDocumentFileLocation
+
+        location = InputDocumentFileLocation(
+            id=doc_id,
+            access_hash=access_hash,
+            file_reference=file_ref,
+            thumb_size="",
+        )
+        offsets = list(range(0, doc_size, chunk_size))
+        worker_count = min(connections, len(offsets))
+        queue: asyncio.Queue[int] = asyncio.Queue()
+        for off in offsets:
+            queue.put_nowait(off)
+
+        senders: list[Any] = []
+        fd: int | None = None
+        received = 0
+        last_reported = 0
+        try:
+            for _ in range(worker_count):
+                senders.append(await cls._open_parallel_sender(client, int(dc_id)))
+            fd = os.open(str(dest), os.O_CREAT | os.O_TRUNC | os.O_WRONLY, 0o600)
+
+            async def _worker(sender: Any) -> None:
+                nonlocal received, last_reported
+                while True:
+                    try:
+                        offset = queue.get_nowait()
+                    except asyncio.QueueEmpty:
+                        return
+                    try:
+                        while True:
+                            try:
+                                result = await sender.send(
+                                    GetFileRequest(location=location, offset=offset, limit=chunk_size)
+                                )
+                                break
+                            except FloodWaitError as exc:
+                                await asyncio.sleep(int(exc.seconds) + 1)
+                        chunk = getattr(result, "bytes", b"")
+                        if not chunk:
+                            raise RuntimeError("Empty chunk returned from Telegram")
+                        os.pwrite(fd, chunk, offset)
+                        received += len(chunk)
+                        if scope.on_progress is not None and received - last_reported >= _TRANSFER_PROGRESS_BYTES:
+                            last_reported = received
+                            await scope.report(
+                                ProgressCode.TRANSFER_MESSAGE, item=msg.id, size=received, count=doc_size
+                            )
+                    finally:
+                        queue.task_done()
+
+            await asyncio.gather(*(_worker(s) for s in senders))
+            if received < doc_size:
+                raise RuntimeError(f"Short parallel download: {received} < {doc_size}")
+            return True
+        except Exception as exc:
+            logging.getLogger(__name__).warning(
+                "Parallel Telegram download failed for msg=%s (%s); falling back to sequential",
+                msg.id,
+                type(exc).__name__,
+            )
+            if fd is not None:
+                os.close(fd)
+                fd = None
+            dest.unlink(missing_ok=True)
+            return False
+        finally:
+            if fd is not None:
+                os.close(fd)
+            if senders:
+                await asyncio.gather(*(s.disconnect() for s in senders), return_exceptions=True)
+
+    @classmethod
+    async def _download(
+        cls, client: Any, msg: Any, dest: Path, scope: CollectionScope, *, connections: int = 4
+    ) -> None:
+        if await cls._download_parallel(client, msg, dest, scope, connections=connections):
+            return
+
         if scope.on_progress is None:
             await client.download_media(msg, file=str(dest))
             return
