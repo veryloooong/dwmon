@@ -1,7 +1,5 @@
 # AGENTS.md — `dwmon` Automated Dark Web Monitoring Platform
 
-**TLP:AMBER · Authorized monitoring · Owner: security team**
-
 Read this file before writing code, changing schemas, running collectors, or handling output. `dwmon` is the reproducible, containerized successor to the legacy `dark-web-monitoring` workspace.
 
 ---
