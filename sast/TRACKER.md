@@ -16,14 +16,14 @@ Tracks the 35 confirmed findings and 10 manual-review items from the [December 4
 
 ## Manual review
 
-Of the 10 original entries, two are fixed and one was accepted by the owner. Seven still need review, including four that recent fixes partially addressed. The original entries are in the [path traversal](./pathtraversal-results.md), [authorization](./missingauth-results.md#needs-manual-review), and [notification visibility](./idor-results.md) reports.
+Of the 10 original entries, three are fixed and two were accepted by the owner. Five still need review, including three that recent fixes partially addressed. The original entries are in the [path traversal](./pathtraversal-results.md), [authorization](./missingauth-results.md#needs-manual-review), and [notification visibility](./idor-results.md) reports.
 
 | Item | Status | Current state and follow-up |
 |---|---|---|
 | Telegram archive extraction | Partially addressed | The collector disables symlink creation in `7z` and scans only regular files inside a fresh extraction directory. Symlink suppression was verified with the worker image. Extraction-time write containment still needs review. [Collector](../backend/app/collectors/telegram_channel.py#L177) |
 | Collector scratch and session paths | Fixed | The deployment controls scratch storage and the Telegram session path. The API rejects per-source path overrides, and collectors ignore legacy overrides already saved in the database. [Telegram](../backend/app/collectors/telegram_channel.py#L227) · [Secretline](../backend/app/collectors/custom/secretline.py#L343) |
-| Retained artifact path containment | Review needed | #35 addressed storage collisions, retention updates, and purge catch-up. Artifact reads and purges still trust the stored path. Review containment within the artifact directory. [Retention service](../backend/app/services/retention_service.py#L75) |
-| Admin-to-Admin account changes | Partially addressed | #21 added last-active-Admin checks. Review concurrent account changes and whether peer Admin password resets should stay within the standard Admin role. [User update route](../backend/app/api/routers.py#L295) |
+| Retained artifact path containment | Accepted | The owner accepted the residual risk from incorrect database paths. The retention service generates the path, and the UI and API expose retention limits only. [Retention service](../backend/app/services/retention_service.py#L75) |
+| Admin-to-Admin account changes | Fixed | A PostgreSQL transaction lock serializes account updates. The API rechecks the acting Admin and preserves the last-active-Admin guard before committing the update and audit event. The owner approved peer Admin password resets. [User update route](../backend/app/api/routers.py#L295) |
 | Triage transition rules | Accepted | The owner accepted #22. Severity and verification status remain independently editable. |
 | Audit trail tamper evidence | Review needed | The application appends audit events. Decide whether the deployment must detect changes by database or host operators. [Audit model](../backend/app/db/models.py#L289) |
 | Plaintext export auditing and limits | Fixed | #3 added export audit events, row caps, and per-user rate limits. [Export routes](../backend/app/api/routers.py#L689) |

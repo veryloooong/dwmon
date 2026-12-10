@@ -42,18 +42,19 @@ async def test_admin_user_management_requires_admin_api_key_scope(api_client, lo
     assert denied.json()["detail"] == "Insufficient API key scope"
 
 
-async def test_password_reset_persists_and_audits_only_metadata(api_app, api_client, login_as):
+@pytest.mark.parametrize("target_role", ["analyst", "admin"])
+async def test_password_reset_persists_and_audits_only_metadata(api_app, api_client, login_as, target_role):
     headers = await login_as("admin")
     initial = "SyntheticInitial123!"
     replacement = "SyntheticReplacement123!"
     created = await api_client.post(
         "/api/v1/users",
         headers=headers,
-        json={"username": "  synthetic-reset  ", "password": initial},
+        json={"username": "  synthetic-reset  ", "password": initial, "role": target_role},
     )
     assert created.status_code == 201
     user_id = created.json()["id"]
-    assert created.json() == {"id": user_id, "username": "synthetic-reset", "role": "analyst", "active": True}
+    assert created.json() == {"id": user_id, "username": "synthetic-reset", "role": target_role, "active": True}
 
     reset = await api_client.patch(f"/api/v1/users/{user_id}", headers=headers, json={"password": replacement})
     assert reset.status_code == 200
@@ -77,7 +78,7 @@ async def test_password_reset_persists_and_audits_only_metadata(api_app, api_cli
     assert len(events) == 3
     assert all(event["target_type"] == "user" for event in events)
     assert {event["action"]: (event["actor"], event["diff"]) for event in events} == {
-        "user.create": ("admin", {"username": "synthetic-reset", "role": "analyst"}),
+        "user.create": ("admin", {"username": "synthetic-reset", "role": target_role}),
         "user.update": ("admin", {"password_reset": True}),
         "auth.login": ("synthetic-reset", {}),
     }

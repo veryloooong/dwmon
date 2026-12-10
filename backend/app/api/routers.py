@@ -300,10 +300,15 @@ async def update_user_route(
     auth_svc: AuthService = Depends(get_auth_service),
 ) -> UserOut:
     repo = SqlAlchemyUserRepository(session)
-    target = await repo.get_by_id(user_id)
+    await repo.lock_updates()
+    # Authentication already loaded the caller before the lock was acquired.
+    actor = await repo.get_by_id(admin.id, refresh=True)
+    if actor is None or not actor.active or actor.role != Role.ADMIN.value:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Insufficient permissions")
+    target = actor if user_id == actor.id else await repo.get_by_id(user_id, refresh=True)
     if target is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
-    if target.id == admin.id:
+    if target.id == actor.id:
         if body.active is False:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot deactivate your own account"
@@ -332,7 +337,7 @@ async def update_user_route(
     )
     await SqlAlchemyAuditRepository(session).add(
         AuditEvent(
-            actor=admin.username,
+            actor=actor.username,
             action="user.update",
             target_type="user",
             target_id=updated.id,

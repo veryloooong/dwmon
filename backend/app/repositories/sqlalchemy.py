@@ -30,12 +30,17 @@ class SqlAlchemyUserRepository:
     def __init__(self, session: AsyncSession) -> None:
         self._s = session
 
+    async def lock_updates(self) -> None:
+        if self._s.get_bind().dialect.name == "postgresql":
+            lock = func.pg_advisory_xact_lock(func.hashtext("dwmon"), func.hashtext("user-updates"))
+            await self._s.execute(select(lock))
+
     async def get_by_username(self, username: str) -> User | None:
         res = await self._s.execute(select(User).where(User.username == username))
         return res.scalar_one_or_none()
 
-    async def get_by_id(self, user_id: UUID) -> User | None:
-        return await self._s.get(User, user_id)
+    async def get_by_id(self, user_id: UUID, *, refresh: bool = False) -> User | None:
+        return await self._s.get(User, user_id, populate_existing=refresh)
 
     async def list_users(self) -> list[User]:
         res = await self._s.execute(select(User).order_by(User.username.asc()))
