@@ -41,8 +41,9 @@ services:
       TG_SESSION_PATH: /var/lib/dwmon/sessions/tg
       FORWARDED_ALLOW_IPS: ${DWMON_UI_PROXY_IP:-172.30.253.2}
     networks:
-      - default
-      - ui_proxy
+      default: {}
+      ui_proxy:
+        ipv4_address: ${DWMON_API_PROXY_IP:-172.30.253.3}
     volumes:
       - ./data/artifacts:/var/lib/dwmon/artifacts
       - ./data/scratch:/var/lib/dwmon/scratch
