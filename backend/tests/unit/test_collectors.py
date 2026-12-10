@@ -1,9 +1,13 @@
 import asyncio
+import shutil
+import subprocess
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from stat import S_IFLNK
 from subprocess import TimeoutExpired
 from types import SimpleNamespace
 from typing import Any
+from zipfile import ZipFile, ZipInfo
 
 import httpx
 import pytest
@@ -305,6 +309,52 @@ def test_telegram_extract_and_scan_filters_scope_and_cleans_up(tmp_path: Path) -
     assert obs[0].source_label == "Telegram: channel drop"
     assert obs[0].raw_source_file == "example_channel_1_2026-12-02_42"
     assert not target.exists()
+
+
+@pytest.mark.skipif(shutil.which("7z") is None, reason="7z is required for archive extraction")
+def test_telegram_extraction_disables_symbolic_links(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    archive = tmp_path / "drop.zip"
+    alias = ZipInfo("alias.txt")
+    alias.create_system = 3
+    alias.external_attr = (S_IFLNK | 0o777) << 16
+    with ZipFile(archive, "w") as fixture:
+        fixture.writestr("nested/drop.txt", "example.invalid:match@subsidiary.test:fixture-pass\n")
+        fixture.writestr(alias, "nested/drop.txt")
+
+    def check_extracted_files(command, **kwargs):
+        result = subprocess.run(command, **kwargs)
+        directory = Path(next(arg[2:] for arg in command if arg.startswith("-o")))
+        assert not any(path.is_symlink() for path in directory.rglob("*"))
+        return result
+
+    monkeypatch.setattr(
+        "app.collectors.telegram_channel.subprocess", SimpleNamespace(run=check_extracted_files)
+    )
+    observations = TelegramChannelCollector.extract_and_scan(
+        archive, "", "fixture", None, 1, scope=CUSTOM_SCOPE,
+    )
+    assert [observation.username for observation in observations] == ["match@subsidiary.test"]
+    assert not list(tmp_path.iterdir())
+
+
+def test_telegram_archive_scan_skips_symbolic_links(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    archive = tmp_path / "drop.zip"
+    archive.touch()
+
+    def fixture_extraction(command, **_kwargs):
+        directory = Path(next(arg[2:] for arg in command if arg.startswith("-o")))
+        regular = directory / "drop.txt"
+        regular.write_text("example.invalid:match@subsidiary.test:fixture-pass\n", encoding="utf-8")
+        (directory / "alias.txt").symlink_to(regular.name)
+        return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(
+        "app.collectors.telegram_channel.subprocess", SimpleNamespace(run=fixture_extraction)
+    )
+    observations = TelegramChannelCollector.extract_and_scan(
+        archive, "", "fixture", None, 1, scope=CUSTOM_SCOPE,
+    )
+    assert [observation.username for observation in observations] == ["match@subsidiary.test"]
 
 
 class _FakeTelethonClient:

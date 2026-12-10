@@ -3,13 +3,13 @@ import fcntl
 import logging
 import os
 import re
-import shutil
 import subprocess
 import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 from telethon.errors import TimedOutError
@@ -172,20 +172,25 @@ class TelegramChannelCollector:
         """Extract archive if compressed, rg-scan for target terms, filter by scope, and delete temp files."""
         hit_lines: list[str] = []
         low = archive.name.lower()
-        ext_dir = archive.parent / f"ext_{channel_label}_{msg_id}"
         try:
             if low.endswith((".rar", ".zip", ".7z")):
-                ext_dir.mkdir(parents=True, exist_ok=True)
-                cmd = ["7z", "x", "-y", f"-o{ext_dir}", "--", str(archive)]
-                if password:
-                    cmd.insert(2, f"-p{password}")
-                subprocess.run(cmd, capture_output=True, text=True, timeout=1800)
-                for fpath in (p for p in ext_dir.rglob("*") if p.is_file()):
-                    hit_lines.extend(scan_scope_lines(fpath, scope, rg_pattern))
+                with TemporaryDirectory(
+                    prefix="tg-extract-", dir=archive.parent, ignore_cleanup_errors=True,
+                ) as directory:
+                    ext_dir = Path(directory).resolve()
+                    cmd = ["7z", "x", "-y", "-snl-", f"-o{ext_dir}", "--", str(archive)]
+                    if password:
+                        cmd.insert(2, f"-p{password}")
+                    subprocess.run(cmd, capture_output=True, text=True, timeout=1800)
+                    for path in ext_dir.rglob("*"):
+                        if path.is_symlink() or not path.is_file():
+                            continue
+                        resolved = path.resolve()
+                        if resolved.is_relative_to(ext_dir):
+                            hit_lines.extend(scan_scope_lines(resolved, scope, rg_pattern))
             else:
                 hit_lines.extend(scan_scope_lines(archive, scope, rg_pattern))
         finally:
-            shutil.rmtree(ext_dir, ignore_errors=True)
             archive.unlink(missing_ok=True)
 
         date_tag = msg_date.isoformat() if msg_date else "unknown"

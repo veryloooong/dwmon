@@ -1,8 +1,8 @@
 # SAST Remediation Tracker
 
-Tracks all 35 confirmed findings from [final-report.md](./final-report.md) (baseline `6584f13`, generated 2026-12-04).
+Tracks the 35 confirmed findings and 10 manual-review items from the [December 4 audit](./final-report.md) (baseline `6584f13`).
 
-**Last updated:** 2026-12-09
+**Last updated** 2026-12-10
 
 ## Progress Summary
 
@@ -13,6 +13,23 @@ Tracks all 35 confirmed findings from [final-report.md](./final-report.md) (base
 | Medium | 15 | 13 | 2 | 0 |
 | Low | 6 | 5 | 1 | 0 |
 | **Total** | **35** | **32** | **3** | **0** |
+
+## Manual review
+
+Of the 10 original entries, one is fixed and one was accepted by the owner. Eight still need review, including four that recent fixes partially addressed. The original entries are in the [path traversal](./pathtraversal-results.md), [authorization](./missingauth-results.md#needs-manual-review), and [notification visibility](./idor-results.md) reports.
+
+| Item | Status | Current state and follow-up |
+|---|---|---|
+| Telegram archive extraction | Partially addressed | The collector disables symlink creation in `7z` and scans only regular files inside a fresh extraction directory. Symlink suppression was verified with the worker image. Extraction-time write containment still needs review. [Collector](../backend/app/collectors/telegram_channel.py#L177) |
+| Collector scratch and session paths | Review needed | Telegram still accepts `scratch_dir` and `session_path` overrides. Secretline still accepts `scratch_dir`. Confirm which deployment directories Admins should be allowed to use. [Telegram](../backend/app/collectors/telegram_channel.py#L227) · [Secretline](../backend/app/collectors/custom/secretline.py#L343) |
+| Retained artifact path containment | Review needed | #35 addressed storage collisions, retention updates, and purge catch-up. Artifact reads and purges still trust the stored path. Review containment within the artifact directory. [Retention service](../backend/app/services/retention_service.py#L75) |
+| Admin-to-Admin account changes | Partially addressed | #21 added last-active-Admin checks. Review concurrent account changes and whether peer Admin password resets should stay within the standard Admin role. [User update route](../backend/app/api/routers.py#L295) |
+| Triage transition rules | Accepted | The owner accepted #22. Severity and verification status remain independently editable. |
+| Audit trail tamper evidence | Review needed | The application appends audit events. Decide whether the deployment must detect changes by database or host operators. [Audit model](../backend/app/db/models.py#L289) |
+| Plaintext export auditing and limits | Fixed | #3 added export audit events, row caps, and per-user rate limits. [Export routes](../backend/app/api/routers.py#L689) |
+| Admin-authored collector settings | Partially addressed | Prior fixes validate outbound URLs and ripgrep arguments. Review which other settings Admins should be able to override. Filesystem overrides overlap the scratch and session path item above. [Source config validation](../backend/app/api/pipeline_routers.py#L53) |
+| Login throttling | Review needed | Application and bundled proxy configuration have no login-specific rate limit or lockout. Check for throttling at the deployed ingress, including direct API access. [Login route](../backend/app/api/routers.py#L150) · [Bundled proxy](../frontend/nginx.conf) |
+| Notification audience | Partially addressed | #20 made read state per-user. Pipeline failure notifications use sanitized summaries. The alert feed is shared across authenticated roles, including Read-only. Confirm who should see alert content. [Notification route](../backend/app/api/pipeline_routers.py#L621) · [Failure summaries](../backend/app/services/run_log_failures.py#L10) |
 
 ## Critical
 

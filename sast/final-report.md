@@ -21,7 +21,7 @@
 
 **Scans with no confirmed vulnerabilities**: SSTI (no template engine in the stack), GraphQL injection (no GraphQL technology present), SQLi (5 construction sites analysed, all parameterised), XSS (6 sink sites analysed, no HTML-injection sink reachable with attacker data), XXE (5 markup-parse sites analysed, all resolve to lxml's *HTML* parser).
 
-**Findings requiring manual review**: 10 (excluded from the body below; recorded in the individual result files) — 3 in `sast/pathtraversal-results.md`, 1 in `sast/idor-results.md`, 6 in `sast/missingauth-results.md`.
+The original audit flagged 10 items for manual review across the path traversal, IDOR, and missing authorization scans. See the [remediation tracker](./TRACKER.md#manual-review) for their current status.
 
 **Raw vs. deduplicated counts**: the thirteen result files contain **47** `[VULNERABLE]` / `[LIKELY VULNERABLE]` (business-logic: `[EXPLOITABLE]` / `[LIKELY EXPLOITABLE]`) entries. Cross-report reconciliation merged these into **35** distinct findings. Duplicates removed:
 
