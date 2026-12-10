@@ -25,6 +25,9 @@ class _FakeRedis:
     def __init__(self) -> None:
         self.streams: list[tuple[str, dict]] = []
 
+    async def eval(self, _script: str, _numkeys: int, *_args: str | int) -> int:
+        return 0
+
     async def xadd(self, stream: str, fields: dict, maxlen: int | None = None) -> str:
         self.streams.append((stream, fields))
         return "1-0"

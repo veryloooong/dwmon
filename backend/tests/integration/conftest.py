@@ -1,4 +1,6 @@
 from secrets import token_hex
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from cryptography.fernet import Fernet
@@ -29,6 +31,7 @@ async def api_app():
         dwmon_jwt_secret=token_hex(32),
     )
     app = create_app(settings=settings, session_factory=factory)
+    app.state.login_rate_limiter = SimpleNamespace(retry_after=AsyncMock(return_value=0))
 
     async with factory() as session:
         auth = AuthService(

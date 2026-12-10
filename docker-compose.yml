@@ -39,6 +39,10 @@ services:
       DWMON_ENCRYPTION_KEY: ${DWMON_ENCRYPTION_KEY:?DWMON_ENCRYPTION_KEY must be set in .env}
       DWMON_JWT_SECRET: ${DWMON_JWT_SECRET:?DWMON_JWT_SECRET must be set}
       TG_SESSION_PATH: /var/lib/dwmon/sessions/tg
+      FORWARDED_ALLOW_IPS: ${DWMON_UI_PROXY_IP:-172.30.253.2}
+    networks:
+      - default
+      - ui_proxy
     volumes:
       - ./data/artifacts:/var/lib/dwmon/artifacts
       - ./data/scratch:/var/lib/dwmon/scratch
@@ -148,8 +152,17 @@ services:
     restart: unless-stopped
     ports:
       - "3000:80"
+    networks:
+      ui_proxy:
+        ipv4_address: ${DWMON_UI_PROXY_IP:-172.30.253.2}
     depends_on:
       - api
+
+networks:
+  ui_proxy:
+    ipam:
+      config:
+        - subnet: ${DWMON_UI_PROXY_SUBNET:-172.30.253.0/29}
 
 volumes:
   script_runner_sock:

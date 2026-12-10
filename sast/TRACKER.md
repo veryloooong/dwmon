@@ -16,7 +16,7 @@ Tracks the 35 confirmed findings and 10 manual-review items from the [December 4
 
 ## Manual review
 
-Of the 10 original entries, three are fixed and two were accepted by the owner. Five still need review, including three that recent fixes partially addressed. The original entries are in the [path traversal](./pathtraversal-results.md), [authorization](./missingauth-results.md#needs-manual-review), and [notification visibility](./idor-results.md) reports.
+Of the 10 original entries, four are fixed and four were accepted by the owner. Two still need review. The original entries are in the [path traversal](./pathtraversal-results.md), [authorization](./missingauth-results.md#needs-manual-review), and [notification visibility](./idor-results.md) reports.
 
 | Item | Status | Current state and follow-up |
 |---|---|---|
@@ -25,10 +25,10 @@ Of the 10 original entries, three are fixed and two were accepted by the owner. 
 | Retained artifact path containment | Accepted | The owner accepted the residual risk from incorrect database paths. The retention service generates the path, and the UI and API expose retention limits only. [Retention service](../backend/app/services/retention_service.py#L75) |
 | Admin-to-Admin account changes | Fixed | A PostgreSQL transaction lock serializes account updates. The API rechecks the acting Admin and preserves the last-active-Admin guard before committing the update and audit event. The owner approved peer Admin password resets. [User update route](../backend/app/api/routers.py#L295) |
 | Triage transition rules | Accepted | The owner accepted #22. Severity and verification status remain independently editable. |
-| Audit trail tamper evidence | Review needed | The application appends audit events. Decide whether the deployment must detect changes by database or host operators. [Audit model](../backend/app/db/models.py#L289) |
+| Audit trail tamper evidence | Accepted | The owner accepted the risk of undetected changes by database or host operators. The application appends audit events. [Audit model](../backend/app/db/models.py#L289) |
 | Plaintext export auditing and limits | Fixed | #3 added export audit events, row caps, and per-user rate limits. [Export routes](../backend/app/api/routers.py#L689) |
-| Admin-authored collector settings | Partially addressed | The API rejects unsupported keys for each collector kind and validates outbound URLs and ripgrep arguments. Review which of the supported settings should be Admin-configurable. [Source config validation](../backend/app/api/pipeline_routers.py#L53) |
-| Login throttling | Review needed | Application and bundled proxy configuration have no login-specific rate limit or lockout. Check for throttling at the deployed ingress, including direct API access. [Login route](../backend/app/api/routers.py#L150) · [Bundled proxy](../frontend/nginx.conf) |
+| Admin-authored collector settings | Accepted | The owner approved Admin control of the supported settings. The API rejects unsupported keys for each collector kind and validates outbound URLs and ripgrep arguments. [Source config validation](../backend/app/api/pipeline_routers.py#L53) |
+| Login throttling | Fixed | Before password verification, the API atomically limits login attempts in Redis to five per minute per IP and username pair and thirty per minute per IP. Throttled requests receive `429` with `Retry-After`. Compose trusts client addresses from the bundled proxy. [Login route](../backend/app/api/routers.py#L151) · [Bundled proxy](../frontend/nginx.conf) |
 | Notification audience | Partially addressed | #20 made read state per-user. Pipeline failure notifications use sanitized summaries. The alert feed is shared across authenticated roles, including Read-only. Confirm who should see alert content. [Notification route](../backend/app/api/pipeline_routers.py#L621) · [Failure summaries](../backend/app/services/run_log_failures.py#L10) |
 
 ## Critical

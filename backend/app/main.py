@@ -13,6 +13,7 @@ from app.db.source_runs import create_source_run_factory
 from app.security.auth import JwtTokenProvider
 from app.security.crypto import FernetPasswordCipher
 from app.services.export_service import SlidingWindowRateLimiter
+from app.services.login_rate_limiter import LoginRateLimiter
 from app.workers.tasks import build_default_registry
 
 
@@ -32,6 +33,7 @@ def create_app(
     app.state.session_factory = session_factory
     app.state.source_run_factory = create_source_run_factory(session_factory)
     app.state.redis_client = redis_client
+    app.state.login_rate_limiter = LoginRateLimiter(redis_client)
     app.state.cipher = FernetPasswordCipher(cfg.resolved_encryption_key())
     app.state.jwt_provider = JwtTokenProvider(cfg.resolved_jwt_secret(), expire_minutes=cfg.jwt_expire_minutes)
     app.state.export_rate_limiter = SlidingWindowRateLimiter(

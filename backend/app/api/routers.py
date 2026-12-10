@@ -3,6 +3,7 @@ from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from redis.exceptions import RedisError
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -150,9 +151,21 @@ async def get_overview_stats(
 @router.post("/auth/login", response_model=TokenResponse)
 async def login(
     body: LoginRequest,
+    request: Request,
     session: AsyncSession = Depends(get_session),
     auth_svc: AuthService = Depends(get_auth_service),
 ) -> TokenResponse:
+    client_ip = request.client.host if request.client is not None else "unknown"
+    try:
+        retry_after = await request.app.state.login_rate_limiter.retry_after(client_ip, body.username)
+    except (RedisError, TimeoutError):
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Sign-in temporarily unavailable") from None
+    if retry_after:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many sign-in attempts. Try again shortly.",
+            headers={"Retry-After": str(retry_after)},
+        )
     token = await auth_svc.authenticate(body.username, body.password)
     if token is None:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid username or password")
