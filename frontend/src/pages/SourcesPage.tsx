@@ -273,7 +273,7 @@ export function SourcesPage() {
     () => (draft ? getNextCronRuns(draft.cron_expr, 5, new Date()) : []),
     [draft],
   )
-  const cooldown = editing?.quota_state.circuit_open_until
+  const cooldown = editing?.quota_state?.circuit_open_until
   const cooldownUntil = typeof cooldown === "string" ? new Date(cooldown) : null
 
   const handleCreateSource = async () => {

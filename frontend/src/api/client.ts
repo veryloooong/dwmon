@@ -79,6 +79,9 @@ export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise
     }
     throw new ApiError(resp.status, detail)
   }
+  if (resp.status === 204 || resp.headers.get("content-length") === "0") {
+    return undefined as T
+  }
   return (await resp.json()) as T
 }
 

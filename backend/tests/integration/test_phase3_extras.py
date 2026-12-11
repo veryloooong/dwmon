@@ -503,7 +503,7 @@ async def test_admin_script_cookies_crud_redaction_and_rbac(api_app, api_client,
 
     assert (await api_client.get("/api/v1/script-cookies", headers=admin_h)).json() == []
 
-    # Reject invalid host and CRLF header injection
+    # Reject invalid host, CRLF header injection, and oversized cookie without echoing submitted secret
     assert (
         await api_client.put("/api/v1/script-cookies/not_a_host", headers=admin_h, json={"cookie": "sid=abc"})
     ).status_code == 422
@@ -512,6 +512,13 @@ async def test_admin_script_cookies_crud_redaction_and_rbac(api_app, api_client,
             "/api/v1/script-cookies/secretline.top", headers=admin_h, json={"cookie": "sid=abc\r\nX-Injected: 1"}
         )
     ).status_code == 422
+    oversized = await api_client.put(
+        "/api/v1/script-cookies/secretline.top",
+        headers=admin_h,
+        json={"cookie": "OversizedSecretSentinel_" + ("x" * 17_000)},
+    )
+    assert oversized.status_code == 422
+    assert "OversizedSecretSentinel_" not in oversized.text
 
     # Save cookie (also strips accidental "Cookie:" prefix), never echoes value in response or audit
     secret_cookie = "sid=SuperSecretCookieToken999; cf_clearance=xyz"

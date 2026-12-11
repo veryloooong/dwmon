@@ -462,6 +462,7 @@ class TelegramChannelCollector:
             queue.put_nowait(off)
 
         senders: list[Any] = []
+        tasks: list[asyncio.Task[None]] = []
         fd: int | None = None
         received = 0
         last_reported = 0
@@ -489,8 +490,14 @@ class TelegramChannelCollector:
                         chunk = getattr(result, "bytes", b"")
                         if not chunk:
                             raise RuntimeError("Empty chunk returned from Telegram")
-                        os.pwrite(fd, chunk, offset)
-                        received += len(chunk)
+                        view = memoryview(chunk)
+                        pos = 0
+                        while pos < len(view):
+                            written = os.pwrite(fd, view[pos:], offset + pos)
+                            if written <= 0:
+                                raise RuntimeError("Short positional write during parallel download")
+                            pos += written
+                        received += pos
                         if scope.on_progress is not None and received - last_reported >= _TRANSFER_PROGRESS_BYTES:
                             last_reported = received
                             await scope.report(
@@ -499,9 +506,11 @@ class TelegramChannelCollector:
                     finally:
                         queue.task_done()
 
-            await asyncio.gather(*(_worker(s) for s in senders))
-            if received < doc_size:
-                raise RuntimeError(f"Short parallel download: {received} < {doc_size}")
+            tasks = [asyncio.create_task(_worker(s)) for s in senders]
+            await asyncio.gather(*tasks)
+            actual_size = os.fstat(fd).st_size
+            if received < doc_size or actual_size != doc_size:
+                raise RuntimeError(f"Short parallel download: wrote={received} size={actual_size} expected={doc_size}")
             return True
         except Exception as exc:
             logging.getLogger(__name__).warning(
@@ -509,12 +518,23 @@ class TelegramChannelCollector:
                 msg.id,
                 type(exc).__name__,
             )
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            if tasks:
+                await asyncio.gather(*tasks, return_exceptions=True)
+            tasks = []
             if fd is not None:
                 os.close(fd)
                 fd = None
             dest.unlink(missing_ok=True)
             return False
         finally:
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            if tasks:
+                await asyncio.gather(*tasks, return_exceptions=True)
             if fd is not None:
                 os.close(fd)
             if senders:

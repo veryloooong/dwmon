@@ -368,3 +368,22 @@ test("source modal rejects invalid config and omits retired kinds", async ({
   expect(kindOptions).not.toContain("Secretline")
   expect(kindOptions).not.toContain("Telegram bot")
 })
+
+test("settings script cookies handles 204 delete and refreshes list cleanly", async ({ page, api }) => {
+  let cookies = [
+    { host: "secretline.top", cookie_length: 97, updated_at: "2026-12-10T09:00:00Z" },
+  ]
+  api.stub("GET", "/script-cookies", () => ({ json: cookies }))
+  api.stub("DELETE", "/script-cookies/secretline.top", () => {
+    cookies = []
+    return { status: 204, body: "" }
+  })
+
+  await visit(page, "Settings")
+  await expect(page.getByText("secretline.top")).toBeVisible()
+  await page.getByRole("button", { name: "Remove" }).click()
+
+  await expect(page.getByText("Removed session cookie for secretline.top.")).toBeVisible()
+  await expect(page.getByText("Remove failed")).toHaveCount(0)
+  await expect(page.getByText("No scripted collector cookies configured.")).toBeVisible()
+})

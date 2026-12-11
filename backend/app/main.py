@@ -1,7 +1,10 @@
 from typing import Any
 
 import redis.asyncio as aioredis
-from fastapi import FastAPI
+from fastapi import FastAPI, Request, status
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.api.pipeline_routers import pipeline_router
@@ -29,6 +32,15 @@ def create_app(
         redis_client = aioredis.from_url(cfg.redis_url, decode_responses=True)
 
     app = FastAPI(title="dwmon API", version="0.2.0")
+
+    @app.exception_handler(RequestValidationError)
+    async def _validation_exception_handler(_request: Request, exc: RequestValidationError) -> JSONResponse:
+        # Strip submitted "input" values so secrets (cookies, passwords, API keys) are never echoed in 422 responses.
+        sanitized = [{k: v for k, v in err.items() if k != "input"} for err in exc.errors()]
+        return JSONResponse(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            content={"detail": jsonable_encoder(sanitized)},
+        )
     app.state.settings = cfg
     app.state.session_factory = session_factory
     app.state.source_run_factory = create_source_run_factory(session_factory)

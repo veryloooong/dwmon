@@ -715,3 +715,93 @@ async def test_telegram_parallel_download_reassembles_chunks_and_falls_back_on_e
     await TelegramChannelCollector._download(client_fail, msg, dest2, DEFAULT_SCOPE, connections=4)
     assert dest2.read_bytes() == payload
     assert client_fail.fallback_called
+
+
+async def test_telegram_parallel_download_handles_short_pwrite_and_cancels_sibling_tasks(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import os as _os
+
+    payload = bytes((i % 251) for i in range(2 * 1024 * 1024))  # 2 MiB
+    real_pwrite = _os.pwrite
+    short_once = [True]
+
+    def _short_pwrite(fd: int, data, offset: int) -> int:
+        if short_once[0] and len(data) > 1:
+            short_once[0] = False
+            return real_pwrite(fd, data[:-1], offset)
+        return real_pwrite(fd, data, offset)
+
+    monkeypatch.setattr("app.collectors.telegram_channel.os.pwrite", _short_pwrite)
+
+    class _OkSender:
+        async def send(self, req):
+            return SimpleNamespace(bytes=payload[req.offset : req.offset + req.limit])
+
+        async def disconnect(self) -> None:
+            pass
+
+    class _ShortWriteClient:
+        session = SimpleNamespace(dc_id=1)
+
+        async def _create_exported_sender(self, _dc_id: int):
+            return _OkSender()
+
+        async def download_media(self, _msg, file: str, progress_callback=None) -> None:
+            raise AssertionError("Should retry short pwrite without falling back")
+
+    msg = SimpleNamespace(
+        id=556,
+        document=SimpleNamespace(id=1, access_hash=2, file_reference=b"ref", dc_id=4, size=len(payload)),
+    )
+    dest = tmp_path / "short_pwrite.bin"
+    await TelegramChannelCollector._download(_ShortWriteClient(), msg, dest, DEFAULT_SCOPE, connections=2)
+    assert dest.read_bytes() == payload
+
+    # Staggered senders: failing sender must cancel and await pending sibling BEFORE fallback starts.
+    monkeypatch.setattr("app.collectors.telegram_channel.os.pwrite", real_pwrite)
+    sibling_cancelled = False
+    sibling_active_during_fallback = False
+
+    class _StaggeredSender:
+        def __init__(self, idx: int) -> None:
+            self.idx = idx
+
+        async def send(self, _req):
+            nonlocal sibling_cancelled
+            if self.idx == 1:
+                await asyncio.sleep(0.02)
+                raise RuntimeError("sender 1 boom")
+            try:
+                await asyncio.sleep(10)
+            except asyncio.CancelledError:
+                sibling_cancelled = True
+                raise
+
+        async def disconnect(self) -> None:
+            pass
+
+    class _StaggeredClient:
+        session = SimpleNamespace(dc_id=1)
+
+        def __init__(self) -> None:
+            self.n = 0
+            self.fallback_called = False
+
+        async def _create_exported_sender(self, _dc_id: int):
+            self.n += 1
+            return _StaggeredSender(self.n)
+
+        async def download_media(self, _msg, file: str, progress_callback=None) -> None:
+            nonlocal sibling_active_during_fallback
+            self.fallback_called = True
+            sibling_active_during_fallback = not sibling_cancelled
+            Path(file).write_bytes(payload)
+
+    dest2 = tmp_path / "staggered_fallback.bin"
+    client2 = _StaggeredClient()
+    await TelegramChannelCollector._download(client2, msg, dest2, DEFAULT_SCOPE, connections=2)
+    assert client2.fallback_called
+    assert sibling_cancelled
+    assert not sibling_active_during_fallback
+    assert dest2.read_bytes() == payload
