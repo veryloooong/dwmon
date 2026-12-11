@@ -4,6 +4,7 @@ from urllib.error import HTTPError, URLError
 import httpx
 
 from app.collectors.base import CollectorRuntimeError, CollectorSessionError
+from app.collectors.telegram_channel import TelegramChannelUnavailable, TelegramSessionBusy
 from app.services.collector_scripts import UnapprovedScriptError
 
 
@@ -26,6 +27,10 @@ def safe_failure(exc: Exception, *, output: bool = False) -> str:
         return "an approved script version with a matching digest is required"
     if isinstance(exc, ValueError):
         return "collector configuration or response was invalid"
+    if isinstance(exc, TelegramChannelUnavailable):
+        return "selected Telegram session cannot access the channel"
+    if isinstance(exc, TelegramSessionBusy):
+        return "Telegram session is busy"
     if isinstance(exc, CollectorSessionError):
         return "collector session unavailable"
     if isinstance(exc, CollectorRuntimeError):

@@ -870,6 +870,42 @@ async def test_telegram_pool_auto_selects_free_session_and_pins_named_session(tm
         )
 
 
+@pytest.mark.parametrize("channel", ["1000000003", "-1001000000003"])
+@pytest.mark.parametrize("dry_run", [False, True])
+async def test_telegram_resolves_an_uncached_numeric_channel_on_first_run(tmp_path, channel, dry_run):
+    (tmp_path / "tg.session").touch()
+    channel_entity = SimpleNamespace(id=1000000003, username=None)
+    message = SimpleNamespace(
+        id=10, date=datetime.now(UTC), raw_text="",
+        document=SimpleNamespace(size=20, attributes=[SimpleNamespace(file_name="fixture.txt")]),
+    )
+
+    class NewlyJoinedChannelClient(_FakeTelethonClient):
+        async def get_entity(self, _target):
+            raise ValueError("Channel is missing from the local cache")
+
+        async def iter_dialogs(self):
+            yield SimpleNamespace(id=1000000003, entity=SimpleNamespace(id=1000000003))
+            yield SimpleNamespace(id=-1001000000003, entity=channel_entity)
+
+        async def iter_messages(self, entity, offset_date=None):
+            assert entity is channel_entity
+            async for item in super().iter_messages(entity, offset_date):
+                yield item
+
+        async def download_media(self, msg, file):
+            Path(file).write_text("", encoding="utf-8")
+            return await super().download_media(msg, file)
+
+    client = NewlyJoinedChannelClient([message])
+    collector = TelegramChannelCollector(lambda *_: client, _deployment_settings(tmp_path))
+    result = await collector.collect(
+        {"channel": channel, "api_id": 123, "api_hash": "fixture"}, {}, dry_run, scope=DEFAULT_SCOPE,
+    )
+    assert result.metrics["candidates"] == 1
+    assert client.downloaded == ([] if dry_run else [10])
+
+
 async def test_telegram_yields_session_lock_during_archive_extract_and_scan(tmp_path: Path, monkeypatch) -> None:
     import fcntl
     import os

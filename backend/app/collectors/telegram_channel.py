@@ -13,7 +13,19 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
-from telethon.errors import FloodWaitError, TimedOutError
+from telethon.errors import (
+    ChannelInvalidError,
+    ChannelPrivateError,
+    FloodWaitError,
+    InviteHashExpiredError,
+    InviteHashInvalidError,
+    PeerIdInvalidError,
+    TimedOutError,
+    UsernameInvalidError,
+    UsernameNotOccupiedError,
+)
+from telethon.tl.types import ChannelForbidden, ChatForbidden, PeerChannel
+from telethon.utils import get_peer_id, resolve_id
 
 from app.collectors.base import (
     CollectionScope,
@@ -36,10 +48,29 @@ _MAX_ARCHIVE_EXTRACTED_BYTES = 20 * 1024**3
 _MAX_ARCHIVE_MEMBERS = 50_000
 _ARCHIVE_WATCHDOG_POLL_SECONDS = 0.5
 _ARCHIVE_EXTRACT_TIMEOUT_SECONDS = 1800
+_CHANNEL_LOOKUP_TIMEOUT = 15.0
+_VALIDATION_LOCK_TIMEOUT = 2.0
+_VALIDATION_TIMEOUT = 20.0
+_CHANNEL_LOOKUP_ERRORS = (
+    ValueError, ChannelInvalidError, ChannelPrivateError, InviteHashExpiredError,
+    InviteHashInvalidError, PeerIdInvalidError, UsernameInvalidError, UsernameNotOccupiedError,
+)
 _TELETHON_DOWNLOAD_EVENTS = {
     "Got timeout while downloading file, retrying once": ProgressCode.TELEGRAM_RETRY,
     "Got two timeouts in a row while downloading file": ProgressCode.TELEGRAM_TIMEOUT,
 }
+
+
+class TelegramChannelUnavailable(CollectorSessionError):
+    """The selected Telegram session cannot resolve or access the channel."""
+
+
+class TelegramSessionBusy(CollectorSessionError):
+    """The Telegram session lock could not be acquired before validation timed out."""
+
+
+class _TelegramSessionUnauthorized(CollectorSessionError):
+    """The Telegram session needs to sign in again."""
 
 
 def channel_cutoff(
@@ -151,25 +182,32 @@ def _resolve_session_candidates(settings: Settings, session_name: str | None) ->
 
 
 @asynccontextmanager
-async def _acquire_session_lock(candidates: list[Path], *, poll_interval: float = 1.0) -> AsyncIterator[Path]:
+async def _acquire_session_lock(candidates: list[Path], *, timeout: float | None = None) -> AsyncIterator[Path]:
     """Acquire an exclusive flock on the first free Telegram session from the pool."""
     acquired_fd: int | None = None
     acquired_path: Path | None = None
     try:
-        while acquired_fd is None:
-            for cand in candidates:
-                lock_path = Path(f"{cand}.lock")
-                lock_path.parent.mkdir(parents=True, exist_ok=True)
-                fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
-                try:
-                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    acquired_fd = fd
-                    acquired_path = cand
-                    break
-                except BlockingIOError:
-                    os.close(fd)
-            if acquired_fd is None:
-                await asyncio.sleep(poll_interval)
+        try:
+            async with asyncio.timeout(timeout):
+                while acquired_fd is None:
+                    for cand in candidates:
+                        lock_path = Path(f"{cand}.lock")
+                        lock_path.parent.mkdir(parents=True, exist_ok=True)
+                        fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+                        try:
+                            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        except OSError as exc:
+                            os.close(fd)
+                            if not isinstance(exc, BlockingIOError):
+                                raise
+                        else:
+                            acquired_fd = fd
+                            acquired_path = cand
+                            break
+                    if acquired_fd is None:
+                        await asyncio.sleep(1.0)
+        except TimeoutError as exc:
+            raise TelegramSessionBusy("Telegram session is busy. Try again shortly.") from exc
         assert acquired_path is not None
         yield acquired_path
     finally:
@@ -178,6 +216,32 @@ async def _acquire_session_lock(candidates: list[Path], *, poll_interval: float 
                 fcntl.flock(acquired_fd, fcntl.LOCK_UN)
             finally:
                 os.close(acquired_fd)
+
+
+async def _resolve_channel(client: Any, channel: str) -> Any:
+    target: str | int | PeerChannel = channel
+    if channel.lstrip("-").isdigit():
+        target = int(channel)
+        peer_id, peer_type = resolve_id(target)
+        if target > 0 or peer_type is PeerChannel:
+            target = PeerChannel(peer_id)
+
+    try:
+        entity = await client.get_entity(target)
+    except _CHANNEL_LOOKUP_ERRORS:
+        pass
+    else:
+        if not isinstance(entity, (ChannelForbidden, ChatForbidden)):
+            return entity
+
+    if isinstance(target, PeerChannel):
+        channel_id = get_peer_id(target)
+        # With no folder filter, Telethon also enumerates archived dialogs and stores their entities.
+        async for dialog in client.iter_dialogs():
+            if dialog.id == channel_id and not isinstance(dialog.entity, ChannelForbidden):
+                return dialog.entity
+
+    raise TelegramChannelUnavailable("Telegram channel is unavailable to the selected session")
 
 
 class _TelegramProgressLogger(logging.Logger):
@@ -224,6 +288,65 @@ class TelegramChannelCollector:
         from telethon import TelegramClient
 
         return TelegramClient(session_path, api_id, api_hash, base_logger=progress_logger)
+
+    @asynccontextmanager
+    async def _open_channel(
+        self,
+        config: dict[str, Any],
+        scope: CollectionScope,
+        *,
+        lock_timeout: float | None = None,
+    ) -> AsyncIterator[tuple[Any, Any]]:
+        settings = self._settings or get_settings()
+        api_id = config.get("api_id") or settings.tg_api_id or os.environ.get("TG_API_ID")
+        api_hash = str(config.get("api_hash") or settings.tg_api_hash or os.environ.get("TG_API_HASH") or "").strip()
+        if not api_id or not api_hash:
+            raise CollectorSessionError("Telegram API credentials are required")
+        session_name = config.get("session_name")
+        if session_name is not None and not isinstance(session_name, str):
+            raise ValueError("session_name must be a string")
+        candidates = _resolve_session_candidates(settings, session_name)
+        channel = str(config.get("channel") or "@example_channel_1").strip()
+        failure: CollectorSessionError | None = None
+
+        await scope.report(ProgressCode.WAIT_TELEGRAM)
+        while candidates:
+            async with _acquire_session_lock(candidates, timeout=lock_timeout) as active_stem:
+                progress_logger = None
+                if self._client_factory is None:
+                    progress_logger = _TelegramProgressLogger(scope)
+                    client = self._default_client_factory(str(active_stem), int(api_id), api_hash, progress_logger)
+                else:
+                    client = self._client_factory(str(active_stem), int(api_id), api_hash)
+                try:
+                    try:
+                        async with asyncio.timeout(_CHANNEL_LOOKUP_TIMEOUT):
+                            await client.connect()
+                            if not await client.is_user_authorized():
+                                raise _TelegramSessionUnauthorized("Telegram session is not authorized")
+                            entity = await _resolve_channel(client, channel)
+                    except (TelegramChannelUnavailable, _TelegramSessionUnauthorized) as exc:
+                        if failure is None or isinstance(exc, TelegramChannelUnavailable):
+                            failure = exc
+                    else:
+                        yield client, entity
+                        return
+                finally:
+                    try:
+                        await client.disconnect()
+                    finally:
+                        if progress_logger is not None:
+                            await progress_logger.flush_reports()
+            candidates.remove(active_stem)
+
+        assert failure is not None
+        raise failure
+
+    async def verify_channel(self, config: dict[str, Any]) -> None:
+        """Resolve the saved binding without scanning channel messages or creating a run."""
+        async with asyncio.timeout(_VALIDATION_TIMEOUT):
+            async with self._open_channel(config, CollectionScope((), ()), lock_timeout=_VALIDATION_LOCK_TIMEOUT):
+                pass
 
     @staticmethod
     def doc_name(msg: Any) -> str:
@@ -411,16 +534,6 @@ class TelegramChannelCollector:
         scope: CollectionScope,
     ) -> CollectorResult:
         settings = self._settings or get_settings()
-        api_id_raw = config.get("api_id") or settings.tg_api_id or os.environ.get("TG_API_ID")
-        api_hash = str(config.get("api_hash") or settings.tg_api_hash or os.environ.get("TG_API_HASH") or "").strip()
-        if not api_id_raw or not api_hash:
-            raise CollectorSessionError("Telegram API credentials are required")
-        raw_session_name = config.get("session_name")
-        if raw_session_name is not None and not isinstance(raw_session_name, str):
-            raise ValueError("session_name must be a string")
-        session_candidates = _resolve_session_candidates(settings, raw_session_name)
-
-        channel = str(config.get("channel") or "@example_channel_1")
         hours = int(config.get("hours", 24))
         catch_up = bool(config.get("catch_up", True))
         max_days = int(config.get("max_catchup_days", 14))
@@ -452,32 +565,6 @@ class TelegramChannelCollector:
         oversized = 0
         downloaded = 0
         budget_reached = False
-        target: int | str = int(channel) if channel.lstrip("-").isdigit() else channel
-
-        def _make_client(session_stem: Path) -> tuple[Any, _TelegramProgressLogger | None]:
-            if self._client_factory is None:
-                plog = _TelegramProgressLogger(scope) if scope.on_progress is not None else None
-                return self._default_client_factory(str(session_stem), int(api_id_raw), api_hash, plog), plog
-            return self._client_factory(str(session_stem), int(api_id_raw), api_hash), None
-
-        @asynccontextmanager
-        async def _open_session() -> AsyncIterator[tuple[Any, Any]]:
-            await scope.report(ProgressCode.WAIT_TELEGRAM)
-            async with _acquire_session_lock(session_candidates) as active_stem:
-                client, plog = _make_client(active_stem)
-                try:
-                    await client.connect()
-                    if not await client.is_user_authorized():
-                        raise CollectorSessionError("Telegram session is not authorized")
-                    entity = await client.get_entity(target)
-                    yield client, entity
-                finally:
-                    try:
-                        await client.disconnect()
-                    finally:
-                        if plog is not None:
-                            await plog.flush_reports()
-
         pending_downloads: list[_PendingDownload] = []
         ch_id = ""
         label = ""
@@ -501,7 +588,9 @@ class TelegramChannelCollector:
             if active_client is None or active_entity is None:
                 session_stack = AsyncExitStack()
                 try:
-                    active_client, active_entity = await session_stack.enter_async_context(_open_session())
+                    active_client, active_entity = await session_stack.enter_async_context(
+                        self._open_channel(config, scope, lock_timeout=_VALIDATION_LOCK_TIMEOUT if dry_run else None),
+                    )
                 except BaseException:
                     await _release_session()
                     raise

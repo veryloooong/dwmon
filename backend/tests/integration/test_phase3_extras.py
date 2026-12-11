@@ -1,9 +1,11 @@
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from uuid import UUID
 
 import pytest
 from sqlalchemy import select
 
+from app.collectors.telegram_channel import TelegramChannelCollector
 from app.db.models import Account, Finding, User
 
 
@@ -356,7 +358,7 @@ async def test_sources_reject_non_list_exclude_filename_keywords(api_client, log
         json={
             "name": "good-tg-kw",
             "kind": "telegram_channel",
-            "enabled": True,
+            "enabled": False,
             "cron_expr": "0 5 * * *",
             "catch_up": True,
             "config": {"channel": "@example_channel_1", "exclude_filename_keywords": ["cookies", "token"]},
@@ -428,7 +430,7 @@ async def test_list_sources_redacts_config_for_non_admin_and_non_admin_api_keys(
         json={
             "name": "secret-config-source",
             "kind": "telegram_channel",
-            "enabled": True,
+            "enabled": False,
             "cron_expr": "0 5 * * *",
             "catch_up": True,
             "config": {
@@ -639,6 +641,12 @@ async def test_admin_telegram_sessions_interactive_login_rbac_and_redaction(api_
 
             return _Sent()
 
+        async def is_user_authorized(self):
+            return Path(self.session_path).name == "tg-sim2"
+
+        async def get_entity(self, _target):
+            return SimpleNamespace(id=1000000001, username="example_channel_1")
+
         async def sign_in(self, phone=None, code=None, *, phone_code_hash=None, password=None):
             if password is not None:
                 assert password == "Synthetic2faPass!"
@@ -649,13 +657,22 @@ async def test_admin_telegram_sessions_interactive_login_rbac_and_redaction(api_
         async def disconnect(self) -> None:
             return None
 
+    sessions_dir = tmp_path / "sessions"
     api_app.state.telegram_session_manager = TelegramSessionManager(
-        sessions_dir=tmp_path / "sessions",
+        sessions_dir=sessions_dir,
         default_session_name="tg",
         api_id=12345,
         api_hash="synthetic-api-hash",
         client_factory=lambda p, i, h: _FakeInteractiveClient(p, i, h),
     )
+    api_app.state.collector_registry.register(TelegramChannelCollector(
+        client_factory=_FakeInteractiveClient,
+        settings=api_app.state.settings.model_copy(update={
+            "tg_session_path": str(sessions_dir / "tg"),
+            "tg_api_id": 12345,
+            "tg_api_hash": "synthetic-api-hash",
+        }),
+    ))
 
     admin_h = await login_as("admin")
     analyst_h = await login_as("analyst")

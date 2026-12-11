@@ -13,13 +13,19 @@ from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Res
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.ext.asyncio import AsyncSession
+from telethon.errors import RPCError
 
 from app.api.bounded_upload import MAX_UPLOAD_REQUEST_BYTES, BoundedUploadRoute
 from app.api.deps import get_app_settings, get_cipher, get_session, require_roles
 from app.api.run_logs import RUN_LOG_ROLES, RUN_LOG_SCOPES, RunLogResponse, run_log_events
-from app.collectors.base import CollectorRegistry, validate_rg_pattern
+from app.collectors.base import CollectorRegistry, CollectorSessionError, validate_rg_pattern
 from app.collectors.manual_upload import ManualUploadCollector
 from app.collectors.rest_api import RestSourceConfig
+from app.collectors.telegram_channel import (
+    TelegramChannelCollector,
+    TelegramChannelUnavailable,
+    TelegramSessionBusy,
+)
 from app.config import Settings
 from app.db.models import AuditEvent, Source, User
 from app.db.source_runs import SourceAlreadyRunning, SourceRunSession, source_run_session
@@ -61,6 +67,7 @@ pipeline_router = APIRouter(prefix="/api/v1")
 oathnet_router = APIRouter(route_class=BoundedUploadRoute)
 HibpDailyLimit = Annotated[int, Field(strict=True, ge=1)]
 _MANUAL_UPLOAD_SOURCE = "manual-upload"
+_TELEGRAM_BINDING_KEYS = ("channel", "session_name", "api_id", "api_hash")
 _SOURCE_CONFIG_KEYS: dict[str, frozenset[str]] = {
     SourceKind.TELEGRAM_CHANNEL: frozenset({
         "api_hash", "api_id", "catch_up", "channel", "download_connections",
@@ -393,6 +400,22 @@ def _validate_collector_config(kind: str, config: dict[str, Any]) -> None:
         raise HTTPException(422, "REST source requires an HTTP(S) URL, records path, and valid field mappings") from exc
 
 
+async def _verify_telegram_binding(request: Request, config: dict[str, Any]) -> None:
+    collector = request.app.state.collector_registry.get(SourceKind.TELEGRAM_CHANNEL.value)
+    if not isinstance(collector, TelegramChannelCollector):
+        raise HTTPException(503, "Telegram channel validation is unavailable.")
+    try:
+        await collector.verify_channel(config)
+    except TelegramChannelUnavailable as exc:
+        raise HTTPException(422, "The selected Telegram session cannot access the channel. Check its ID and membership.") from exc
+    except TelegramSessionBusy as exc:
+        raise HTTPException(503, "Telegram session is busy. Try again shortly.") from exc
+    except (CollectorSessionError, ValueError) as exc:
+        raise HTTPException(422, "Telegram session unavailable. Check its sign-in and API settings.") from exc
+    except (OSError, RPCError) as exc:
+        raise HTTPException(503, "Telegram channel validation could not finish. Try again shortly.") from exc
+
+
 async def _validate_script_binding(
     session: AsyncSession, kind: str, config: dict[str, Any], actor: User, source_id: UUID,
 ) -> None:
@@ -447,6 +470,7 @@ async def list_sources(
 @pipeline_router.post("/sources", response_model=SourceOut, status_code=status.HTTP_201_CREATED)
 async def create_source(
     body: SourceCreateRequest,
+    request: Request,
     _user: User = Depends(require_roles(Role.ADMIN, scope="admin")),
     session: AsyncSession = Depends(get_session),
 ) -> SourceOut:
@@ -455,6 +479,8 @@ async def create_source(
     repo = SqlAlchemySourceRepository(session)
     if await repo.get_by_name(body.name) is not None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Source name already exists")
+    if body.kind == SourceKind.TELEGRAM_CHANNEL and body.enabled and body.config.get("channel"):
+        await _verify_telegram_binding(request, body.config)
     src = Source(
         name=body.name,
         kind=body.kind.value,
@@ -476,18 +502,29 @@ async def create_source(
 async def update_source(
     source_id: UUID,
     body: SourceUpdateRequest,
+    request: Request,
     _user: User = Depends(require_roles(Role.ADMIN, scope="admin")),
     session: AsyncSession = Depends(get_session),
 ) -> SourceOut:
     repo = SqlAlchemySourceRepository(session)
     editing_limit = "hibp_daily_limit" in body.model_fields_set
-    src = await repo.get_by_id(source_id, for_update=editing_limit)
+    src = await repo.get_by_id(source_id, for_update=editing_limit or body.config is not None or body.enabled is not None)
     if src is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Source not found")
     if src.kind == "secretline":
         raise HTTPException(422, "Legacy Secretline sources are retired")
     if body.enabled is True and src.kind not in SourceKind:
         raise HTTPException(422, f"No collector is registered for {src.kind!r}")
+    config = src.config
+    if body.config is not None:
+        _validate_collector_keys(src.kind, body.config)
+        config = _restore_redacted_config(body.config, src.config)
+        _validate_collector_config(src.kind, config)
+    enabled = src.enabled if body.enabled is None else body.enabled
+    if src.kind == SourceKind.TELEGRAM_CHANNEL and enabled and config.get("channel"):
+        if not src.enabled or any(config.get(key) != src.config.get(key) for key in _TELEGRAM_BINDING_KEYS):
+            await _verify_telegram_binding(request, config)
+
     diff: dict[str, Any] = {}
     if body.enabled is not None and body.enabled != src.enabled:
         diff["enabled"] = {"from": src.enabled, "to": body.enabled}
@@ -506,17 +543,13 @@ async def update_source(
         else:
             quota_state["limit"] = body.hibp_daily_limit
         src.quota_state = quota_state
-    if body.config is not None:
-        _validate_collector_keys(src.kind, body.config)
-        config = _restore_redacted_config(body.config, src.config)
-        _validate_collector_config(src.kind, config)
-        if config != src.config:
-            await _validate_script_binding(session, src.kind, config, _user, src.id)
-            diff["config"] = {
-                "from": _redact_sensitive_config(src.config),
-                "to": _redact_sensitive_config(config),
-            }
-            src.config = config
+    if config != src.config:
+        await _validate_script_binding(session, src.kind, config, _user, src.id)
+        diff["config"] = {
+            "from": _redact_sensitive_config(src.config),
+            "to": _redact_sensitive_config(config),
+        }
+        src.config = config
     if body.enabled is True and src.kind == SourceKind.SCRIPTED.value:
         try:
             await approved_script(session, ScriptBinding.model_validate(src.config))

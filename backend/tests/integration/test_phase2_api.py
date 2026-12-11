@@ -1,3 +1,4 @@
+import fcntl
 import json
 from dataclasses import replace
 from hashlib import sha256
@@ -8,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 from cryptography.fernet import Fernet
 from httpx import ASGITransport, AsyncClient, MockTransport, Response
+from telethon.tl.types import PeerChannel
 
 from app.collectors.telegram_channel import TelegramChannelCollector
 from app.config import Settings
@@ -40,6 +42,7 @@ async def phase2_client(tmp_path: Path, monkeypatch):
         await conn.run_sync(Base.metadata.create_all)
 
     (tmp_path / "tg.session").write_bytes(b"sqlite")
+    (tmp_path / "tg2.session").write_bytes(b"sqlite")
     settings = Settings(
         database_url="sqlite+aiosqlite:///:memory:",
         dwmon_encryption_key=Fernet.generate_key().decode(),
@@ -54,14 +57,25 @@ async def phase2_client(tmp_path: Path, monkeypatch):
     app = create_app(settings=settings, session_factory=factory, redis_client=fake_redis)
 
     class _FakeTgClient:
+        def __init__(self, session_name):
+            self.session_name = session_name
+
         async def connect(self) -> None:
             return None
 
         async def is_user_authorized(self) -> bool:
             return True
 
-        async def get_entity(self, _target):
+        async def get_entity(self, target):
+            if target == "@missing_fixture" or (target == "@tg2_fixture" and self.session_name != "tg2"):
+                raise ValueError("Fixture channel is inaccessible")
+            if isinstance(target, PeerChannel):
+                raise ValueError("Channel is missing from the local cache")
             return SimpleNamespace(id=1000000001, username="example_channel_1")
+
+        async def iter_dialogs(self):
+            if self.session_name == "tg2":
+                yield SimpleNamespace(id=-1001000000001, entity=SimpleNamespace(id=1000000001, username=None))
 
         async def iter_messages(self, _entity, offset_date=None):
             if False:
@@ -71,7 +85,7 @@ async def phase2_client(tmp_path: Path, monkeypatch):
             return None
 
     app.state.collector_registry.register(
-        TelegramChannelCollector(client_factory=lambda _s, _i, _h: _FakeTgClient(), settings=settings)
+        TelegramChannelCollector(client_factory=lambda s, _i, _h: _FakeTgClient(Path(s).name), settings=settings)
     )
 
     async with factory() as session:
@@ -93,6 +107,79 @@ async def phase2_client(tmp_path: Path, monkeypatch):
             yield client, fake_redis
     finally:
         await engine.dispose()
+
+
+@pytest.mark.parametrize("channel", ["@tg2_fixture", "1000000001"])
+@pytest.mark.parametrize(("session_name", "status"), [("auto", 201), ("tg", 422), ("tg2", 201)])
+async def test_source_creation_checks_channel_access_on_the_selected_session(phase2_client, channel, session_name, status):
+    client, _ = phase2_client
+    login = await client.post("/api/v1/auth/login", json={"username": "admin", "password": "AdminPass123!"})
+    headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+    created = await client.post("/api/v1/sources", json={
+        "name": "session-check", "kind": "telegram_channel",
+        "config": {"channel": channel, "session_name": session_name},
+    }, headers=headers)
+    assert created.status_code == status
+    if status == 201:
+        assert (await client.get("/api/v1/runs", headers=headers)).json()["total"] == 0
+        preview = await client.post(f"/api/v1/sources/{created.json()['id']}/test", headers=headers)
+        assert preview.json()["status"] == "succeeded"
+    else:
+        assert "channel" in created.json()["detail"].lower()
+        assert (await client.get("/api/v1/sources", headers=headers)).json() == []
+
+
+async def test_source_update_checks_channel_binding_before_enabling_or_switching(phase2_client):
+    client, _ = phase2_client
+    login = await client.post("/api/v1/auth/login", json={"username": "admin", "password": "AdminPass123!"})
+    headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+    payload = {"channel": "@tg2_fixture", "session_name": "tg"}
+    created = await client.post("/api/v1/sources", json={
+        "name": "binding-check", "kind": "telegram_channel", "enabled": False, "config": payload,
+    }, headers=headers)
+    assert created.status_code == 201
+    path = f"/api/v1/sources/{created.json()['id']}"
+    assert (await client.patch(path, json={"enabled": True}, headers=headers)).status_code == 422
+    updated = await client.patch(path, json={
+        "enabled": True, "config": {**payload, "session_name": "tg2"},
+    }, headers=headers)
+    assert updated.status_code == 200
+    assert (await client.patch(path, json={"config": payload}, headers=headers)).status_code == 422
+    assert (await client.patch(path, json={
+        "config": {"channel": "@missing_fixture", "session_name": "tg2"},
+    }, headers=headers)).status_code == 422
+    (saved,) = (await client.get("/api/v1/sources", headers=headers)).json()
+    assert saved["enabled"] is True
+    assert saved["config"] == {**payload, "session_name": "tg2"}
+
+
+async def test_dry_run_explains_missing_telegram_channel_access(phase2_client):
+    client, _ = phase2_client
+    login = await client.post("/api/v1/auth/login", json={"username": "admin", "password": "AdminPass123!"})
+    headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+    created = await client.post("/api/v1/sources", json={
+        "name": "unavailable-channel", "kind": "telegram_channel", "enabled": False,
+        "config": {"channel": "@missing_fixture", "session_name": "tg2"},
+    }, headers=headers)
+    preview = await client.post(f"/api/v1/sources/{created.json()['id']}/test", headers=headers)
+    assert preview.status_code == 200
+    assert preview.json()["status"] == "failed"
+    assert "cannot access the channel" in preview.json()["error_summary"]
+
+
+async def test_source_creation_returns_a_retryable_error_for_a_busy_session(phase2_client, tmp_path, monkeypatch):
+    monkeypatch.setattr("app.collectors.telegram_channel._VALIDATION_LOCK_TIMEOUT", 0.01, raising=False)
+    client, _ = phase2_client
+    login = await client.post("/api/v1/auth/login", json={"username": "admin", "password": "AdminPass123!"})
+    headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+    with (tmp_path / "tg2.lock").open("wb") as held_lock:
+        fcntl.flock(held_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        created = await client.post("/api/v1/sources", json={
+            "name": "busy-session", "kind": "telegram_channel",
+            "config": {"channel": "@tg2_fixture", "session_name": "tg2"},
+        }, headers=headers)
+    assert created.status_code == 503
+    assert "busy" in created.json()["detail"].lower()
 
 
 async def test_sources_runs_notifications_and_oathnet_upload(phase2_client) -> None:
