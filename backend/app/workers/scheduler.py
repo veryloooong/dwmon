@@ -49,16 +49,9 @@ def scheduled_slot_id(
     catch_up: bool = True,
     queue_name: str | None = None,
 ) -> str:
-    """Deterministic job_id for a due cron window to prevent duplicate enqueue on 60s ticks."""
-    last_raw = checkpoint.get("last_run")
-    if catch_up and last_raw:
-        try:
-            last_dt = datetime.strptime(str(last_raw)[:19], "%Y-%m-%d %H:%M:%S").replace(tzinfo=UTC)
-            slot_dt = croniter(cron_expr, last_dt).get_next(datetime)
-        except ValueError:
-            slot_dt = croniter(cron_expr, now).get_prev(datetime)
-    else:
-        slot_dt = croniter(cron_expr, now).get_prev(datetime)
+    """Deterministic job_id for the current cron fire window to dedupe 60s ticks without freezing across slots."""
+    del checkpoint, catch_up
+    slot_dt = croniter(cron_expr, now + timedelta(microseconds=1)).get_prev(datetime)
     if slot_dt.tzinfo is None:
         slot_dt = slot_dt.replace(tzinfo=UTC)
     suffix = f":{queue_name}" if queue_name else ""

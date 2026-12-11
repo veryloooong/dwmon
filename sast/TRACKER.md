@@ -99,7 +99,7 @@ No SQL injection, no XSS sink, no XXE/SSTI/GraphQL, no hardcoded secret, no miss
 
 ### High
 
-- [ ] **D-01** — Deterministic `sched:` job id freezes a `catch_up` source for up to 24 h when a run does not advance `checkpoint.last_run` — silent monitoring gap.
+- [x] **D-01** — Deterministic `sched:` job id freezes a `catch_up` source for up to 24 h when a run does not advance `checkpoint.last_run` — Fixed (`scheduled_slot_id` derives slot from `croniter(cron_expr, now + 1us).get_prev()` instead of `checkpoint.last_run`).
 - [ ] **D-02** — Telegram archive handling has no cumulative byte budget, no extracted-size cap, no member cap, and no time budget during extraction (`max_gb` is per-file, `max_run_minutes` is checked between messages).
 
 ### Medium

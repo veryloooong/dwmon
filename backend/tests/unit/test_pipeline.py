@@ -285,6 +285,48 @@ async def test_scheduler_tick_skips_manual_upload_and_uses_deterministic_job_id(
     assert job_id_1 == job_id_2
 
 
+async def test_scheduler_advances_slot_id_when_last_run_does_not_advance() -> None:
+    """Regression for D-01: a catch_up source whose last_run did not advance must not freeze across cron slots."""
+    from app.domain.enums import SourceKind
+    from app.workers.scheduler import tick_once
+
+    engine, factory = create_engine_and_sessionmaker("sqlite+aiosqlite:///:memory:")
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+
+    async with factory() as session:
+        repo = SqlAlchemySourceRepository(session)
+        src = await repo.create(
+            Source(
+                name="hourly-catchup-telegram",
+                kind=SourceKind.TELEGRAM_CHANNEL.value,
+                enabled=True,
+                cron_expr="0 * * * *",
+                catch_up=True,
+                config={},
+                checkpoint={"last_run": "2026-12-11 04:00:00"},
+            )
+        )
+        await session.commit()
+
+    pool = _FakeArqPool()
+    # 05:00 slot fires; second tick at 05:01 deduplicates within the same slot.
+    assert await tick_once(factory, pool, now=datetime(2026, 12, 11, 5, 0, 0, tzinfo=UTC)) == 1
+    assert await tick_once(factory, pool, now=datetime(2026, 12, 11, 5, 1, 0, tzinfo=UTC)) == 0
+    assert await tick_once(factory, pool, now=datetime(2026, 12, 11, 5, 59, 59, 999999, tzinfo=UTC)) == 0
+
+    # Run ended without advancing checkpoint.last_run (e.g. Telegram max_run_minutes or ingest_errors).
+    # Next scheduled cron window at 06:00 MUST get a new slot job_id and enqueue immediately.
+    assert await tick_once(factory, pool, now=datetime(2026, 12, 11, 6, 0, 0, tzinfo=UTC)) == 1
+    assert await tick_once(factory, pool, now=datetime(2026, 12, 11, 6, 1, 0, tzinfo=UTC)) == 0
+    await engine.dispose()
+
+    slot_05 = pool.calls[0]["kwargs"]["_job_id"]
+    slot_06 = pool.calls[3]["kwargs"]["_job_id"]
+    assert slot_05 == f"sched:{src.id}:{int(datetime(2026, 12, 11, 5, 0, 0, tzinfo=UTC).timestamp())}:dwmon:jobs"
+    assert slot_06 == f"sched:{src.id}:{int(datetime(2026, 12, 11, 6, 0, 0, tzinfo=UTC).timestamp())}:dwmon:jobs"
+
+
 async def test_retention_applies_private_permissions_at_size_limit(db_session, tmp_path):
     from stat import S_IMODE
 
