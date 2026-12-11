@@ -113,13 +113,16 @@ def test_classify_identity_and_exclusions() -> None:
     )
 
 
-def test_exclusion_match_with_exhausted_budget_keeps_the_observation(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_exclusion_match_with_exhausted_budget_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(classifiers, "_EXCLUSION_MATCH_TIMEOUT_SECONDS", 0.0, raising=False)
 
-    assert matches_scope_target("identity.monitored.example", "alice", DEFAULT_COMPANY_DOMAINS, ("alice",))
+    assert is_excluded_match("identity.monitored.example", "alice", ("alice",)) is True
+    assert not matches_scope_target("identity.monitored.example", "alice", DEFAULT_COMPANY_DOMAINS, ("alice",))
 
 
-def test_exclusion_searches_share_the_observation_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_exclusion_searches_share_the_observation_budget_and_fail_closed_on_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     now = 0.0
     real_compile = classifiers.regex.compile
 
@@ -136,7 +139,7 @@ def test_exclusion_searches_share_the_observation_budget(monkeypatch: pytest.Mon
     monkeypatch.setattr(classifiers, "monotonic", lambda: now, raising=False)
     monkeypatch.setattr(classifiers.regex, "compile", compile_pattern)
 
-    assert not is_excluded_match("example.com", "alice", ("internal", "alice"))
+    assert is_excluded_match("example.com", "alice", ("internal", "alice")) is True
     assert now == pytest.approx(0.005)
 
 

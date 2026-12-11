@@ -23,6 +23,7 @@ from app.collectors.rest_api import RestSourceConfig
 from app.config import Settings
 from app.db.models import AuditEvent, Source, User
 from app.db.source_runs import SourceAlreadyRunning, SourceRunSession, source_run_session
+from app.domain.classifiers import validate_bounded_regex
 from app.domain.enums import Role, RunStatus, SourceKind, StageStatus
 from app.enrichers.hibp import HibpRangeEnricher
 from app.pipeline.runner import PipelineRunner, UnsupportedSourceKind
@@ -107,6 +108,16 @@ def _validate_source_config(v: dict[str, Any] | None) -> dict[str, Any] | None:
             validate_session_name(cleaned_sname)
     if "rg_pattern" in v and v["rg_pattern"] is not None:
         validate_rg_pattern(v["rg_pattern"])
+    if "skip_if_regex" in v and v["skip_if_regex"] is not None:
+        raw_skip = v["skip_if_regex"]
+        if not isinstance(raw_skip, str):
+            raise ValueError("config.skip_if_regex must be a string")
+        if raw_skip.strip():
+            validate_bounded_regex(raw_skip, field_name="config.skip_if_regex")
+    if "pagination" in v and isinstance(v["pagination"], dict):
+        max_pages = v["pagination"].get("max_pages")
+        if max_pages is not None and (isinstance(max_pages, bool) or not isinstance(max_pages, int) or not (1 <= max_pages <= 100)):
+            raise ValueError("config.pagination.max_pages must be an integer between 1 and 100")
     if "base_url" in v and v["base_url"] is not None and str(v["base_url"]).strip():
         validate_outbound_url_syntax(str(v["base_url"]))
     return v

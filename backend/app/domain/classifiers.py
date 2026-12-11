@@ -1,12 +1,20 @@
 import hashlib
+import logging
 import re
 from collections.abc import Iterable
 from datetime import date
 from time import monotonic
+from typing import Any
 
 import regex
 
 from app.domain.enums import IdentityClass, PasswordStatus, Severity
+
+_logger = logging.getLogger(__name__)
+_BOUNDED_REGEX_FLAGS = regex.IGNORECASE | regex.VERSION0
+_MAX_BOUNDED_REGEX_LEN = 256
+_REGEX_CACHE: dict[tuple[int, str], Any] = {}
+_REGEX_CACHE_MAX = 512
 
 DEFAULT_COMPANY_DOMAINS: tuple[str, ...] = (
     "monitored.example",
@@ -87,33 +95,95 @@ def password_sha256_prefix(password: str) -> str | None:
     return hashlib.sha256(password.encode("utf-8")).hexdigest()[:16]
 
 
+def _compile_bounded(pattern: str) -> Any:
+    compile_fn = regex.compile
+    cache_key = (id(compile_fn), pattern)
+    compiled = _REGEX_CACHE.get(cache_key)
+    if compiled is None:
+        compiled = compile_fn(pattern, _BOUNDED_REGEX_FLAGS)
+        if len(_REGEX_CACHE) >= _REGEX_CACHE_MAX:
+            _REGEX_CACHE.clear()
+        _REGEX_CACHE[cache_key] = compiled
+    return compiled
+
+
+def validate_bounded_regex(
+    pattern: object,
+    *,
+    field_name: str = "pattern",
+    max_length: int = _MAX_BOUNDED_REGEX_LEN,
+) -> str:
+    """Validate regex syntax with the same `regex` engine used at match time."""
+    if not isinstance(pattern, str) or not pattern.strip():
+        raise ValueError(f"{field_name} must be a non-empty string")
+    cleaned = pattern.strip()
+    if len(cleaned) > max_length:
+        raise ValueError(f"{field_name} exceeds {max_length} characters")
+    try:
+        regex.compile(cleaned, _BOUNDED_REGEX_FLAGS)
+    except regex.error as exc:
+        raise ValueError(f"Invalid {field_name} regex {cleaned!r}: {exc}") from exc
+    return cleaned
+
+
+def bounded_regex_search(
+    pattern: str,
+    texts: Iterable[str],
+    *,
+    timeout_seconds: float = _EXCLUSION_MATCH_TIMEOUT_SECONDS,
+) -> bool:
+    """Search one pattern across texts within a time budget, failing closed (True) on timeout."""
+    deadline = monotonic() + timeout_seconds
+    try:
+        compiled = _compile_bounded(pattern)
+    except regex.error:
+        _logger.warning("Skipping uncompilable bounded regex pattern during match")
+        return True
+    for text in texts:
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            _logger.warning("Bounded regex budget exhausted; failing closed")
+            return True
+        try:
+            if compiled.search(text, timeout=remaining) is not None:
+                return True
+        except TimeoutError:
+            _logger.warning("Bounded regex timed out; failing closed")
+            return True
+    return False
+
+
 def is_excluded_match(
     domain: str,
     username: str,
     exclusion_patterns: Iterable[str] = DEFAULT_EXCLUSION_PATTERNS,
 ) -> bool:
-    """Search all exclusion rules for both fields within one observation budget."""
+    """Search all exclusion rules for both fields within one observation budget (fail-closed on timeout)."""
     deadline = monotonic() + _EXCLUSION_MATCH_TIMEOUT_SECONDS
     seen: set[str] = set()
     for pattern in exclusion_patterns:
-        if monotonic() >= deadline:
-            break
         if pattern in seen:
             continue
         seen.add(pattern)
+        if monotonic() >= deadline:
+            _logger.warning("Exclusion regex budget exhausted before checking all rules; failing closed")
+            return True
         try:
-            compiled = regex.compile(pattern, regex.IGNORECASE | regex.VERSION0)
+            compiled = _compile_bounded(pattern)
         except regex.error:
+            _logger.warning("Skipping uncompilable legacy exclusion pattern")
             continue
         for value in (domain, username):
             remaining = deadline - monotonic()
             if remaining <= 0:
-                return False
+                _logger.warning("Exclusion regex budget exhausted mid-observation; failing closed")
+                return True
             try:
                 if compiled.search(value, timeout=remaining) is not None:
                     return True
             except TimeoutError:
-                continue
+                _logger.warning("Exclusion regex timed out; failing closed")
+                return True
     return False
 
 

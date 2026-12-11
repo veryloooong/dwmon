@@ -197,6 +197,40 @@ async def test_sources_reject_invalid_cron_expressions(api_client, login_as):
     )
     assert bad_create.status_code == 422
 
+
+async def test_web_bs4_validates_skip_if_regex_and_pagination_max_pages(api_client, login_as):
+    """Regression for D-06: skip_if_regex and pagination.max_pages must be validated on write."""
+    admin = await login_as("admin")
+    base = {
+        "base_url": "https://board.example.invalid/list",
+        "item_selector": ".card",
+        "fields": {"lines": "pre"},
+    }
+    for bad_extra in (
+        {"skip_if_regex": "[unclosed"},
+        {"skip_if_regex": "a" * 300},
+        {"pagination": {"param": "page", "max_pages": 0}},
+        {"pagination": {"param": "page", "max_pages": 101}},
+        {"pagination": {"param": "page", "max_pages": True}},
+    ):
+        resp = await api_client.post(
+            "/api/v1/sources",
+            headers=admin,
+            json={"name": "bad-web-bs4", "kind": "web_bs4", "config": {**base, **bad_extra}},
+        )
+        assert resp.status_code == 422
+
+    ok = await api_client.post(
+        "/api/v1/sources",
+        headers=admin,
+        json={
+            "name": "good-web-bs4",
+            "kind": "web_bs4",
+            "config": {**base, "skip_if_regex": r"\[vip\]", "pagination": {"param": "page", "max_pages": 10}},
+        },
+    )
+    assert ok.status_code == 201
+
     good = await api_client.post(
         "/api/v1/sources",
         headers=admin,

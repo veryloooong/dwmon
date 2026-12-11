@@ -1,4 +1,4 @@
-import re
+import asyncio
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlencode, urljoin
@@ -7,8 +7,11 @@ import httpx
 from bs4 import BeautifulSoup
 
 from app.collectors.base import CollectionScope, CollectorResult, RawObservation, parse_ulp_line
+from app.domain.classifiers import bounded_regex_search, validate_bounded_regex
 from app.domain.run_logs import ProgressCode
 from app.security.ssrf import make_pinned_async_client, validate_outbound_url_syntax
+
+_MAX_PAGES_CAP = 100
 
 
 class WebBs4Collector:
@@ -48,10 +51,15 @@ class WebBs4Collector:
         base_url = str(config["base_url"])
         pagination = config.get("pagination") or {}
         param = str(pagination.get("param", "page"))
-        max_pages = int(pagination.get("max_pages", 1))
+        max_pages = max(1, min(_MAX_PAGES_CAP, int(pagination.get("max_pages", 1))))
         item_selector = str(config["item_selector"])
         fields: dict[str, str] = dict(config.get("fields") or {})
-        skip_rx = re.compile(config["skip_if_regex"], re.IGNORECASE) if config.get("skip_if_regex") else None
+        raw_skip = config.get("skip_if_regex")
+        skip_pattern = (
+            validate_bounded_regex(raw_skip, field_name="config.skip_if_regex")
+            if isinstance(raw_skip, str) and raw_skip.strip()
+            else None
+        )
         source_label = str(config.get("source_label") or f"WebBS4: {base_url}")
         headers = dict(config.get("headers") or {})
 
@@ -75,8 +83,10 @@ class WebBs4Collector:
             for card in cards:
                 title = self._extract_field(card, fields["title"]) if "title" in fields else ""
                 item_id = self._extract_field(card, fields["id"]) if "id" in fields else title
-                if skip_rx and (skip_rx.search(title) or skip_rx.search(card.get_text(" ", strip=True))):
-                    continue
+                if skip_pattern is not None:
+                    card_text = card.get_text(" ", strip=True)
+                    if await asyncio.to_thread(bounded_regex_search, skip_pattern, (title, card_text)):
+                        continue
                 if item_id and item_id in seen_ids:
                     continue
 

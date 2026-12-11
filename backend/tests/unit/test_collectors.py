@@ -1058,3 +1058,53 @@ def test_telegram_archive_scan_batches_rg_into_single_call(
     assert rg_targets[0].is_dir() or True  # Temp dir removed by now; single call on ext_dir confirmed
     assert sorted(o.username for o in obs) == ["alice@monitored.example", "carol@monitored.example"]
     assert not archive.exists()
+
+
+async def test_web_bs4_bounds_skip_if_regex_and_caps_max_pages(monkeypatch: pytest.MonkeyPatch) -> None:
+    from threading import get_ident
+
+    import httpx
+
+    from app.collectors import web_bs4 as web_bs4_mod
+    from app.collectors.web_bs4 import WebBs4Collector
+
+    # 1. ReDoS skip_if_regex must be bounded off-loop and fail closed (skip card) instead of hanging.
+    loop_thread = get_ident()
+    match_threads: list[int] = []
+    real_bounded = web_bs4_mod.bounded_regex_search
+
+    def _recording_search(pattern: str, texts, **kwargs) -> bool:
+        match_threads.append(get_ident())
+        return real_bounded(pattern, texts, **kwargs)
+
+    monkeypatch.setattr(web_bs4_mod, "bounded_regex_search", _recording_search)
+
+    evil_title = "a" * 80 + "!"
+    html = (
+        f"<div class='card'><h3>{evil_title}</h3>"
+        "<pre>portal.monitored.example:alice@monitored.example:StrongPass123</pre></div>"
+    )
+    pages_fetched: list[int] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        pages_fetched.append(1)
+        return httpx.Response(200, text=html)
+
+    transport = httpx.MockTransport(_handler)
+    async with httpx.AsyncClient(transport=transport) as client:
+        collector = WebBs4Collector(client=client)
+        res = await collector.collect(
+            config={
+                "base_url": "https://board.example.invalid/list",
+                "item_selector": ".card",
+                "fields": {"title": "h3", "lines": "pre"},
+                "skip_if_regex": r"(a+)+$",
+                "pagination": {"param": "page", "max_pages": 500},
+            },
+            checkpoint={},
+            dry_run=True,
+            scope=DEFAULT_SCOPE,
+        )
+    assert match_threads and all(tid != loop_thread for tid in match_threads)
+    assert res.observations == []
+    assert len(pages_fetched) <= 100

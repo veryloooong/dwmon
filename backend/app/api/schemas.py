@@ -1,10 +1,10 @@
-import re
 from datetime import UTC, date, datetime
 from typing import Any
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from app.domain.classifiers import validate_bounded_regex
 from app.domain.enums import Role, Severity, VerificationStatus
 from app.security.ssrf import validate_outbound_url_syntax
 from app.services.auth_service import ALLOWED_API_KEY_SCOPES
@@ -194,18 +194,7 @@ class ScopeSettingsUpdateRequest(BaseModel):
     def validate_exclusion_patterns(cls, v: list[str] | None) -> list[str] | None:
         if v is None:
             return None
-        cleaned: list[str] = []
-        for pattern in v:
-            if not isinstance(pattern, str) or not pattern.strip():
-                raise ValueError("exclusion_patterns entries must be non-empty strings")
-            p = pattern.strip()
-            if len(p) > 256:
-                raise ValueError("exclusion_patterns entry exceeds 256 characters")
-            try:
-                re.compile(p, re.I)
-            except re.error as exc:
-                raise ValueError(f"Invalid exclusion regex {p!r}: {exc}") from exc
-            cleaned.append(p)
+        cleaned = [validate_bounded_regex(pattern, field_name="exclusion_patterns") for pattern in v]
         return list(dict.fromkeys(cleaned))
 
     @field_validator("output_settings")
