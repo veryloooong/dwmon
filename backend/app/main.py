@@ -75,6 +75,7 @@ def create_app(
     )
     app.state.collector_registry = build_default_registry(cfg, session_factory)
     app.state.telegram_session_manager = tg_manager
+    app.state.active_manual_runs = {}
     app.include_router(router)
     app.include_router(pipeline_router)
     app.include_router(script_router)

@@ -236,6 +236,9 @@ async def test_get_run_detail_and_cancel_active_run_prevents_overwrite(tmp_path)
                 forbidden = await client.post(f"/api/v1/runs/{run_id}/cancel", headers=analyst_h)
                 assert forbidden.status_code == 403
 
+                rerun = await client.post(f"/api/v1/sources/{source.id}/run", headers=admin_h)
+                assert rerun.status_code == 409
+
                 cancelled = await client.post(f"/api/v1/runs/{run_id}/cancel", headers=admin_h)
                 assert cancelled.status_code == 200
                 body = cancelled.json()
@@ -245,8 +248,6 @@ async def test_get_run_detail_and_cancel_active_run_prevents_overwrite(tmp_path)
 
                 again = await client.post(f"/api/v1/runs/{run_id}/cancel", headers=admin_h)
                 assert again.status_code == 409
-                rerun = await client.post(f"/api/v1/sources/{source.id}/run", headers=admin_h)
-                assert rerun.status_code == 409
             finally:
                 release.set()
                 await asyncio.wait_for(running, timeout=5)
@@ -406,5 +407,197 @@ async def test_cancel_run_signals_arq_abort_for_worker_job(tmp_path):
                 await asyncio.wait_for(running, timeout=5)
 
             assert f"dwmon:run:job:{run_id}" not in fake_redis.kv
+    finally:
+        await engine.dispose()
+
+
+async def test_cancel_during_ingest_rolls_back_findings_skips_output_and_preserves_cancelled(tmp_path):
+    """Regression for D-05: cancel during INGEST must rollback findings, skip OUTPUT, and keep CANCELLED."""
+    from pathlib import Path
+
+    from sqlalchemy import select
+
+    from app.collectors.base import RawObservation
+    from app.db.models import Finding, Notification, PipelineRun
+    from app.pipeline.runner import PipelineRunner
+    from app.repositories.sqlalchemy import (
+        SqlAlchemyAccountRepository,
+        SqlAlchemyArtifactRepository,
+        SqlAlchemyFindingRepository,
+        SqlAlchemyNotificationRepository,
+        SqlAlchemyRunLogRepository,
+        SqlAlchemyRunRepository,
+        SqlAlchemyScopeRepository,
+        SqlAlchemySourceRepository,
+    )
+    from app.services.notification_service import NotificationService
+    from app.services.retention_service import ArtifactRetentionService
+
+    entered_ingest = asyncio.Event()
+    resume_ingest = asyncio.Event()
+    published: list[str] = []
+
+    class _ObsCollector:
+        kind = "telegram_channel"
+
+        async def collect(self, config, checkpoint, dry_run=False, *, scope=None):
+            return CollectorResult(
+                observations=[
+                    RawObservation(
+                        domain="portal.monitored.example",
+                        login_host="portal.monitored.example",
+                        username="alice@monitored.example",
+                        password="StrongPassword123!",
+                        source_label="Telegram: channel drop",
+                    )
+                ],
+                updated_checkpoint={"last_run": "2030-01-01 00:00:00"},
+            )
+
+    class _PausingHibp:
+        async def lookup_password(self, *_args, **_kwargs):
+            entered_ingest.set()
+            await resume_ingest.wait()
+            return 10
+
+    class _SpyPublisher:
+        async def publish_finding(self, event_type, _dto, _settings):
+            published.append(event_type)
+
+        async def publish_run(self, _dto, _settings):
+            published.append("run")
+
+    settings = Settings(
+        _env_file=None,
+        database_url=f"sqlite+aiosqlite:///{tmp_path / 'cancel-ingest.db'}",
+        dwmon_encryption_key=Fernet.generate_key().decode(),
+        dwmon_jwt_secret=token_hex(32),
+        artifact_dir=str(tmp_path / "artifacts"),
+    )
+    import sqlite3
+
+    db_file = tmp_path / "cancel-ingest.db"
+    engine, factory = create_engine_and_sessionmaker(settings.database_url)
+    try:
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        with sqlite3.connect(db_file) as raw_conn:
+            raw_conn.execute("PRAGMA journal_mode=WAL")
+        async with factory() as session:
+            admin = User(username="cancel-ingest-admin", role=Role.ADMIN.value, password_hash="unused")
+            source = Source(name="cancel-ingest-src", kind="telegram_channel")
+            session.add_all(
+                [
+                    admin,
+                    source,
+                    ScopeRule(company_domains=["monitored.example"], output_settings={"redis_streams_enabled": True}),
+                ]
+            )
+            await session.commit()
+
+        app = create_app(settings=settings, session_factory=factory, redis_client=object())
+        app.state.collector_registry.register(_ObsCollector())
+        token = app.state.jwt_provider.create_access_token(str(admin.id), admin.username, Role.ADMIN)
+
+        async def _run_pipeline():
+            async with factory() as session:
+                runner = PipelineRunner(
+                    session=session,
+                    registry=app.state.collector_registry,
+                    sources=SqlAlchemySourceRepository(session),
+                    runs=SqlAlchemyRunRepository(session),
+                    accounts=SqlAlchemyAccountRepository(session),
+                    findings=SqlAlchemyFindingRepository(session),
+                    scope_repo=SqlAlchemyScopeRepository(session),
+                    retention=ArtifactRetentionService(
+                        session, SqlAlchemyArtifactRepository(session), Path(settings.artifact_dir), cipher=app.state.cipher
+                    ),
+                    notifications=NotificationService(session, SqlAlchemyNotificationRepository(session)),
+                    publisher=_SpyPublisher(),
+                    cipher=app.state.cipher,
+                    hibp=_PausingHibp(),
+                    run_logs=SqlAlchemyRunLogRepository(factory),
+                )
+                return await runner.run_source(source.id, trigger="scheduled", report_progress=True)
+
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test", headers={"Authorization": f"Bearer {token}"}
+        ) as client:
+            task = asyncio.create_task(_run_pipeline())
+            try:
+                await asyncio.wait_for(entered_ingest.wait(), timeout=5)
+                (run_item,) = (await client.get("/api/v1/runs", params={"source_id": str(source.id)})).json()["items"]
+                cancel_res = await client.post(f"/api/v1/runs/{run_item['id']}/cancel")
+                assert cancel_res.status_code == 200
+            finally:
+                resume_ingest.set()
+            result = await asyncio.wait_for(task, timeout=5)
+            assert result.status == "cancelled"
+
+        async with factory() as verify_session:
+            stored_run = (await verify_session.scalars(select(PipelineRun))).one()
+            assert stored_run.status == "cancelled"
+            assert stored_run.error_summary == "Cancelled by cancel-ingest-admin"
+            assert (await verify_session.scalars(select(Finding))).all() == []
+            assert (await verify_session.scalars(select(Notification))).all() == []
+            stored_src = await verify_session.get(Source, source.id)
+            assert stored_src.checkpoint == {}
+        assert published == []
+    finally:
+        await engine.dispose()
+
+
+async def test_cancel_aborts_in_flight_manual_api_run(tmp_path):
+    """Regression for D-05: POST /runs/{id}/cancel must immediately abort an in-flight manual API run."""
+    entered = asyncio.Event()
+    never_released = asyncio.Event()
+
+    class _HangingCollector:
+        kind = "telegram_channel"
+
+        async def collect(self, config, checkpoint, dry_run=False, *, scope=None):
+            entered.set()
+            await never_released.wait()
+            return CollectorResult()
+
+    settings = Settings(
+        _env_file=None,
+        database_url=f"sqlite+aiosqlite:///{tmp_path / 'cancel-manual.db'}",
+        dwmon_encryption_key=Fernet.generate_key().decode(),
+        dwmon_jwt_secret=token_hex(32),
+        artifact_dir=str(tmp_path / "artifacts"),
+    )
+    engine, factory = create_engine_and_sessionmaker(settings.database_url)
+    try:
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        async with factory() as session:
+            admin = User(username="manual-cancel-admin", role=Role.ADMIN.value, password_hash="unused")
+            source = Source(name="manual-cancel-src", kind="telegram_channel")
+            session.add_all([admin, source, ScopeRule(output_settings={"redis_streams_enabled": False})])
+            await session.commit()
+
+        app = create_app(settings=settings, session_factory=factory, redis_client=object())
+        app.state.collector_registry.register(_HangingCollector())
+        token = app.state.jwt_provider.create_access_token(str(admin.id), admin.username, Role.ADMIN)
+
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test", headers={"Authorization": f"Bearer {token}"}
+        ) as client:
+            manual_task = asyncio.create_task(client.post(f"/api/v1/sources/{source.id}/run"))
+            await asyncio.wait_for(entered.wait(), timeout=5)
+            (run_item,) = (await client.get("/api/v1/runs", params={"source_id": str(source.id)})).json()["items"]
+            cancel_res = await client.post(f"/api/v1/runs/{run_item['id']}/cancel")
+            assert cancel_res.status_code == 200
+            assert cancel_res.json()["status"] == "cancelled"
+
+            # In-flight manual HTTP request must finish cleanly without hanging or overwriting CANCELLED.
+            manual_res = await asyncio.wait_for(manual_task, timeout=5)
+            assert manual_res.status_code == 200
+            assert manual_res.json()["status"] == "cancelled"
+
+            fetched = await client.get(f"/api/v1/runs/{run_item['id']}")
+            assert fetched.json()["status"] == "cancelled"
+            assert fetched.json()["error_summary"] == "Cancelled by manual-cancel-admin"
     finally:
         await engine.dispose()

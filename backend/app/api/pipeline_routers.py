@@ -1,3 +1,4 @@
+import asyncio
 import time
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
@@ -553,14 +554,52 @@ async def trigger_source_run(
     cipher: FernetPasswordCipher = Depends(get_cipher),
 ) -> PipelineRunOut:
     session = locked.session
+    actor_username = _user.username
     runner = _build_runner(request, locked, settings, cipher)
+    active_runs: dict[UUID, asyncio.Task[Any]] = getattr(request.app.state, "active_manual_runs", {})
+    tracked_run_id: UUID | None = None
+    run_task: asyncio.Task[Any] | None = None
+
+    async def _register_manual_run(run_id: UUID) -> None:
+        nonlocal tracked_run_id
+        if run_task is not None:
+            tracked_run_id = run_id
+            active_runs[run_id] = run_task
+
+    run_task = asyncio.create_task(
+        runner.run_source(
+            source_id, trigger="manual", report_progress=True, on_run_started=_register_manual_run
+        )
+    )
     try:
-        run = await runner.run_source(source_id, trigger="manual", report_progress=True)
-    except LookupError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        try:
+            run = await run_task
+        except LookupError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        except asyncio.CancelledError:
+            if tracked_run_id is not None:
+                await session.rollback()
+                session.expire_all()
+                cancelled = await SqlAlchemyRunRepository(session).get_run(tracked_run_id)
+                if cancelled is not None and cancelled.status == RunStatus.CANCELLED.value:
+                    run = cancelled
+                else:
+                    raise
+            else:
+                raise
+    finally:
+        if not run_task.done():
+            run_task.cancel()
+            try:
+                await run_task
+            except BaseException:
+                pass
+        if tracked_run_id is not None:
+            active_runs.pop(tracked_run_id, None)
+
     await SqlAlchemyAuditRepository(session).add(
         AuditEvent(
-            actor=_user.username,
+            actor=actor_username,
             action="run.trigger",
             target_type="pipeline_run",
             target_id=run.id,
@@ -641,6 +680,9 @@ async def cancel_run(
     )
     await session.commit()
     await session.refresh(run)
+    manual_task = getattr(request.app.state, "active_manual_runs", {}).get(run_id)
+    if manual_task is not None and not manual_task.done():
+        manual_task.cancel()
     redis_client = getattr(request.app.state, "redis_client", None)
     if redis_client is not None and hasattr(redis_client, "get") and hasattr(redis_client, "zadd"):
         try:

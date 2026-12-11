@@ -6,6 +6,7 @@ from itertools import batched
 from typing import Any
 from uuid import UUID
 
+from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -186,6 +187,8 @@ class PipelineRunner:
                 collector, source, run, fetch_stage, rule, cfg, dry_run, report,
                 publish_progress=report_progress and not dry_run,
             )
+            if result.status == RunStatus.CANCELLED.value:
+                return result
             if not dry_run and fetch_stage.status == StageStatus.SUCCEEDED.value and FETCH_RETRY_KEY in source.quota_state:
                 await self._clear_fetch_retry(source.id)
             if report_progress:
@@ -220,6 +223,7 @@ class PipelineRunner:
         return report
 
     async def _fail_interrupted_run(self, run_id: UUID, *, dry_run: bool) -> None:
+        self._session.expire_all()
         run = await self._runs.get_run(run_id)
         if run is None or run.status != RunStatus.RUNNING.value:
             return
@@ -265,8 +269,33 @@ class PipelineRunner:
             source.quota_state = {key: value for key, value in source.quota_state.items() if key != FETCH_RETRY_KEY}
 
     async def _is_cancelled(self, run: PipelineRun) -> bool:
-        await self._session.refresh(run)
-        return run.status == RunStatus.CANCELLED.value
+        factory = getattr(self._run_logs, "_factory", None)
+        bind = self._session.get_bind()
+        is_memory_sqlite = (
+            bind is not None
+            and bind.dialect.name == "sqlite"
+            and getattr(getattr(bind, "url", None), "database", None) in (None, "", ":memory:")
+        )
+        if factory is not None and not is_memory_sqlite:
+            async with factory() as check_session:
+                status = await check_session.scalar(
+                    select(PipelineRun.status).where(PipelineRun.id == run.id)
+                )
+                return status == RunStatus.CANCELLED.value
+        with self._session.no_autoflush:
+            status = await self._session.scalar(
+                select(PipelineRun.status).where(PipelineRun.id == run.id)
+            )
+        return status == RunStatus.CANCELLED.value
+
+    async def _abort_if_cancelled(self, run: PipelineRun) -> PipelineRun | None:
+        run_id = run.id
+        if not await self._is_cancelled(run):
+            return None
+        await self._session.rollback()
+        self._session.expire_all()
+        refreshed = await self._runs.get_run(run_id)
+        return refreshed or run
 
     async def _execute(
         self, collector: CollectorPlugin, source: Source, run: PipelineRun, fetch_stage: RunStage, rule: ScopeRule,
@@ -293,8 +322,8 @@ class PipelineRunner:
             col_res: CollectorResult = await collector.collect(
                 cfg, dict(source.checkpoint), dry_run=dry_run, scope=scope
             )
-            if await self._is_cancelled(run):
-                return run
+            if (cancelled := await self._abort_if_cancelled(run)) is not None:
+                return cancelled
             retained_ids: list[UUID] = []
             if not dry_run:
                 for art in col_res.artifacts:
@@ -315,8 +344,8 @@ class PipelineRunner:
                 ),
             )
         except Exception as exc:
-            if await self._is_cancelled(run):
-                return run
+            if (cancelled := await self._abort_if_cancelled(run)) is not None:
+                return cancelled
             failure = f"Fetch failed: {safe_failure(exc)}"
             await self._finish_stage(fetch_stage, StageStatus.FAILED, {}, failure)
             for st_name in (StageName.PROCESS, StageName.INGEST, StageName.OUTPUT):
@@ -331,12 +360,18 @@ class PipelineRunner:
             return run
 
         # Stage 2: PROCESS
+        if (cancelled := await self._abort_if_cancelled(run)) is not None:
+            return cancelled
         proc_stage = await self._start_stage(run.id, StageName.PROCESS)
         if publish_progress:
             await self._session.commit()
         accepted: list[tuple[RawObservation, str, str | None, str]] = []
         for batch in batched(col_res.observations, _PROCESS_BATCH_SIZE):
+            if (cancelled := await self._abort_if_cancelled(run)) is not None:
+                return cancelled
             accepted.extend(await to_thread(_process_observations, batch, scope.exclusion_patterns))
+        if (cancelled := await self._abort_if_cancelled(run)) is not None:
+            return cancelled
         rejected = len(col_res.observations) - len(accepted)
         await self._finish_stage(
             proc_stage,
@@ -346,6 +381,8 @@ class PipelineRunner:
         )
 
         # Stage 3: INGEST
+        if (cancelled := await self._abort_if_cancelled(run)) is not None:
+            return cancelled
         ing_stage = await self._start_stage(run.id, StageName.INGEST)
         if publish_progress:
             await self._session.commit()
@@ -358,7 +395,9 @@ class PipelineRunner:
         now = datetime.now(UTC)
         primary_art_id = retained_ids[0] if retained_ids else None
 
-        for obs, norm_dom, src_url, dedupe_key in accepted:
+        for idx, (obs, norm_dom, src_url, dedupe_key) in enumerate(accepted):
+            if idx % 25 == 0 and (cancelled := await self._abort_if_cancelled(run)) is not None:
+                return cancelled
             if dedupe_key in seen_keys or (await self._findings.get_by_dedupe_key(dedupe_key)) is not None:
                 dupes += 1
                 continue
@@ -378,6 +417,8 @@ class PipelineRunner:
                     hibp_skipped += 1
                 except Exception:
                     hibp_failed += 1
+                if (cancelled := await self._abort_if_cancelled(run)) is not None:
+                    return cancelled
 
             uname_lower = obs.username.lower()
             em_dom = email_domain(obs.username)[:255]
@@ -441,6 +482,9 @@ class PipelineRunner:
             if sev == Severity.P1_CANDIDATE:
                 p1_count += 1
 
+        if (cancelled := await self._abort_if_cancelled(run)) is not None:
+            return cancelled
+
         if not dry_run and ingest_errors == 0 and col_res.updated_checkpoint is not None:
             source.checkpoint = col_res.updated_checkpoint
             source.updated_at = now
@@ -478,6 +522,8 @@ class PipelineRunner:
         )
 
         # Stage 4: OUTPUT
+        if (cancelled := await self._abort_if_cancelled(run)) is not None:
+            return cancelled
         out_stage = await self._start_stage(run.id, StageName.OUTPUT)
         run_metrics: dict[str, Any] = {
             "fetched": len(col_res.observations),
@@ -546,6 +592,9 @@ class PipelineRunner:
                 )
             except Exception as exc:
                 output_errors.append(safe_failure(exc, output=True))
+
+        if (cancelled := await self._abort_if_cancelled(run)) is not None:
+            return cancelled
 
         if output_errors:
             summary = f"output failed ({len(output_errors)} errors): {output_errors[0]}"
