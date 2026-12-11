@@ -113,9 +113,11 @@ services:
       context: ./backend
       dockerfile: script-sandbox.Dockerfile
     restart: unless-stopped
+    init: true
     network_mode: "none"
     read_only: true
     cap_drop: ["ALL"]
+    cap_add: ["SETUID", "SETGID", "KILL", "CHOWN"]
     security_opt:
       - no-new-privileges:true
     pids_limit: 32

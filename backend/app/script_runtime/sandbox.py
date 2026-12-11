@@ -7,6 +7,8 @@ import argparse
 import asyncio
 import json
 import os
+import signal
+import stat
 import sys
 import tempfile
 from contextlib import suppress
@@ -15,6 +17,25 @@ from pathlib import Path
 SCRIPT_LIMIT = 512 * 1024
 CONTROL_LIMIT = 6 * 1024 * 1024
 MAX_TIMEOUT_SECONDS = 600.0
+
+
+def _kill_uid_processes(uid: int) -> None:
+    """SIGKILL any surviving process owned by the dedicated untrusted script UID."""
+    self_pid = os.getpid()
+    proc_root = Path("/proc")
+    if not proc_root.is_dir():
+        return
+    for entry in proc_root.iterdir():
+        if not entry.name.isdigit():
+            continue
+        pid = int(entry.name)
+        if pid == self_pid:
+            continue
+        try:
+            if entry.stat().st_uid == uid:
+                os.kill(pid, signal.SIGKILL)
+        except (OSError, ProcessLookupError):
+            continue
 
 
 async def _read_frame(reader: asyncio.StreamReader) -> dict:
@@ -38,13 +59,42 @@ async def _write_frame(writer: asyncio.StreamWriter, frame: dict) -> None:
 class SandboxServer:
     """Executes one untrusted Python collector at a time with an empty environment."""
 
-    def __init__(self, scratch: Path = Path("/tmp"), python_bin: str = sys.executable) -> None:
+    def __init__(
+        self,
+        scratch: Path = Path("/tmp"),
+        python_bin: str = sys.executable,
+        *,
+        child_uid: int | None = None,
+        child_gid: int | None = None,
+    ) -> None:
+        if (child_uid is None) != (child_gid is None):
+            raise ValueError("child_uid and child_gid must be provided together")
+        if child_uid is not None and (child_uid <= 0 or (child_gid is not None and child_gid <= 0)):
+            raise ValueError("Untrusted script child_uid/child_gid must be non-root (> 0)")
         self.scratch = scratch
         self.python_bin = python_bin
+        self.child_uid = child_uid
+        self.child_gid = child_gid
         self.slot = asyncio.Lock()
+        self._socket_path: Path | None = None
+        self._socket_identity: tuple[int, int, int, int] | None = None
+
+    def _verify_socket_integrity(self) -> bool:
+        if self._socket_path is None or self._socket_identity is None:
+            return True
+        try:
+            st = self._socket_path.lstat()
+        except OSError:
+            return False
+        if not stat.S_ISSOCK(st.st_mode):
+            return False
+        return (st.st_dev, st.st_ino, st.st_uid, st.st_mode) == self._socket_identity
 
     async def handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         try:
+            if not self._verify_socket_integrity():
+                await _write_frame(writer, {"op": "sandbox_error", "reason": "socket_integrity"})
+                return
             if self.slot.locked():
                 await _write_frame(writer, {"op": "sandbox_error", "reason": "busy"})
                 return
@@ -68,23 +118,41 @@ class SandboxServer:
                 with tempfile.TemporaryDirectory(dir=self.scratch) as directory:
                     script_path = Path(directory) / "collector.py"
                     script_path.write_text(code, encoding="utf-8")
-                    os.chmod(script_path, 0o400)
+                    spawn_kwargs: dict = {
+                        "stdin": asyncio.subprocess.PIPE,
+                        "stdout": asyncio.subprocess.PIPE,
+                        "stderr": asyncio.subprocess.DEVNULL,
+                        "cwd": directory,
+                        "env": {},
+                        "limit": CONTROL_LIMIT,
+                        "start_new_session": True,
+                    }
+                    if self.child_uid is not None and self.child_gid is not None:
+                        # Dir and script stay owned by supervisor; child uid can read/execute only.
+                        os.chmod(directory, 0o755)
+                        os.chmod(script_path, 0o444)
+                        spawn_kwargs["user"] = self.child_uid
+                        spawn_kwargs["group"] = self.child_gid
+                        spawn_kwargs["extra_groups"] = []
+                    else:
+                        os.chmod(script_path, 0o400)
                     process = await asyncio.create_subprocess_exec(
                         self.python_bin,
                         "-I",
                         "-S",
                         "-B",
                         str(script_path),
-                        stdin=asyncio.subprocess.PIPE,
-                        stdout=asyncio.subprocess.PIPE,
-                        stderr=asyncio.subprocess.DEVNULL,
-                        cwd=directory,
-                        env={},
-                        limit=CONTROL_LIMIT,
+                        **spawn_kwargs,
                     )
                     assert process.stdin is not None and process.stdout is not None
-                    async with asyncio.timeout(timeout):
-                        try:
+                    def _reap_tree() -> None:
+                        with suppress(ProcessLookupError, PermissionError):
+                            os.killpg(process.pid, signal.SIGKILL)
+                        if self.child_uid is not None:
+                            _kill_uid_processes(self.child_uid)
+
+                    try:
+                        async with asyncio.timeout(timeout):
                             await _write_frame(process.stdin, {"seen_ids": seen_ids})
                             while True:
                                 req = await _read_frame(process.stdout)
@@ -92,16 +160,19 @@ class SandboxServer:
                                     process.stdin.close()
                                     if await process.stdout.read(1) or await process.wait() != 0:
                                         raise ValueError("Script terminated incorrectly")
+                                    _reap_tree()
                                     await _write_frame(writer, req)
                                     return
                                 await _write_frame(writer, req)
                                 reply = await _read_frame(reader)
                                 await _write_frame(process.stdin, reply)
-                        finally:
-                            if process.returncode is None:
-                                with suppress(ProcessLookupError):
-                                    process.kill()
-                                await process.wait()
+                    finally:
+                        # Unconditionally terminate entire child process group + any setsid descendants under child_uid.
+                        _reap_tree()
+                        if process.returncode is None:
+                            with suppress(ProcessLookupError):
+                                process.kill()
+                            await process.wait()
         except Exception:
             with suppress(OSError, TimeoutError):
                 async with asyncio.timeout(2):
@@ -111,20 +182,37 @@ class SandboxServer:
             with suppress(OSError, TimeoutError):
                 await asyncio.wait_for(writer.wait_closed(), timeout=2)
 
-    async def start(self, socket_path: Path) -> asyncio.AbstractServer:
+    async def start(self, socket_path: Path, *, socket_gid: int | None = None) -> asyncio.AbstractServer:
         os.umask(0o077)
+        if socket_gid is not None and os.geteuid() == 0:
+            os.chown(socket_path.parent, 0, socket_gid)
+            os.chmod(socket_path.parent, 0o750)
         socket_path.unlink(missing_ok=True)
         server = await asyncio.start_unix_server(self.handle, path=str(socket_path), limit=CONTROL_LIMIT)
+        if socket_gid is not None and os.geteuid() == 0:
+            os.chown(socket_path, 0, socket_gid)
         socket_path.chmod(0o660)
+        st = socket_path.lstat()
+        self._socket_path = socket_path
+        self._socket_identity = (st.st_dev, st.st_ino, st.st_uid, st.st_mode)
         return server
 
 
-async def serve(socket_path: Path, scratch: Path) -> None:
-    if os.geteuid() == 0:
-        raise SystemExit("Sandbox server must run as a non-root user")
+async def serve(
+    socket_path: Path,
+    scratch: Path,
+    *,
+    child_uid: int | None = None,
+    child_gid: int | None = None,
+    socket_gid: int | None = None,
+) -> None:
+    if os.geteuid() == 0 and (child_uid is None or child_uid <= 0 or child_gid is None or child_gid <= 0):
+        raise SystemExit("Sandbox server running as root must configure a non-root --child-uid and --child-gid")
     if not scratch.is_dir():
         raise SystemExit("Missing sandbox scratch directory")
-    server = await SandboxServer(scratch=scratch).start(socket_path)
+    server = await SandboxServer(scratch=scratch, child_uid=child_uid, child_gid=child_gid).start(
+        socket_path, socket_gid=socket_gid
+    )
     async with server:
         await server.serve_forever()
 
@@ -133,8 +221,19 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--socket", type=Path, required=True)
     parser.add_argument("--scratch", type=Path, default=Path("/tmp"))
+    parser.add_argument("--child-uid", type=int, default=None)
+    parser.add_argument("--child-gid", type=int, default=None)
+    parser.add_argument("--socket-gid", type=int, default=None)
     options = parser.parse_args()
-    asyncio.run(serve(options.socket, options.scratch))
+    asyncio.run(
+        serve(
+            options.socket,
+            options.scratch,
+            child_uid=options.child_uid,
+            child_gid=options.child_gid,
+            socket_gid=options.socket_gid,
+        )
+    )
 
 
 if __name__ == "__main__":

@@ -392,3 +392,142 @@ async def test_host_runner_reloads_cookies_per_job_and_signals_session_expired(t
         {"secretline.top": "sid=v2"},
         {"secretline.top": "sid=v2"},
     ]
+
+
+async def test_sandbox_server_kills_forked_grandchild_on_exit(tmp_path):
+    """Regression for D-03: a forked grandchild must not survive after a scripted run completes."""
+    import asyncio
+    import os
+    import signal
+
+    from app.script_runtime.broker import FetchBroker
+    from app.script_runtime.protocol import FetchPolicy
+    from app.script_runtime.runner import HostRunner
+    from app.script_runtime.sandbox import SandboxServer
+
+    sandbox_sock = tmp_path / "sandbox.sock"
+    sandbox_tmp = tmp_path / "sandbox-tmp"
+    sandbox_tmp.mkdir()
+    broker_scratch = tmp_path / "broker-scratch"
+    broker_scratch.mkdir()
+
+    server = SandboxServer(scratch=sandbox_tmp)
+    srv = await server.start(sandbox_sock)
+    grandchild_pid = 0
+    try:
+        runner = HostRunner(sandbox_socket=sandbox_sock, scratch=broker_scratch)
+        policy = FetchPolicy(pages={"listing.example.test": ["/"]}, downloads={})
+        forking_script = (
+            "import json, os, time\n"
+            "json.loads(input())\n"
+            "pid = os.fork()\n"
+            "if pid == 0:\n"
+            "    os.close(0); os.close(1); os.close(2)\n"
+            "    time.sleep(60)\n"
+            "    os._exit(0)\n"
+            "print(json.dumps({'op': 'done', 'skipped': pid}), flush=True)\n"
+        )
+        _, _, grandchild_pid = await runner.discover(forking_script, [], FetchBroker(policy))
+        assert grandchild_pid > 0
+        # Wait briefly for kernel to mark grandchild gone or zombie (if PID 1 hasn't reaped yet).
+        alive = True
+        for _ in range(20):
+            try:
+                os.kill(grandchild_pid, 0)
+            except ProcessLookupError:
+                alive = False
+                break
+            stat_path = Path(f"/proc/{grandchild_pid}/stat")
+            try:
+                stat_text = stat_path.read_text(encoding="utf-8")
+                state = stat_text.rsplit(")", 1)[1].strip().split()[0]
+                if state == "Z":
+                    alive = False
+                    break
+            except OSError:
+                alive = False
+                break
+            await asyncio.sleep(0.05)
+        assert not alive, f"Forked grandchild pid={grandchild_pid} survived sandbox exit"
+    finally:
+        if grandchild_pid > 0:
+            try:
+                os.kill(grandchild_pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        srv.close()
+        await srv.wait_closed()
+
+
+async def test_sandbox_server_passes_child_uid_gid_and_rejects_replaced_socket(tmp_path, monkeypatch):
+    """Regression for D-03: SandboxServer isolates child uid/gid + process group and verifies socket inode."""
+    import asyncio
+    import json
+
+    from app.script_runtime import sandbox as sandbox_mod
+
+    sandbox_sock = tmp_path / "sandbox.sock"
+    sandbox_tmp = tmp_path / "sandbox-tmp"
+    sandbox_tmp.mkdir()
+
+    captured_kwargs: dict = {}
+
+    class _FakeProc:
+        pid = 999999
+        returncode = 0
+
+        def __init__(self) -> None:
+            self.stdin = asyncio.StreamReader()
+            self.stdout = asyncio.StreamReader()
+            self.stdout.feed_data(json.dumps({"op": "done", "skipped": 0}).encode() + b"\n")
+            self.stdout.feed_eof()
+
+            class _Stdin:
+                def write(self, _d: bytes) -> None:
+                    pass
+
+                async def drain(self) -> None:
+                    pass
+
+                def close(self) -> None:
+                    pass
+
+            self.stdin = _Stdin()
+
+        def kill(self) -> None:
+            pass
+
+        async def wait(self) -> int:
+            return 0
+
+    async def _fake_exec(*_args, **kwargs):
+        captured_kwargs.update(kwargs)
+        return _FakeProc()
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", _fake_exec)
+    monkeypatch.setattr(sandbox_mod.os, "killpg", lambda *_a: None)
+    monkeypatch.setattr(sandbox_mod, "_kill_uid_processes", lambda _uid: None)
+
+    server = sandbox_mod.SandboxServer(scratch=sandbox_tmp, child_uid=10002, child_gid=10002)
+    srv = await server.start(sandbox_sock)
+    try:
+        r, w = await asyncio.open_unix_connection(str(sandbox_sock))
+        w.write(json.dumps({"code": "pass\n", "seen_ids": []}).encode() + b"\n")
+        await w.drain()
+        resp = json.loads(await r.readline())
+        assert resp == {"op": "done", "skipped": 0}
+        w.close()
+        await w.wait_closed()
+
+        assert captured_kwargs["start_new_session"] is True
+        assert captured_kwargs["user"] == 10002
+        assert captured_kwargs["group"] == 10002
+        assert captured_kwargs["extra_groups"] == []
+
+        # Replacing socket path on disk must cause handle() to fail closed.
+        sandbox_sock.unlink()
+        sandbox_sock.write_text("replaced", encoding="utf-8")
+        assert not server._verify_socket_integrity()
+    finally:
+        srv.close()
+        await srv.wait_closed()
