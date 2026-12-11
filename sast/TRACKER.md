@@ -1,8 +1,8 @@
 # SAST Remediation Tracker
 
-Tracks the 35 confirmed findings and 10 manual-review items from the [December 4 audit](./final-report.md) (baseline `6584f13`).
+Tracks the 35 confirmed findings and 10 manual-review items from the [December 4 audit](./final-report.md) (results recorded in `daf1257`; the original `6584f13` baseline is no longer in history).
 
-**Last updated** 2026-12-10
+**Last updated** 2026-12-11
 
 ## Progress Summary
 
@@ -13,6 +13,8 @@ Tracks the 35 confirmed findings and 10 manual-review items from the [December 4
 | Medium | 15 | 13 | 2 | 0 |
 | Low | 6 | 5 | 1 | 0 |
 | **Total** | **35** | **32** | **3** | **0** |
+
+The December audit is closed. A [delta assessment](./delta-report.md) of the 64 commits after the recorded baseline (`daf1257`..HEAD) was completed on 2026-12-11 and found 54 new or reopened items, including eight that reopen or weaken findings recorded as fixed here. See [Delta assessment](#delta-assessment--2026-12-11) below.
 
 ## Manual review
 
@@ -77,3 +79,53 @@ Of the 10 original entries, four are fixed and six were accepted by the owner. T
 - [x] **#33** — Upload OathNet HTML — Analyst-level endpoint performs Admin-only source creation (`Missing Auth`) — Initial upload source creation requires Admin access and writes a source creation audit event.
 - [x] **#34** — Source-kind enum and collector registry disagree (`Business Logic`) — Secretline can be created through the API and UI. Unsupported legacy kinds are skipped during scheduling and rejected before manual collection. Secretline runs serialize access to shared files.
 - [x] **#35** — Artifact retention collides on content hash and does not react to policy changes (`Business Logic`) — Fixed (per-artifact storage paths, audited expiry updates when retention limits are lowered, and catch-up for overdue purges after a missed 04:00 UTC window).
+
+---
+
+## Delta assessment — 2026-12-11
+
+Scope `daf1257..HEAD` (64 commits, 137 files, ~15.4k insertions). Full report: [delta-report.md](./delta-report.md). Per-pass detail: [sast/delta/](./delta/). None of the 35 findings above are restated; items that reopen or weaken one are marked.
+
+| Severity | New | Incomplete fix / residual | Total |
+|---|---:|---:|---:|
+| Critical | 0 | 0 | 0 |
+| High | 2 | 0 | 2 |
+| Medium | 12 | 5 | 17 |
+| Low | 29 | 3 | 32 |
+| Informational | 3 | 0 | 3 |
+| **Total** | **46** | **8** | **54** |
+
+No SQL injection, no XSS sink, no XXE/SSTI/GraphQL, no hardcoded secret, no missing authentication on any delta route. The scripted-collector egress path held under review.
+
+### High
+
+- [ ] **D-01** — Deterministic `sched:` job id freezes a `catch_up` source for up to 24 h when a run does not advance `checkpoint.last_run` — silent monitoring gap.
+- [ ] **D-02** — Telegram archive handling has no cumulative byte budget, no extracted-size cap, no member cap, and no time budget during extraction (`max_gb` is per-file, `max_run_minutes` is checked between messages).
+
+### Medium
+
+- [ ] **D-03** — Sandbox script runs as the same uid that owns the shared socket volume and can hijack `sandbox.sock` for every later run.
+- [ ] **D-04** — Two-administrator script approval is satisfiable by one compromised admin (`uploader_id != caller.id` only).
+- [ ] **D-05** — Run cancel is not enforced after the fetch stage; an API-triggered run cannot be aborted and overwrites `CANCELLED` with `SUCCEEDED`.
+- [ ] **D-06** — `web_bs4.skip_if_regex` is an unvalidated, unbounded `re` pattern applied to untrusted scraped text on the worker event loop; `pagination.max_pages` unbounded — **incomplete fix of #23**.
+- [ ] **D-07** — Bounded exclusion matching fails open on budget exhaustion or an uncompilable pattern; validator compiles with `re` while matching uses `regex` — **incomplete fix of #23**.
+- [ ] **D-08** — `_is_public_ip` never consults `is_global`, so CGNAT `100.64.0.0/10` (Alibaba metadata `100.100.100.200`) passes as public; `rest_api` passes no host allowlist and does not require HTTPS — **incomplete fix of #6/#8/#9**. Verified at runtime.
+- [ ] **D-09** — Login throttle keys on the nginx container IP (uvicorn runs without `--proxy-headers`, so `FORWARDED_ALLOW_IPS` is inert) — global login DoS at 30 attempts/min and per-username lockout.
+- [ ] **D-10** — SSE run-log stream has no concurrency cap and no lifetime bound; two DB sessions per second per stream.
+- [ ] **D-11** — SSE run-log stream never revalidates API-key callers mid-stream — **incomplete fix of #18**.
+- [ ] **D-12** — New `run_id` filter on `GET /findings` has no supporting index; two sequential scans per request, reachable by `read_only`.
+- [ ] **D-13** — `PATCH /notifications/read-all` is an unbounded single-transaction write with one audit row per notification.
+- [ ] **D-14** — Run-log events are append-only with no retention or per-run cap; `CollectorResult.logs` is unbounded into `log_excerpt`.
+- [ ] **D-15** — Deactivating and reactivating a user resurrects every JWT issued to that account (`jwt_version` rotates only on password change) — **residual of #18**.
+- [ ] **D-16** — Revoking an approved collector script does not stop an in-flight run.
+- [ ] **D-17** — Telegram seen-id checkpoint truncation plus a non-advanced `last_run` re-downloads old messages every run.
+- [ ] **D-18** — Telegram session-pool lock wait has no timeout and is not cancellable.
+- [ ] **D-19** — Failed `7z` extraction is treated as "zero hits" and permanently marks the message seen.
+
+### Low and informational
+
+32 Low items (D-20 … D-51) and 3 informational (D-52 … D-54) are listed in [delta-report.md](./delta-report.md#low-grouped). They cover script-runtime hardening (broker network position, no rlimits/seccomp, dead `bwrap` path), cookie-jar storage and scoping, the removed run-log redaction pass, upload bounds, downloader flags, extraction as root, retention path containment, API-key ownership, frontend cache and headers, and audit gaps.
+
+### Phase 4
+
+Nine blocking prerequisites for the BYOK assistant are in [phase4-readiness.md](./delta/phase4-readiness.md): no arbitrary-host outbound call site for `base_url`; no `assistant_settings` table or migration; `PipelineRunner.run_source` unusable for dry-run on Postgres (NOT NULL `sources` FK); no runtime redaction (`source_url`, `legacy_metadata.extra_tokens`); the removed run-log redaction (D-25); no assistant audit actions; no durable rate, round or message caps; no mid-stream re-check for API-key callers (D-11); and `openai` absent from `pyproject.toml` with `safe_failure` not matching `openai` exception types.
