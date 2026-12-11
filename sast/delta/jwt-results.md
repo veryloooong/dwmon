@@ -3,30 +3,25 @@
 Scope: `git diff daf1257..HEAD` (audit baseline 2026-12-04 → HEAD 2026-12-11). Static review only.
 Known findings from the December audit are in `sast/TRACKER.md`; none are restated here except where the delta is a regression or an incomplete fix.
 
-## D-JWT-01 Login throttle keys on the proxy container IP, so the per-IP and per-pair limits collapse into one global bucket
+## D-JWT-01 Login throttle keying — **withdrawn as written; verified correct on the dev setup**
 
-- Severity: Medium · Confidence: high · Status: new
+- Severity: Informational · Confidence: high · Status: withdrawn (original claim not reproducible)
 - Location: `backend/app/api/routers.py:158-167`, `backend/app/services/login_rate_limiter.py:37-47`, `backend/Dockerfile:25`, `docker-compose.yml:43`, `frontend/nginx.conf:15-16`
-- Evidence:
-  ```python
-  # routers.py:158
-  client_ip = request.client.host if request.client is not None else "unknown"
-  retry_after = await request.app.state.login_rate_limiter.retry_after(client_ip, body.username)
-  ```
-  ```dockerfile
-  # backend/Dockerfile:25
-  CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
-  ```
-  ```yaml
-  # docker-compose.yml:43
-  FORWARDED_ALLOW_IPS: ${DWMON_UI_PROXY_IP:-172.30.253.2}
-  ```
-- Attack path: uvicorn installs its proxy-header middleware only when `--proxy-headers` is passed, so `FORWARDED_ALLOW_IPS` is inert and `request.client.host` is the nginx container address (`172.30.253.2`) for every browser request. nginx does send `X-Real-IP`/`X-Forwarded-For` (`frontend/nginx.conf:15-16`), but the API ignores them. Consequences:
-  1. Every sign-in through the UI shares one IP bucket with a 30/minute ceiling, so 30 unauthenticated attempts per minute from any single client return `429` for **all** users — a cheap global login denial of service.
-  2. The 5/minute pair bucket is keyed on that same proxy IP plus the username, so it is effectively a per-username global limit: five attempts from anywhere lock that username for up to 60 seconds, repeatable indefinitely. A known admin username can be kept locked out.
-  3. Successful sign-ins consume the same budget (`retry_after` counts before `authenticate`), so a legitimate operator signing in repeatedly can trip their own limit.
-- Impact: availability of the only interactive authentication path; targeted lockout of administrator accounts; the intended per-client isolation does not exist.
-- Remediation: pass `--proxy-headers --forwarded-allow-ips=<proxy IP>` to uvicorn (or wrap the app in `ProxyHeadersMiddleware` with an explicit allowlist) and key the limiter on the trusted forwarded client address; keep `request.client.host` only for direct-to-`:8000` traffic. Consider not counting successful logins, and add a per-username failure counter with exponential backoff instead of a flat 60-second window.
+- Original claim: uvicorn installs its proxy-header middleware only with `--proxy-headers`, so `FORWARDED_ALLOW_IPS` is inert and `request.client.host` is the nginx container address for every browser request, collapsing both buckets into one global limit.
+- Why it is wrong: uvicorn **0.56.0** in the API image defaults `proxy_headers=True`, and `Config.__init__` resolves `forwarded_allow_ips` from `os.environ.get("FORWARDED_ALLOW_IPS", "127.0.0.1,::1")`. The container has `FORWARDED_ALLOW_IPS=172.30.253.2` (the nginx address), so `load()` wraps the app in `ProxyHeadersMiddleware(trusted_hosts=["172.30.253.2"])`. Verified in the running container: PID 1 is `uvicorn app.main:app --host 0.0.0.0 --port 8000` with no proxy flags, `proxy_headers` default `True`, `forwarded_allow_ips` default `None` resolved from the environment.
+- Live verification, 2026-12-11, three failed sign-ins with synthetic usernames, throttle keys read from Redis:
+  | Request | ip key | pair key |
+  |---|---|---|
+  | `POST http://localhost:3000/api/v1/auth/login` (through nginx) | `sha256("172.30.253.1")` — the host's bridge address, i.e. nginx's `$remote_addr`, **not** the nginx container IP | `sha256("172.30.253.1\0sec-d09-a")` |
+  | same, with `X-Forwarded-For: 203.0.113.9` | no new ip key (same bucket, count 1 → 2) | `sha256("172.30.253.1\0sec-d09-b")` |
+  | `POST http://localhost:8000/api/v1/auth/login` (direct), with `X-Forwarded-For: 203.0.113.9` | `sha256("172.19.0.1")` — `dwmon_default` gateway; spoofed header ignored | `sha256("172.19.0.1\0sec-d09-c")` |
+  So the limiter keys on the real client address through the proxy, nginx overwrites any client-supplied `X-Forwarded-For` with `$remote_addr`, and the direct port ignores forwarded headers because its peer is not in the trusted list.
+- What remains valid, at informational weight:
+  - The throttle is configuration-dependent. Dropping `FORWARDED_ALLOW_IPS` from `docker-compose.yml:43`, or disabling `proxy_headers`, reverts uvicorn to `127.0.0.1,::1` and the original global-bucket behaviour returns. Worth a comment on the compose key and a startup assertion that the trusted proxy is configured.
+  - `POST /auth/login` counts every attempt including successful ones (`routers.py:160` runs before `authenticate`).
+  - Host-originated traffic to the published `:8000` port shares the `172.19.0.1` bucket and bypasses nginx.
+  - Failed and throttled attempts are still unaudited — see D-JWT-04.
+- Remediation: none required for the keying. Optionally stop counting successful logins, add a startup check that `FORWARDED_ALLOW_IPS` is set, and unpublish `:8000` if the proxy path is the only intended entry point.
 
 ## D-JWT-02 Deactivating and reactivating a user resurrects every JWT previously issued to that account
 

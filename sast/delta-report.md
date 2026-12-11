@@ -12,9 +12,9 @@
 |---|---:|---:|---:|
 | Critical | 0 | 0 | 0 |
 | High | 2 | 0 | 2 |
-| Medium | 12 | 5 | 17 |
+| Medium | 11 | 5 | 16 |
 | Low | 29 | 3 | 32 |
-| Informational | 3 | 0 | 3 |
+| Informational | 4 | 0 | 4 |
 | **Total** | **46** | **8** | **54** |
 
 Closed findings reopened by the delta: **#4** (structural only), **#6/#8/#9** (SSRF guard), **#12** (upload bounds), **#17** (run-log disclosure), **#18** (revocation), **#23** (regex DoS, twice).
@@ -39,15 +39,18 @@ No SQL injection, no XSS sink, no XXE/SSTI/GraphQL, no hardcoded secret, no new 
 
 ## Medium
 
-### D-03 Sandbox script can hijack the shared sandbox socket and persist across runs
+### D-03 Sandbox script can hijack the shared sandbox socket and persist across runs — **confirmed exploitable live, 2026-12-11**
 - Source: `rce-results.md` RCE-D1 · new · `backend/app/script_runtime/sandbox.py:46-112`, `runner.py:163-225`
 - The untrusted script runs as uid 10001, the same uid that owns the shared `script_sandbox_sock` volume, and `process.kill()` reaps only the direct child. A forked grandchild survives, unlinks `sandbox.sock` and rebinds it, so every later scripted run talks to attacker code: it reads future script source and can inject observations into other sources' findings.
 - Fix: run the script under a different uid than the socket server, or use an abstract/namespaced socket the script cannot reach, and kill the whole process group.
+- Live proof (`sast/delta/rce-results.md`, RCE-D1): on the running pair, a malicious job unlinked and rebound a sibling socket in the same directory; the grandchild survived the teardown, the real `HostRunner` then handed it the next run's script source and accepted an injected `item` (`RUNNER_ITEMS {'hijacked-1': 'https://leak.example.invalid/dump.txt'}`).
+- Production-path proof, same day: a draft uploaded through the API and approved by a second administrator without review hijacked the production `sandbox.sock` (inode 2257988 → 2258140, mode 660 → 700); the enabled source `secretline-3` then handed it its full script source (sha256 and 3026 bytes match the database row) and silently returned zero findings. Restored by restarting `script-sandbox`; script revoked, uploader deactivated.
 
 ### D-04 Two-administrator script approval is satisfiable by one compromised admin
 - Source: `rce-results.md` RCE-D2 · new · `backend/app/api/script_routers.py`, `backend/app/services/collector_scripts.py`
 - The gate only checks `uploader_id != caller.id`. An admin who can `POST /api/v1/users` mints a second admin account and self-approves arbitrary Python.
 - Fix: require two distinct pre-existing admins with independent sessions (e.g. record approver and uploader both as accounts that existed before the upload), or require a second approver with a separate credential.
+- Fixed in `5242393` (CLI-only admin lifecycle) and **retested live 2026-12-11**: from one admin session, `POST /users role=admin` → `403`, analyst-then-promote → `403`, role case variants → `422`, other-admin password reset → `403`, the same through an `admin`-scoped API key → `403`, self-approve → `409`. Residuals: an admin can still deactivate other admins (`200`, last-admin guard only), approve has no password re-authentication, and an `admin`-scoped API key is still mintable.
 
 ### D-05 Run cancel is not enforced after the fetch stage, and an API-triggered run overwrites `CANCELLED` with `SUCCEEDED`
 - Source: `businesslogic-results.md` BL-04 · new
@@ -73,11 +76,11 @@ No SQL injection, no XSS sink, no XXE/SSTI/GraphQL, no hardcoded secret, no new 
 - Impact: on a cloud whose metadata service sits in CGNAT (Alibaba Cloud `100.100.100.200`), an admin-configured `rest_api` source can read instance metadata; the JSON body is parsed into observations and shown in the UI, so it is a read-back SSRF. AWS metadata (`169.254.169.254`) remains blocked.
 - Fix: `return ip.is_global` in `_is_public_ip` (handle IPv4-mapped IPv6), and give `rest_api` `require_https=True` plus a host allowlist as the retired Secretline collector had.
 
-### D-09 Login throttle keys on the nginx container IP, collapsing per-IP and per-pair limits into one global bucket
-- Sources: `jwt-results.md` D-JWT-01, `ssrf-results.md` D4 · new · independently verified
-- `backend/Dockerfile:25` starts uvicorn without `--proxy-headers`, so `FORWARDED_ALLOW_IPS` (`docker-compose.yml:43`) is inert and `request.client.host` is the proxy address for every browser request. All sign-ins share the 30/minute IP bucket, and the 5/minute pair bucket becomes a per-username global limit. Successful logins consume the same budget.
-- Impact: 30 unauthenticated attempts per minute block every sign-in; five attempts against a known admin username lock that account for up to a minute, repeatable.
-- Fix: enable `--proxy-headers` with an explicit `--forwarded-allow-ips`, key the limiter on the trusted forwarded address, and stop counting successful logins.
+### D-09 Login throttle keying — **withdrawn; verified correct on the dev setup** (now informational)
+- Sources: `jwt-results.md` D-JWT-01, `ssrf-results.md` D4 · originally Medium, re-rated after live verification
+- Original claim was that uvicorn ignores `FORWARDED_ALLOW_IPS` without `--proxy-headers`, collapsing both buckets into one global limit. Wrong for the deployed image: uvicorn 0.56.0 defaults `proxy_headers=True` and resolves `forwarded_allow_ips` from the environment, which is `172.30.253.2` (nginx). `ProxyHeadersMiddleware` is installed with that single trusted host.
+- Live check, three failed sign-ins with synthetic usernames, keys read from Redis: through nginx the ip key is `sha256("172.30.253.1")` (the real client address nginx reports), a spoofed `X-Forwarded-For` is overwritten by nginx, and a direct `:8000` request with a spoofed header keys on `172.19.0.1` because its peer is untrusted.
+- Remaining at informational weight: the correct behaviour depends on the `FORWARDED_ALLOW_IPS` compose key; successful logins consume budget; host traffic to `:8000` shares one bucket and bypasses nginx; failed attempts stay unaudited (D-43).
 
 ### D-10 SSE run-log stream has no concurrency cap and no lifetime bound
 - Sources: `missingauth-results.md` DA-01, `sqli-results.md` SQLI-D05, `businesslogic-results.md` BL-11 · new
@@ -172,6 +175,7 @@ No SQL injection, no XSS sink, no XXE/SSTI/GraphQL, no hardcoded secret, no new 
 - **D-52** `rest_api` `config.fields` is written back after `_redact_sensitive_config` (`backend/app/api/pipeline_routers.py:352`), a structural bypass of the #4 redaction. Verified harmless today: config is returned only to admins (`_has_admin_config_access`, `:431`), and `fields` values are constrained to dotted JSON paths by `RestSourceConfig.validate_fields`, so no secret material can occupy them. Re-check if `fields` ever accepts free-form values.
 - **D-53** `admin`-scoped API keys are unrestricted full-admin credentials that can create further keys (DA-06).
 - **D-54** The API is published directly on host port 8000 in addition to the nginx path (D-SEC-07).
+- **D-09** Login throttle keying is correct as deployed (uvicorn 0.56.0 `proxy_headers=True`, trusted host `172.30.253.2`); retained only as a configuration-fragility note. Details and evidence above.
 
 ## Phase 4 readiness
 

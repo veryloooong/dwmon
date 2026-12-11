@@ -90,9 +90,9 @@ Scope `daf1257..HEAD` (64 commits, 137 files, ~15.4k insertions). Full report: [
 |---|---:|---:|---:|
 | Critical | 0 | 0 | 0 |
 | High | 2 | 0 | 2 |
-| Medium | 12 | 5 | 17 |
+| Medium | 11 | 5 | 16 |
 | Low | 29 | 3 | 32 |
-| Informational | 3 | 0 | 3 |
+| Informational | 4 | 0 | 4 |
 | **Total** | **46** | **8** | **54** |
 
 No SQL injection, no XSS sink, no XXE/SSTI/GraphQL, no hardcoded secret, no missing authentication on any delta route. The scripted-collector egress path held under review.
@@ -110,7 +110,7 @@ No SQL injection, no XSS sink, no XXE/SSTI/GraphQL, no hardcoded secret, no miss
 - [x] **D-06** — `web_bs4.skip_if_regex` is an unvalidated, unbounded `re` pattern applied to untrusted scraped text on the worker event loop; `pagination.max_pages` unbounded — Fixed (`skip_if_regex` validated via `validate_bounded_regex` and executed off-loop via 5 ms fail-closed `bounded_regex_search`; `pagination.max_pages` validated and clamped to `1..100`).
 - [x] **D-07** — Bounded exclusion matching fails open on budget exhaustion or an uncompilable pattern; validator compiles with `re` while matching uses `regex` — Fixed (`is_excluded_match` caches compiled `regex` patterns, fails closed on timeout/budget exhaustion with warning log, and `ScopeSettingsUpdateRequest` validates with the same `regex` `VERSION0` engine).
 - [x] **D-08** — `_is_public_ip` never consults `is_global`, so CGNAT `100.64.0.0/10` (Alibaba metadata `100.100.100.200`) passes as public; `rest_api` does not require HTTPS — Fixed (`_is_public_ip` unwraps IPv4-mapped IPv6 and requires `ip.is_global`; `RestSourceConfig` and `RestApiCollector` enforce `require_https=True`; host allowlist omitted per owner direction).
-- [ ] **D-09** — Login throttle keys on the nginx container IP (uvicorn runs without `--proxy-headers`, so `FORWARDED_ALLOW_IPS` is inert) — global login DoS at 30 attempts/min and per-username lockout.
+- [x] **D-09** — Login throttle keying — **withdrawn 2026-12-11 after live verification.** uvicorn 0.56.0 defaults `proxy_headers=True` and resolves `forwarded_allow_ips` from `FORWARDED_ALLOW_IPS=172.30.253.2`, so `ProxyHeadersMiddleware` is installed and the limiter keys on the real client address; a spoofed `X-Forwarded-For` is overwritten by nginx and ignored on the direct port. Retained as informational: the behaviour depends on that compose key, successful logins consume budget, and host traffic to `:8000` shares one bucket.
 - [x] **D-10** — SSE run-log stream has no concurrency cap and no lifetime bound; two DB sessions per second per stream — Fixed. Limit two streams per account and eight per API process, close each stream after 15 minutes, and use one session per poll. The browser retries temporary `429` responses with bounded backoff.
 - [ ] **D-11** — SSE run-log stream never revalidates API-key callers mid-stream — **incomplete fix of #18**.
 - [ ] **D-12** — New `run_id` filter on `GET /findings` has no supporting index; two sequential scans per request, reachable by `read_only`.

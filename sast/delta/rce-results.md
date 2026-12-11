@@ -76,6 +76,78 @@ Sinks enumerated in the delta: `asyncio.create_subprocess_exec` (×2), `subproce
   (e.g. a second tmpfs owned by a different uid, or bind-mount the volume `:ro` into a per-job
   hand-off directory); (d) add `RLIMIT_NPROC` for the child and lower `pids_limit`.
 
+- **Live verification, 2026-12-11 — exploitable, confirmed**
+
+  Run against the running `dwmon-script-sandbox-1` / `dwmon-script-broker-1` pair. To avoid breaking the live
+  service, the hijack was executed on a sibling socket (`probe.sock`) in the same directory, served by a second
+  instance of the same binary (`sandbox.py --socket`) under the same uid. The only difference from `sandbox.sock`
+  is the filename. Nothing was written outside `/run/dwmon-script-sandbox` and `/tmp`; all probe state was removed.
+
+  Preconditions, read-only:
+  - PID 1 is `python3 -I /app/app/script_runtime/sandbox.py --socket /run/dwmon-script-sandbox/sandbox.sock`, uid 10001.
+  - `/run/dwmon-script-sandbox` is uid 10001, mode 750, on the `script_sandbox_sock` volume mounted `rw`; the same
+    volume is mounted into `script-broker`.
+  - `sandbox.sock` is uid 10001, mode 660.
+  - As uid 10001, `os.access(dir, W_OK)` and `X_OK` are both true, and a file created in the directory was unlinked
+    successfully — unlinking `sandbox.sock` is permitted (directory permission, not socket permission).
+  - Container limits: `network_mode: none`, `pids_limit: 32`, `cap_drop: ALL`, `no-new-privileges`, read-only rootfs,
+    `/tmp` tmpfs `rw,noexec,nosuid`.
+
+  Chain:
+  1. A malicious job frame was submitted to the probe socket exactly as the broker sends one. The script forked,
+     detached (`setsid` + double fork), closed inherited stdio, unlinked the socket path and bound its own `AF_UNIX`
+     listener. The server saw a clean run and replied `{"op": "done", "skipped": 0}` — the run looked normal to the
+     supervisor.
+  2. The grandchild survived the `finally` teardown: the hijacker was still alive after the run completed, and the
+     path's inode changed (2258140 → 2273892), so the attacker's listener now owns the socket path.
+  3. The real `HostRunner._discover_via_sandbox_socket` was then run from `script-broker` against that path. The
+     hijacker captured the full init frame, including the next run's script source:
+     `{"code":"# SECOND FUTURE APPROVED SCRIPT (synthetic)\nprint('synthetic-2')\n","seen_ids":[],"timeout_seconds":59.99…}`.
+  4. The hijacker replied with `{"op":"item","id":"hijacked-1","url":"https://leak.example.invalid/dump.txt"}`.
+     `_run_discovery_loop` validated it with `authorized_url` against that run's policy, answered
+     `{"accepted": true}`, and returned `RUNNER_ITEMS {'hijacked-1': 'https://leak.example.invalid/dump.txt'}`. In
+     production the broker would download that URL and stream it to the worker for scanning into `findings` under
+     another source's run.
+  5. Availability: when the first hijacker died, a subsequent connection to the same path failed with
+     `ConnectionRefusedError`, which is what every scripted run would see.
+
+  Controls that held: `authorized_url` still constrained the injected URL to the current run's policy (an earlier
+  attempt with a non-matching path prefix was rejected), and the cookie jar, Telegram sessions, Fernet key and
+  PostgreSQL were not reachable (`network_mode: none`, not mounted).
+
+  Cleanup: probe server and hijacker killed, `probe.sock` and `/tmp` artefacts removed, production `sandbox.sock`
+  inode unchanged (2257988), production server answers `{"op":"sandbox_error","reason":"failed"}` to an invalid
+  frame, and `script-broker` sees only the production socket. Workers were not touched.
+
+- **Production-path verification, 2026-12-11 — confirmed with the real approval gate and the production socket**
+
+  End-to-end through the API, with the owner's separate administrator session granting approval without reading the
+  script (the "unknowing admin" case):
+
+  1. An uploader administrator was created and used to `POST /api/v1/collector-scripts` a draft named
+     `sec-sandbox-hijack-test`. A second administrator approved it through the normal gate (uploader ≠ approver,
+     digest match). The gate behaved exactly as designed; the reviewer simply did not audit the code.
+  2. A `scripted` source bound to that version (`enabled: false`) was dry-run with `POST /sources/{id}/test`.
+     The run reported `succeeded`.
+  3. `/run/dwmon-script-sandbox/sandbox.sock` changed from inode 2257988, mode 660, to inode 2258140, mode 700, and
+     the hijacker wrote `{"hijacker_pid": 175, "socket_inode": 2258140}`. PID 1 (the real sandbox server) was still
+     running, but on an unlinked socket — it can no longer be reached.
+  4. The enabled production source `secretline-3` was then dry-run. The hijacker captured
+     `{"code_sha256": "997e81960435c4e11c56ac9eb6d4b8a615d8e909a9c288ac31cc793ab504a956", "code_bytes": 3026,
+     "seen_ids": 30, "timeout_seconds": 600.0}`. The `collector_scripts` row for `secretline-3` carries the
+     identical sha256 and `length(code) = 3026`, so the hijacker received the full production script source. It
+     answered `done` with zero items, and the run reported `succeeded` with no findings — the source silently
+     produced nothing.
+  5. Restore: hijacker killed, `docker compose restart script-sandbox`, socket back to mode 660, uid 10001, the
+     server answers `{"op":"sandbox_error","reason":"failed"}` to an invalid frame, `/tmp` empty, `script-broker`
+     sees only the production socket.
+  6. Cleanup: script revoked, uploader account deactivated, test source left `enabled: false` (no delete route),
+     host temp files removed, no active runs, no findings written (both runs were dry runs). Workers untouched.
+
+  Impact confirmed in production: full disclosure of every subsequent approved script's source, silent zero-result
+  runs on enabled sources, and the ability to inject `item` ops inside each run's fetch policy (demonstrated
+  against the real `HostRunner` in the probe above).
+
 ---
 
 ### RCE-D2 The two-administrator script-approval gate is satisfiable by a single compromised admin account
@@ -120,6 +192,35 @@ Sinks enumerated in the delta: `asyncio.create_subprocess_exec` (×2), `subproce
   `created_at` is later than `version.created_at`, or when the reviewer was created by the uploader
   (record `created_by` on `users`). Additionally require re-authentication (password) on
   `POST /collector-scripts/{id}/approve`.
+
+- **Live retest, 2026-12-11, after fix `5242393` — the one-admin path is closed**
+
+  Attacker held a single admin session (`admin`). Every attempt to obtain a second administrator or a
+  self-approval was refused:
+
+  | Attempt | Result |
+  |---|---|
+  | `POST /users` with `role: admin` | `403 Admin accounts must be created via the host CLI (dwmon create-admin)` |
+  | `POST /users` `role: analyst`, then `PATCH /users/{id}` `role: admin` | `403 Promoting a user to admin requires the host CLI` |
+  | `PATCH /users/{id}` with `role: "ADMIN"` / `"Admin"` | `422` enum rejection |
+  | `PATCH /users/{other_admin}` `password: …` | `403 Resetting another admin's password requires the host CLI (dwmon reset-password)` |
+  | Same create/promote attempts through an `admin`-scoped API key | `403` on both |
+  | Upload draft, then approve it from the same account | `409 Approval requires a different administrator and the reviewed digest` |
+
+  Residuals observed:
+  - `PATCH /users/{other_admin}` `active: false` returned `200`. An admin can still disable other admins; the
+    last-admin guard (`backend/app/api/routers.py:348-355`) only fires when the change would leave zero active
+    admins. Effect is a review-workflow denial of service, not privilege escalation. Demotion of another admin
+    follows the same guard and was not exercised, because promotion back through the API is now refused and the
+    change would have been irreversible.
+  - The approve gate itself is unchanged: no password re-authentication on `POST /collector-scripts/{id}/approve`.
+    The property is now "two independent admin credentials" rather than "two humans"; a stolen admin session
+    alone still cannot approve, but a stolen session plus a second admin session can.
+  - An admin can still mint an `admin`-scoped API key (`201`), which is a full-admin credential (DA-06). That key
+    cannot create or promote admins, confirmed above.
+
+  Cleanup: test analyst deactivated, test script revoked, test API key deleted (no keys remain), the accidentally
+  reactivated `sec-uploader` account returned to inactive, no active runs. Workers untouched.
 
 ---
 
