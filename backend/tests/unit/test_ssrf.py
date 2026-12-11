@@ -21,6 +21,9 @@ from app.security.ssrf import validate_outbound_url, validate_outbound_url_synta
         "ftp://example.com/file",
         "https://user:pass@example.com/",
         "http://metadata.google.internal/computeMetadata/v1/",
+        "http://100.100.100.200/latest/meta-data/",
+        "https://[::ffff:100.100.100.200]/latest/meta-data/",
+        "https://[::ffff:169.254.169.254]/latest/meta-data/",
     ],
 )
 def test_ssrf_syntax_guard_blocks_internal_and_non_http_urls(bad_url: str) -> None:
@@ -52,15 +55,28 @@ async def test_web_bs4_collector_blocks_ssrf_url() -> None:
         )
 
 
-def test_rest_source_config_blocks_ssrf_url() -> None:
-    with pytest.raises(ValueError):
-        RestSourceConfig.model_validate(
-            {
-                "url": "http://169.254.169.254/latest/meta-data/",
-                "records_path": "data",
-                "fields": {"domain": "d", "username": "u"},
-            }
-        )
+def test_rest_source_config_blocks_ssrf_and_plaintext_http_urls() -> None:
+    for bad_url in (
+        "http://169.254.169.254/latest/meta-data/",
+        "https://100.100.100.200/latest/meta-data/",
+        "http://api.example.invalid/records",
+    ):
+        with pytest.raises(ValueError):
+            RestSourceConfig.model_validate(
+                {
+                    "url": bad_url,
+                    "records_path": "data",
+                    "fields": {"domain": "d", "username": "u"},
+                }
+            )
+    valid = RestSourceConfig.model_validate(
+        {
+            "url": "https://api.example.invalid/records",
+            "records_path": "data",
+            "fields": {"domain": "d", "username": "u"},
+        }
+    )
+    assert valid.url == "https://api.example.invalid/records"
 
 
 async def test_webhook_publisher_blocks_non_https_and_private_urls() -> None:

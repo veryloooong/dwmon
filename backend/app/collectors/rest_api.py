@@ -30,7 +30,7 @@ class RestSourceConfig(BaseModel):
     @field_validator("url")
     @classmethod
     def validate_url(cls, value: str) -> str:
-        return validate_outbound_url_syntax(value)
+        return validate_outbound_url_syntax(value, require_https=True)
 
     @field_validator("records_path")
     @classmethod
@@ -68,7 +68,7 @@ class RestApiCollector:
         except ValueError:
             raise ValueError("Invalid REST source configuration") from None
 
-        safe_url = validate_outbound_url_syntax(source.url)
+        safe_url = validate_outbound_url_syntax(source.url, require_https=True)
         body = bytearray()
         await scope.report(ProgressCode.FETCH_REST)
         async with make_pinned_async_client(timeout=30.0) as client:
