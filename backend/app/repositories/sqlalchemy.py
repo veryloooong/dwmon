@@ -316,6 +316,15 @@ class SqlAlchemyRunRepository:
         )
         return list(res.scalars().all())
 
+    async def list_log_events_after(self, run_id: UUID, cursor: int, limit: int) -> list[RunLogEvent]:
+        rows = await self._s.scalars(
+            select(RunLogEvent)
+            .where(RunLogEvent.run_id == run_id, RunLogEvent.id > cursor)
+            .order_by(RunLogEvent.id)
+            .limit(limit)
+        )
+        return list(rows)
+
 
 class SqlAlchemyRunLogRepository:
     def __init__(self, factory: async_sessionmaker[AsyncSession]) -> None:
@@ -329,16 +338,6 @@ class SqlAlchemyRunLogRepository:
             )
             if status == RunStatus.RUNNING.value:
                 session.add(RunLogEvent(run_id=run_id, level=level, message=message))
-
-    async def list_after(self, run_id: UUID, cursor: int, limit: int) -> list[RunLogEvent]:
-        async with self._factory() as session:
-            rows = await session.scalars(
-                select(RunLogEvent)
-                .where(RunLogEvent.run_id == run_id, RunLogEvent.id > cursor)
-                .order_by(RunLogEvent.id)
-                .limit(limit)
-            )
-            return list(rows)
 
 
 class SqlAlchemyArtifactRepository:

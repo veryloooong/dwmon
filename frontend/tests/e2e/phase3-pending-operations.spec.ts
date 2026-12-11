@@ -311,7 +311,7 @@ test("interrupted log stream reconnects and captures final events when the run f
   expect(logAttempts).toBe(2)
 })
 
-test("transient log stream read error retries while the run is active", async ({ page, api }) => {
+test("log stream capacity error retries while the run is active", async ({ page, api }) => {
   let activeRun = { ...run, status: "running", finished_at: null as string | null, error_summary: null as string | null }
   let logAttempts = 0
   api.stub("GET", "/runs", ({ params }) => ({ json: paginated([activeRun], params) }))
@@ -319,7 +319,7 @@ test("transient log stream read error retries while the run is active", async ({
   api.stub("GET", `/runs/${run.id}/logs`, () => {
     logAttempts += 1
     if (logAttempts === 1) {
-      return { status: 502, json: { detail: "Bad gateway" } }
+      return { status: 429, json: { detail: "Too many concurrent log streams" } }
     }
     activeRun = { ...run, status: "succeeded" }
     return {

@@ -4,9 +4,121 @@ import json
 import httpx
 import pytest
 
+from app.api import run_logs
 from app.db.models import PipelineRun, RunStage, ScopeRule, Source
 from app.domain.run_logs import ProgressCode
 from app.workers.tasks import run_source_job
+
+
+@pytest.fixture
+async def log_run(api_app):
+    async with api_app.state.session_factory.begin() as session:
+        source = Source(name="synthetic-stream-limit", kind="web_bs4")
+        session.add(source)
+        await session.flush()
+        run = PipelineRun(source_id=source.id, trigger="manual", status="running")
+        session.add(run)
+        await session.flush()
+        return run
+
+
+def _stream_scope(path, headers):
+    return {
+        "type": "http", "asgi": {"version": "3.0", "spec_version": "2.3"}, "http_version": "1.1",
+        "method": "GET", "scheme": "http", "path": path, "raw_path": path.encode(), "query_string": b"",
+        "headers": [(name.lower().encode(), value.encode()) for name, value in headers.items()],
+        "client": ("127.0.0.1", 12345), "server": ("test", 80), "root_path": "",
+    }
+
+
+@pytest.mark.parametrize("same_user", [True, False])
+async def test_run_log_stream_capacity_recovers_after_disconnect(api_app, api_client, login_as, log_run, monkeypatch, same_user):
+    monkeypatch.setattr(run_logs, "_MAX_STREAMS_PER_USER", 1, raising=False)
+    monkeypatch.setattr(run_logs, "_MAX_STREAMS", 2 if same_user else 1, raising=False)
+    admin = await login_as("admin")
+    other = admin if same_user else await login_as("analyst")
+    path = f"/api/v1/runs/{log_run.id}/logs"
+    opened = asyncio.Event()
+    disconnected = asyncio.Event()
+
+    async def receive():
+        await disconnected.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(frame):
+        if frame["type"] == "http.response.start":
+            assert frame["status"] == 200
+            opened.set()
+            await asyncio.Event().wait()
+
+    first = asyncio.create_task(api_app(_stream_scope(path, admin), receive, send))
+    try:
+        await asyncio.wait_for(opened.wait(), 3)
+        # A completed run gives the second request an immediate EOF even without the cap.
+        async with api_app.state.session_factory.begin() as session:
+            completed = await session.get(PipelineRun, log_run.id)
+            completed.status = "succeeded"
+        response = await api_client.get(path, headers=other)
+        assert response.status_code == 429
+    finally:
+        disconnected.set()
+        await asyncio.wait_for(first, 3)
+    replay = await api_client.get(path, headers=other)
+    assert replay.status_code == 200
+    assert "event: done" in replay.text
+
+
+async def test_run_log_stream_expiry_releases_slot_without_marking_run_done(api_app, login_as, log_run, monkeypatch):
+    monkeypatch.setattr(run_logs, "_STREAM_LIFETIME_SECONDS", 0.25, raising=False)
+    monkeypatch.setattr(run_logs, "_MAX_STREAMS_PER_USER", 1, raising=False)
+    headers = await login_as("admin")
+    path = f"/api/v1/runs/{log_run.id}/logs"
+
+    async def open_and_expire():
+        disconnected = asyncio.Event()
+        frames = []
+
+        async def receive():
+            await disconnected.wait()
+            return {"type": "http.disconnect"}
+
+        async def send(frame):
+            frames.append(frame)
+            if frame.get("more_body"):
+                await disconnected.wait()
+
+        task = asyncio.create_task(api_app(_stream_scope(path, headers), receive, send))
+        try:
+            completed, _ = await asyncio.wait({task}, timeout=1.5)
+            assert task in completed, "Stream stayed open beyond its configured lifetime"
+        finally:
+            disconnected.set()
+            await asyncio.wait_for(task, 3)
+        assert frames[0]["status"] == 200
+        assert frames[-1] == {"type": "http.response.body", "body": b"", "more_body": False}
+        body = b"".join(frame.get("body", b"") for frame in frames)
+        assert b"Collector started" in body
+        assert b"event: done" not in body
+
+    await open_and_expire()
+    await open_and_expire()
+
+
+async def test_run_log_poll_reads_status_stages_and_events_in_one_session(api_app, log_run):
+    opened_sessions = []
+
+    def open_session():
+        session = api_app.state.session_factory()
+        opened_sessions.append(session)
+        return session
+
+    stream = run_logs.run_log_events(open_session, log_run.id)
+    try:
+        assert "Collector started" in await anext(stream)
+        assert len(opened_sessions) == 1
+        assert not opened_sessions[0].in_transaction()
+    finally:
+        await stream.aclose()
 
 
 @pytest.mark.parametrize("trigger", ["manual", "scheduled"])

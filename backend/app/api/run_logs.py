@@ -1,20 +1,97 @@
 import asyncio
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, Iterator
+from contextlib import aclosing, contextmanager, suppress
 from datetime import UTC, datetime
 from uuid import UUID
 
+from fastapi import status
+from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from starlette.types import Message, Receive, Scope, Send
 
 from app.api.deps import get_active_jwt_user
 from app.domain.enums import Role, RunStatus, StageStatus
-from app.repositories.sqlalchemy import SqlAlchemyRunLogRepository, SqlAlchemyRunRepository
+from app.repositories.sqlalchemy import SqlAlchemyRunRepository
 from app.security.auth import TokenClaims
 
 _ACTIVE = {RunStatus.RUNNING.value, RunStatus.QUEUED.value}
 _POLL_SECONDS = 1
 _HEARTBEAT_SECONDS = 10
 _BATCH_SIZE = 200
+_MAX_STREAMS_PER_USER = 2
+_MAX_STREAMS = 8
+_STREAM_LIFETIME_SECONDS = 15 * 60
+
+
+class RunLogStreamLimiter:
+    def __init__(self) -> None:
+        self._total = 0
+        self._by_user: dict[UUID, int] = {}
+
+    @contextmanager
+    def slot(self, user_id: UUID) -> Iterator[bool]:
+        count = self._by_user.get(user_id, 0)
+        if count >= _MAX_STREAMS_PER_USER or self._total >= _MAX_STREAMS:
+            yield False
+            return
+
+        self._by_user[user_id] = count + 1
+        self._total += 1
+        try:
+            yield True
+        finally:
+            self._total -= 1
+            remaining = self._by_user[user_id] - 1
+            if remaining:
+                self._by_user[user_id] = remaining
+            else:
+                del self._by_user[user_id]
+
+
+class RunLogResponse(StreamingResponse):
+    def __init__(self, events: AsyncGenerator[str, None], limiter: RunLogStreamLimiter, user_id: UUID) -> None:
+        super().__init__(
+            events,
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+        )
+        self._events = events
+        self._limiter = limiter
+        self._user_id = user_id
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        with self._limiter.slot(self._user_id) as acquired:
+            if not acquired:
+                await JSONResponse(
+                    {"detail": "Too many concurrent log streams"},
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    headers={"Cache-Control": "no-store"},
+                )(scope, receive, send)
+                return
+            async with aclosing(self._events):
+                await super().__call__(scope, receive, send)
+
+    async def stream_response(self, send: Send) -> None:
+        started = False
+
+        async def send_frame(message: Message) -> None:
+            nonlocal started
+            await send(message)
+            if message["type"] == "http.response.start":
+                started = True
+
+        deadline = asyncio.timeout(_STREAM_LIFETIME_SECONDS)
+        try:
+            async with deadline:
+                await super().stream_response(send_frame)
+        except TimeoutError:
+            if not deadline.expired() or not started:
+                raise
+            # EOF without a done event lets the UI reconnect. Bound writes to stalled clients, too.
+            with suppress(TimeoutError):
+                async with asyncio.timeout(1):
+                    await send({"type": "http.response.body", "body": b"", "more_body": False})
 
 
 def _event(timestamp: datetime, stage: str, level: str, message: str) -> str:
@@ -38,8 +115,7 @@ def _stage_level(status: str, metrics: dict | None) -> str:
 
 async def run_log_events(
     factory: async_sessionmaker[AsyncSession], run_id: UUID, *, jwt_claims: TokenClaims | None = None,
-) -> AsyncIterator[str]:
-    log_repo = SqlAlchemyRunLogRepository(factory)
+) -> AsyncGenerator[str, None]:
     cursor = 0
     started = False
     emitted_stages: set[UUID] = set()
@@ -58,8 +134,8 @@ async def run_log_events(
                 return
             finished = run.status not in _ACTIVE
             stages = await runs.list_stages(run_id)
+            events = await runs.list_log_events_after(run_id, cursor, _BATCH_SIZE)
 
-        events = await log_repo.list_after(run_id, cursor, _BATCH_SIZE)
         if not started and (run.status == RunStatus.RUNNING.value or events):
             started = True
             yield _event(run.started_at, "fetch", "INFO", "Collector started")

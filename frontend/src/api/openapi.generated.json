@@ -3497,6 +3497,9 @@
               }
             },
             "description": "Validation Error"
+          },
+          "429": {
+            "description": "Too many concurrent log streams"
           }
         },
         "security": [

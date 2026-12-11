@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.bounded_upload import MAX_UPLOAD_REQUEST_BYTES, BoundedUploadRoute
 from app.api.deps import get_app_settings, get_cipher, get_session, require_roles
-from app.api.run_logs import run_log_events
+from app.api.run_logs import RunLogResponse, run_log_events
 from app.collectors.base import CollectorRegistry, validate_rg_pattern
 from app.collectors.manual_upload import ManualUploadCollector
 from app.collectors.rest_api import RestSourceConfig
@@ -718,24 +718,28 @@ async def list_run_stages(
 @pipeline_router.get(
     "/runs/{run_id}/logs",
     response_class=StreamingResponse,
-    responses={200: {
-        "description": "Timestamped run events with JSON data frames containing stage, level, and message.",
-        "content": {"text/event-stream": {"schema": {"type": "string"}}},
-    }},
+    responses={
+        200: {
+            "description": "Timestamped run events with JSON data frames containing stage, level, and message.",
+            "content": {"text/event-stream": {"schema": {"type": "string"}}},
+        },
+        429: {"description": "Too many concurrent log streams"},
+    },
 )
 async def stream_run_logs(
     run_id: UUID,
     request: Request,
-    _user: User = Depends(require_roles(Role.ADMIN, Role.ANALYST, scope=("findings:read", "admin"))),
+    user: User = Depends(require_roles(Role.ADMIN, Role.ANALYST, scope=("findings:read", "admin"))),
     session: AsyncSession = Depends(get_session),
 ) -> StreamingResponse:
     if await SqlAlchemyRunRepository(session).get_run(run_id) is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found")
+    user_id = user.id
     await session.rollback()
-    return StreamingResponse(
+    return RunLogResponse(
         run_log_events(request.app.state.session_factory, run_id, jwt_claims=getattr(request.state, "jwt_claims", None)),
-        media_type="text/event-stream",
-        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+        request.app.state.run_log_stream_limiter,
+        user_id,
     )
 
 

@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.api.pipeline_routers import pipeline_router
 from app.api.routers import router
+from app.api.run_logs import RunLogStreamLimiter
 from app.api.script_routers import script_router
 from app.config import Settings, get_settings
 from app.db.session import create_engine_and_sessionmaker
@@ -67,6 +68,7 @@ def create_app(
     app.state.source_run_factory = create_source_run_factory(session_factory)
     app.state.redis_client = redis_client
     app.state.login_rate_limiter = LoginRateLimiter(redis_client)
+    app.state.run_log_stream_limiter = RunLogStreamLimiter()
     app.state.cipher = FernetPasswordCipher(cfg.resolved_encryption_key())
     app.state.jwt_provider = JwtTokenProvider(cfg.resolved_jwt_secret(), expire_minutes=cfg.jwt_expire_minutes)
     app.state.export_rate_limiter = SlidingWindowRateLimiter(

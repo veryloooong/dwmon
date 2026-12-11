@@ -116,7 +116,7 @@ export function RunDetailPage() {
           )
         } catch (err) {
           if (controller.signal.aborted) return
-          if (err instanceof ApiError && err.status >= 400 && err.status < 500) {
+          if (err instanceof ApiError && err.status >= 400 && err.status < 500 && err.status !== 429) {
             setLogError(err.message)
             return
           }
