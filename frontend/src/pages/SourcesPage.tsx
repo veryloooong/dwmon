@@ -15,9 +15,11 @@ import {
   Textarea,
   TextInput,
   Title,
+  UnstyledButton,
 } from "@mantine/core"
-import { Play, Plus, Upload } from "lucide-react"
-import { useNavigate } from "react-router-dom"
+import { createColumnHelper, getCoreRowModel, getSortedRowModel, useReactTable } from "@tanstack/react-table"
+import { ChevronDown, ChevronsUpDown, ChevronUp, Play, Plus, Upload } from "lucide-react"
+import { useNavigate, useSearchParams } from "react-router-dom"
 
 import { apiFetch } from "../api/client"
 import { SOURCE_KINDS } from "../api/enums.generated"
@@ -49,9 +51,25 @@ const SOURCE_KIND_LABELS: Record<string, string> = {
   rest_api: "REST API",
   manual_upload: "Manual upload",
   scripted: "Scripted",
+  secretline: "Secretline (retired)",
 }
 const CREATE_SOURCE_KINDS = SOURCE_KINDS.filter((kind) => kind !== "manual_upload")
 const RUNNABLE_SOURCE_KINDS = new Set<string>(CREATE_SOURCE_KINDS)
+
+const SOURCE_SORT_COLUMNS = [
+  { id: "name", label: "Name", sortingFn: "alphanumeric" },
+  { id: "kind", label: "Kind", sortingFn: "text" },
+  { id: "cron_expr", label: "Schedule", sortingFn: "alphanumeric" },
+  { id: "enabled", label: "Enabled", sortingFn: "basic" },
+] as const
+const sourceColumn = createColumnHelper<SourceOut>()
+const sourceColumns = SOURCE_SORT_COLUMNS.map(({ id, sortingFn }) => sourceColumn.accessor(id, { sortingFn }))
+
+const SOURCE_STATUS_OPTIONS = [
+  { value: "", label: "All statuses" },
+  { value: "enabled", label: "Enabled" },
+  { value: "disabled", label: "Disabled" },
+]
 
 function objectValue(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === "object" && !Array.isArray(value)
@@ -109,10 +127,59 @@ export function SourcesPage() {
   const { isAdmin, canTriage } = useAuth()
   const queryClient = useQueryClient()
   const navigate = useNavigate()
+  const [searchParams, setSearchParams] = useSearchParams()
 
   const { data: sources, isLoading } = useQuery({
     queryKey: ["sources"],
     queryFn: () => apiFetch<SourceOut[]>("/sources"),
+  })
+
+  const nameFilter = searchParams.get("name") ?? ""
+  const kindFilter = searchParams.get("kind") ?? ""
+  const status = searchParams.get("status")
+  const statusFilter = status === "enabled" || status === "disabled" ? status : ""
+  const hasFilters = Boolean(nameFilter || kindFilter || statusFilter)
+  const sortKey = searchParams.get("sort_by")
+  const sortBy = SOURCE_SORT_COLUMNS.find(({ id }) => id === sortKey)?.id ?? "name"
+  const descending = searchParams.get("sort_dir") === "desc"
+  const sorting = useMemo(() => [{ id: sortBy, desc: descending }], [sortBy, descending])
+
+  const updateListParams = (changes: Record<string, string>) => {
+    const next = new URLSearchParams(searchParams)
+    for (const [key, value] of Object.entries(changes)) {
+      if (value) next.set(key, value)
+      else next.delete(key)
+    }
+    setSearchParams(next, { replace: true })
+  }
+
+  const kindOptions = useMemo(() => {
+    const kinds = new Set((sources ?? []).map((source) => source.kind))
+    if (kindFilter) kinds.add(kindFilter)
+    const options = Array.from(kinds, (value) => ({
+      value,
+      label: Object.hasOwn(SOURCE_KIND_LABELS, value) ? SOURCE_KIND_LABELS[value] : value,
+    }))
+    options.sort((a, b) => a.label.localeCompare(b.label))
+    return [{ value: "", label: "All kinds" }, ...options]
+  }, [sources, kindFilter])
+
+  const filteredSources = useMemo(() => {
+    const name = nameFilter.trim().toLowerCase()
+    return (sources ?? []).filter((source) =>
+      source.name.toLowerCase().includes(name)
+      && (!kindFilter || source.kind === kindFilter)
+      && (!statusFilter || source.enabled === (statusFilter === "enabled")),
+    )
+  }, [sources, nameFilter, kindFilter, statusFilter])
+
+  const sourceTable = useReactTable({
+    data: filteredSources,
+    columns: sourceColumns,
+    state: { sorting },
+    autoResetPageIndex: false,
+    getCoreRowModel: getCoreRowModel(),
+    getSortedRowModel: getSortedRowModel(),
   })
 
   const [uploadOpen, setUploadOpen] = useState(false)
@@ -418,19 +485,70 @@ export function SourcesPage() {
         </Group>
       </Group>
 
+      <Group gap="xs" align="flex-end" wrap="wrap" className="dw-panel" p="xs">
+        <TextInput
+          label="Source name"
+          placeholder="Filter by name"
+          size="xs"
+          w={200}
+          value={nameFilter}
+          onChange={(e) => updateListParams({ name: e.currentTarget.value })}
+        />
+        <NativeSelect
+          label="Kind"
+          size="xs"
+          w={165}
+          data={kindOptions}
+          value={kindFilter}
+          onChange={(e) => updateListParams({ kind: e.currentTarget.value })}
+        />
+        <NativeSelect
+          label="Status"
+          size="xs"
+          w={125}
+          data={SOURCE_STATUS_OPTIONS}
+          value={statusFilter}
+          onChange={(e) => updateListParams({ status: e.currentTarget.value })}
+        />
+        {hasFilters && (
+          <Button size="xs" variant="subtle" onClick={() => updateListParams({ name: "", kind: "", status: "" })}>
+            Clear filters
+          </Button>
+        )}
+      </Group>
+
       <div className="dw-table-wrap">
         <table className="dw-table">
           <thead>
             <tr>
-              <th>Name</th>
-              <th>Kind</th>
-              <th>Schedule</th>
-              <th>Enabled</th>
-              <th>Actions</th>
+              {SOURCE_SORT_COLUMNS.map(({ id, label }) => {
+                const active = sortBy === id
+                const SortIcon = active ? (descending ? ChevronDown : ChevronUp) : ChevronsUpDown
+                return (
+                  <th key={id} scope="col" aria-sort={active ? (descending ? "descending" : "ascending") : undefined}>
+                    <UnstyledButton
+                      type="button"
+                      title={id === "cron_expr" ? "Sort by cron expression" : undefined}
+                      style={{
+                        display: "inline-flex", alignItems: "center", gap: 4,
+                        font: "inherit", letterSpacing: "inherit", textTransform: "inherit",
+                      }}
+                      onClick={() => updateListParams({
+                        sort_by: id === "name" ? "" : id,
+                        sort_dir: active && !descending ? "desc" : "",
+                      })}
+                    >
+                      {label}
+                      <SortIcon size={12} aria-hidden="true" />
+                    </UnstyledButton>
+                  </th>
+                )
+              })}
+              <th scope="col">Actions</th>
             </tr>
           </thead>
           <tbody>
-            {(sources ?? []).map((src) => (
+            {sourceTable.getRowModel().rows.map(({ original: src }) => (
               <tr key={src.id}>
                 <td className="dw-mono" style={{ fontWeight: 600 }}>
                   {src.name}
@@ -468,10 +586,10 @@ export function SourcesPage() {
                 </td>
               </tr>
             ))}
-            {!isLoading && (sources ?? []).length === 0 && (
+            {!isLoading && filteredSources.length === 0 && (
               <tr>
                 <td colSpan={5} style={{ color: "var(--dw-text-muted)" }}>
-                  No sources configured.
+                  {hasFilters ? "No sources match your filters." : "No sources configured."}
                 </td>
               </tr>
             )}

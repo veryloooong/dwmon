@@ -14,6 +14,66 @@ const newSourceCases = [
     config: { url: "https://synthetic.example.invalid/api", ...restSchema } },
 ]
 
+const sourceList = [
+  { ...source, id: "source-zulu", name: "Zulu Telegram", kind: "telegram_channel", cron_expr: "5 18 * * *" },
+  { ...source, id: "source-alpha", name: "Alpha Web", enabled: false },
+  { ...source, id: "source-beta", name: "Beta Telegram", kind: "telegram_channel", enabled: false, cron_expr: "20 3 * * *" },
+  { ...source, id: "source-archive", name: "Beta Archive", kind: "rest_api", cron_expr: "0 6 * * *" },
+]
+
+test("Sources combines name, kind, and status filters and restores them on reload", async ({ page, api }) => {
+  api.stub("GET", "/sources", () => ({ json: sourceList }))
+  await visit(page, "Sources")
+  const table = page.getByRole("table")
+  const sourceNames = table.locator("tbody tr > td:first-child")
+  await expect(sourceNames).toHaveCount(4)
+
+  const nameFilter = page.getByLabel("Source name", { exact: true })
+  await expect(nameFilter).toBeVisible()
+  await nameFilter.fill("BETA")
+  await expect(sourceNames).toHaveText(["Beta Archive", "Beta Telegram"])
+  await page.getByLabel("Kind", { exact: true }).selectOption({ label: "Telegram channel" })
+  await expect(sourceNames).toHaveText(["Beta Telegram"])
+  await page.getByLabel("Status", { exact: true }).selectOption({ label: "Enabled" })
+  await expect(table.getByText("No sources match your filters.")).toBeVisible()
+  await page.getByLabel("Status", { exact: true }).selectOption({ label: "Disabled" })
+  await expect(sourceNames).toHaveText(["Beta Telegram"])
+
+  await page.reload()
+  await expect(page.getByLabel("Source name", { exact: true })).toHaveValue("BETA")
+  await expect(page.getByLabel("Kind", { exact: true })).toHaveValue("telegram_channel")
+  await expect(page.getByLabel("Status", { exact: true })).toHaveValue("disabled")
+  await expect(sourceNames).toHaveText(["Beta Telegram"])
+
+  await page.getByRole("button", { name: "Clear filters" }).click()
+  await expect(sourceNames).toHaveText(["Alpha Web", "Beta Archive", "Beta Telegram", "Zulu Telegram"])
+})
+
+test("Sources sorts columns in either direction and restores the sort on reload", async ({ page, api }) => {
+  api.stub("GET", "/sources", () => ({ json: sourceList }))
+  await visit(page, "Sources")
+  const table = page.getByRole("table")
+  const sourceNames = table.locator("tbody tr > td:first-child")
+  const nameHeader = table.getByRole("button", { name: "Name", exact: true })
+
+  await nameHeader.click()
+  await expect(sourceNames).toHaveText(["Zulu Telegram", "Beta Telegram", "Beta Archive", "Alpha Web"])
+  await page.reload()
+  await expect(table.getByRole("columnheader", { name: "Name" })).toHaveAttribute("aria-sort", "descending")
+  await expect(sourceNames).toHaveText(["Zulu Telegram", "Beta Telegram", "Beta Archive", "Alpha Web"])
+  await nameHeader.click()
+  await expect(sourceNames).toHaveText(["Alpha Web", "Beta Archive", "Beta Telegram", "Zulu Telegram"])
+
+  await table.getByRole("button", { name: "Kind", exact: true }).click()
+  await expect(table.locator("tbody tr > td:nth-child(2)")).toHaveText([
+    "rest_api", "telegram_channel", "telegram_channel", "web_bs4",
+  ])
+  await table.getByRole("button", { name: "Schedule", exact: true }).click()
+  await expect(sourceNames).toHaveText(["Alpha Web", "Beta Archive", "Zulu Telegram", "Beta Telegram"])
+  await table.getByRole("button", { name: "Enabled", exact: true }).click()
+  await expect(table.locator("tbody tr > td:nth-child(4)")).toHaveText(["disabled", "disabled", "enabled", "enabled"])
+})
+
 test("source editors save a HIBP daily lookup limit", async ({ page, api }) => {
   await visit(page, "Sources")
   await page.getByRole("button", { name: "Edit Synthetic source" }).click()
