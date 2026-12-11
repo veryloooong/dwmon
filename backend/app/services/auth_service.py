@@ -11,6 +11,19 @@ ALLOWED_API_KEY_SCOPES = frozenset(
 )
 
 
+async def resolve_active_api_key(key: ApiKey | None, users: UserRepository) -> tuple[User, ApiKey] | None:
+    if key is None:
+        return None
+    if key.expires_at is not None:
+        expires_at = key.expires_at if key.expires_at.tzinfo is not None else key.expires_at.replace(tzinfo=UTC)
+        if expires_at <= datetime.now(UTC):
+            return None
+    user = await users.get_by_id(key.user_id)
+    if user is None or not user.active:
+        return None
+    return user, key
+
+
 class AuthService:
     """Manage local users, JWT login, and scoped API keys."""
 
@@ -84,20 +97,11 @@ class AuthService:
         created = await self._api_keys.create(row)
         return raw_key, created
 
-    async def verify_api_key_with_scopes(self, raw_key: str) -> tuple[User, list[str]] | None:
+    async def authenticate_api_key(self, raw_key: str) -> tuple[User, ApiKey] | None:
         key_hash = ApiKeyService.hash_key(raw_key)
-        row = await self._api_keys.get_by_hash(key_hash)
-        if row is None:
-            return None
-        if row.expires_at is not None:
-            exp = row.expires_at if row.expires_at.tzinfo is not None else row.expires_at.replace(tzinfo=UTC)
-            if exp <= datetime.now(UTC):
-                return None
-        user = await self._users.get_by_id(row.user_id)
-        if user is None or not user.active:
-            return None
-        return user, list(row.scopes or [])
+        key = await self._api_keys.get_by_hash(key_hash)
+        return await resolve_active_api_key(key, self._users)
 
     async def verify_api_key(self, raw_key: str) -> User | None:
-        resolved = await self.verify_api_key_with_scopes(raw_key)
+        resolved = await self.authenticate_api_key(raw_key)
         return resolved[0] if resolved is not None else None

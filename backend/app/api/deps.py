@@ -71,11 +71,12 @@ async def get_current_user(
 
     token = creds.credentials
     if token.startswith("dwmon_"):
-        resolved = await auth_svc.verify_api_key_with_scopes(token)
+        resolved = await auth_svc.authenticate_api_key(token)
         if resolved is None:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid API key")
-        user, scopes = resolved
-        request.state.api_key_scopes = set(scopes)
+        user, key = resolved
+        request.state.api_key_id = key.id
+        request.state.api_key_scopes = set(key.scopes or ())
         return user
 
     request.state.api_key_scopes = None

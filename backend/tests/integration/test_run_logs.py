@@ -1,11 +1,13 @@
 import asyncio
 import json
+from datetime import UTC, datetime, timedelta
+from uuid import UUID
 
 import httpx
 import pytest
 
 from app.api import run_logs
-from app.db.models import PipelineRun, RunStage, ScopeRule, Source
+from app.db.models import ApiKey, PipelineRun, RunLogEvent, RunStage, ScopeRule, Source, User
 from app.domain.run_logs import ProgressCode
 from app.workers.tasks import run_source_job
 
@@ -29,6 +31,56 @@ def _stream_scope(path, headers):
         "headers": [(name.lower().encode(), value.encode()) for name, value in headers.items()],
         "client": ("127.0.0.1", 12345), "server": ("test", 80), "root_path": "",
     }
+
+
+@pytest.mark.parametrize("change", ["revoked", "expired", "disabled", "role", "scopes"])
+async def test_api_key_log_stream_closes_when_access_ends(api_app, api_client, login_as, log_run, change):
+    admin = await login_as("admin")
+    created = await api_client.post("/api/v1/auth/api-keys", headers=admin, json={"name": "fixture-run-log-key"})
+    assert created.status_code == 201
+    key_id = UUID(created.json()["id"])
+    headers = {"Authorization": f"Bearer {created.json()['api_key']}"}
+    path = f"/api/v1/runs/{log_run.id}/logs"
+    responses = asyncio.Queue()
+    disconnected = asyncio.Event()
+
+    async def receive():
+        await disconnected.wait()
+        return {"type": "http.disconnect"}
+
+    stream = asyncio.create_task(api_app(_stream_scope(path, headers), receive, responses.put))
+    try:
+        assert (await asyncio.wait_for(responses.get(), 3))["status"] == 200
+        assert b"Collector started" in (await asyncio.wait_for(responses.get(), 3))["body"]
+        assert (await asyncio.wait_for(responses.get(), 3))["body"] == b": heartbeat\n\n"
+
+        if change == "revoked":
+            revoked = await api_client.delete(f"/api/v1/auth/api-keys/{key_id}", headers=admin)
+            assert revoked.status_code == 204
+        async with api_app.state.session_factory.begin() as session:
+            if change == "expired":
+                key = await session.get(ApiKey, key_id)
+                key.expires_at = datetime.now(UTC) - timedelta(seconds=1)
+            elif change == "scopes":
+                key = await session.get(ApiKey, key_id)
+                key.scopes = ["findings:write"]
+            elif change in {"disabled", "role"}:
+                key = await session.get(ApiKey, key_id)
+                owner = await session.get(User, key.user_id)
+                if change == "disabled":
+                    owner.active = False
+                else:
+                    owner.role = "read_only"
+            run = await session.get(PipelineRun, log_run.id)
+            run.status = "succeeded"
+            session.add(RunLogEvent(run_id=run.id, level="INFO", message="Synthetic final progress"))
+
+        assert await asyncio.wait_for(responses.get(), 3) == {
+            "type": "http.response.body", "body": b"", "more_body": False,
+        }
+    finally:
+        disconnected.set()
+        await asyncio.wait_for(stream, 3)
 
 
 @pytest.mark.parametrize("same_user", [True, False])

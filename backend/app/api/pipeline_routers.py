@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.bounded_upload import MAX_UPLOAD_REQUEST_BYTES, BoundedUploadRoute
 from app.api.deps import get_app_settings, get_cipher, get_session, require_roles
-from app.api.run_logs import RunLogResponse, run_log_events
+from app.api.run_logs import RUN_LOG_ROLES, RUN_LOG_SCOPES, RunLogResponse, run_log_events
 from app.collectors.base import CollectorRegistry, validate_rg_pattern
 from app.collectors.manual_upload import ManualUploadCollector
 from app.collectors.rest_api import RestSourceConfig
@@ -729,15 +729,21 @@ async def list_run_stages(
 async def stream_run_logs(
     run_id: UUID,
     request: Request,
-    user: User = Depends(require_roles(Role.ADMIN, Role.ANALYST, scope=("findings:read", "admin"))),
+    user: User = Depends(require_roles(*RUN_LOG_ROLES, scope=RUN_LOG_SCOPES)),
     session: AsyncSession = Depends(get_session),
 ) -> StreamingResponse:
     if await SqlAlchemyRunRepository(session).get_run(run_id) is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found")
     user_id = user.id
+    api_key_id = getattr(request.state, "api_key_id", None)
     await session.rollback()
     return RunLogResponse(
-        run_log_events(request.app.state.session_factory, run_id, jwt_claims=getattr(request.state, "jwt_claims", None)),
+        run_log_events(
+            request.app.state.session_factory,
+            run_id,
+            jwt_claims=getattr(request.state, "jwt_claims", None),
+            api_key_identity=(api_key_id, user_id) if api_key_id is not None else None,
+        ),
         request.app.state.run_log_stream_limiter,
         user_id,
     )

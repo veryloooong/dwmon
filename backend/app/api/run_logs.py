@@ -12,9 +12,16 @@ from starlette.types import Message, Receive, Scope, Send
 
 from app.api.deps import get_active_jwt_user
 from app.domain.enums import Role, RunStatus, StageStatus
-from app.repositories.sqlalchemy import SqlAlchemyRunRepository
+from app.repositories.sqlalchemy import (
+    SqlAlchemyApiKeyRepository,
+    SqlAlchemyRunRepository,
+    SqlAlchemyUserRepository,
+)
 from app.security.auth import TokenClaims
+from app.services.auth_service import resolve_active_api_key
 
+RUN_LOG_ROLES = (Role.ADMIN, Role.ANALYST)
+RUN_LOG_SCOPES = ("findings:read", "admin")
 _ACTIVE = {RunStatus.RUNNING.value, RunStatus.QUEUED.value}
 _POLL_SECONDS = 1
 _HEARTBEAT_SECONDS = 10
@@ -114,7 +121,11 @@ def _stage_level(status: str, metrics: dict | None) -> str:
 
 
 async def run_log_events(
-    factory: async_sessionmaker[AsyncSession], run_id: UUID, *, jwt_claims: TokenClaims | None = None,
+    factory: async_sessionmaker[AsyncSession],
+    run_id: UUID,
+    *,
+    jwt_claims: TokenClaims | None = None,
+    api_key_identity: tuple[UUID, UUID] | None = None,
 ) -> AsyncGenerator[str, None]:
     cursor = 0
     started = False
@@ -126,7 +137,20 @@ async def run_log_events(
         async with factory() as session:
             if jwt_claims is not None:
                 user = await get_active_jwt_user(session, UUID(jwt_claims.sub), jwt_claims)
-                if user is None or user.role not in {Role.ADMIN.value, Role.ANALYST.value}:
+                if user is None or user.role not in RUN_LOG_ROLES:
+                    return
+            elif api_key_identity is not None:
+                key_id, owner_id = api_key_identity
+                key = await SqlAlchemyApiKeyRepository(session).get_by_id(key_id)
+                resolved = await resolve_active_api_key(key, SqlAlchemyUserRepository(session))
+                if resolved is None:
+                    return
+                owner, current_key = resolved
+                if (
+                    owner.id != owner_id
+                    or owner.role not in RUN_LOG_ROLES
+                    or set(current_key.scopes or ()).isdisjoint(RUN_LOG_SCOPES)
+                ):
                     return
             runs = SqlAlchemyRunRepository(session)
             run = await runs.get_run(run_id)
