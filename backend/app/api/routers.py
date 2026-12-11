@@ -287,6 +287,11 @@ async def create_user_route(
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Username is required"
         )
+    if body.role == Role.ADMIN:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Admin accounts must be created via the host CLI (dwmon create-admin)",
+        )
     try:
         created = await auth_svc.create_user(username, body.password, body.role)
     except ValueError as exc:
@@ -330,6 +335,16 @@ async def update_user_route(
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot demote your own account"
             )
+    if body.role == Role.ADMIN and target.role != Role.ADMIN.value:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Promoting a user to admin requires the host CLI (dwmon create-admin)",
+        )
+    if target.role == Role.ADMIN.value and target.id != actor.id and body.password:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Resetting another admin's password requires the host CLI (dwmon reset-password)",
+        )
     if target.role == Role.ADMIN.value and target.active and (
         body.active is False or (body.role is not None and body.role != Role.ADMIN)
     ):

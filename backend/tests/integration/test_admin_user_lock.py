@@ -58,8 +58,8 @@ async def test_user_change_holds_transaction_advisory_lock_through_audit(postgre
                 assert sync_session.connection().scalar(lock_is_held) is True
 
         updated = await update_user_route(
-            analyst.id, UpdateUserRequest(role=Role.ADMIN), admin, session, auth
+            analyst.id, UpdateUserRequest(role=Role.READ_ONLY), admin, session, auth
         )
 
-        assert updated.role == Role.ADMIN
+        assert updated.role == Role.READ_ONLY
         assert await session.scalar(lock_is_held) is False

@@ -150,15 +150,23 @@ async def test_settings_store_unique_exclusion_patterns_in_order(api_client, log
 
 
 async def test_last_active_admin_cannot_be_demoted_or_deactivated(api_app, api_client, login_as):
+    from app.domain.enums import Role
+    from app.repositories.sqlalchemy import SqlAlchemyApiKeyRepository, SqlAlchemyUserRepository
+    from app.security.auth import PasswordHasher
+    from app.services.auth_service import AuthService
+
     admin_h = await login_as("admin")
-    # Create a second admin, deactivate the first, then verify the remaining last admin cannot be demoted.
-    second = await api_client.post(
-        "/api/v1/users",
-        headers=admin_h,
-        json={"username": "second-admin-guard", "password": "SecondAdminPass123!", "role": "admin"},
-    )
-    assert second.status_code == 201
-    second_id = second.json()["id"]
+    # Provision a second admin via AuthService (CLI path), deactivate the first, then verify last-admin guard.
+    async with api_app.state.session_factory() as session:
+        svc = AuthService(
+            users=SqlAlchemyUserRepository(session),
+            api_keys=SqlAlchemyApiKeyRepository(session),
+            hasher=PasswordHasher(),
+            jwt_provider=api_app.state.jwt_provider,
+        )
+        second = await svc.create_user("second-admin-guard", "SecondAdminPass123!", Role.ADMIN)
+        await session.commit()
+        second_id = str(second.id)
 
     users = (await api_client.get("/api/v1/users", headers=admin_h)).json()
     first_id = next(u["id"] for u in users if u["username"] == "admin")

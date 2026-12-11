@@ -52,6 +52,38 @@ def create_admin(
     asyncio.run(_run())
 
 
+@app.command("reset-password")
+def reset_password(
+    username: str = typer.Option(..., "--username", "-u"),
+    password: str = typer.Option(..., "--password", "-p", prompt=True, confirmation_prompt=True, hide_input=True),
+) -> None:
+    """Reset a local user's password via host CLI and revoke existing JWT sessions."""
+    if len(password) < 8:
+        raise typer.BadParameter("Password must be at least 8 characters")
+    cfg = get_settings()
+
+    async def _run() -> None:
+        engine, factory = create_engine_and_sessionmaker(cfg.database_url)
+        async with factory() as session:
+            users = SqlAlchemyUserRepository(session)
+            svc = AuthService(
+                users=users,
+                api_keys=SqlAlchemyApiKeyRepository(session),
+                hasher=PasswordHasher(),
+                jwt_provider=JwtTokenProvider(cfg.resolved_jwt_secret()),
+            )
+            target = await users.get_by_username(username.strip())
+            if target is None:
+                typer.echo(f"User not found: {username}", err=True)
+                raise typer.Exit(code=1)
+            await svc.update_user(target, password=password)
+            await session.commit()
+            typer.echo(f"Reset password for {target.username} ({target.role}) and revoked active JWT sessions")
+        await engine.dispose()
+
+    asyncio.run(_run())
+
+
 @app.command("migrate-csv")
 def migrate_csv(
     csv_path: Path = typer.Argument(..., exists=True, dir_okay=False, readable=True),

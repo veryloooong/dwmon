@@ -17,6 +17,7 @@ test("admin can quick-jump to a System view from the grouped sidebar", async ({ 
 test("admin user management tab creates and disables users", async ({ page, api }) => {
   const users = [
     { id: account.id, username: "fixture-user", role: "admin", active: true },
+    { id: "00000000-0000-4000-8000-000000000002", username: "second-admin", role: "admin", active: true },
     { id: "00000000-0000-0000-0000-000000000999", username: "analyst-1", role: "analyst", active: true },
   ]
   api.stub("GET", "/users", () => ({ json: users }))
@@ -32,15 +33,22 @@ test("admin user management tab creates and disables users", async ({ page, api 
     return { status: 201, json: created }
   })
   api.stub("PATCH", "/users/00000000-0000-0000-0000-000000000999", ({ body }) => {
-    Object.assign(users[1], body as Record<string, unknown>)
-    return { json: users[1] }
+    Object.assign(users[2], body as Record<string, unknown>)
+    return { json: users[2] }
   })
 
   await signIn(page)
   await page.getByRole("link", { name: "Users" }).click()
   await expect(page.getByRole("heading", { name: "Users" })).toBeVisible()
+  // Other admin password reset is disabled in UI (host CLI only).
+  await expect(
+    page.getByRole("row", { name: /second-admin/ }).getByRole("button", { name: "Reset password" }),
+  ).toBeDisabled()
+
   await page.getByRole("button", { name: "New user" }).click()
   const dialog = page.getByRole("dialog", { name: "New user" })
+  const roleOptions = await dialog.getByLabel("Role").locator("option").allTextContents()
+  expect(roleOptions).not.toContain("Admin")
   await dialog.getByLabel("Username").fill("new-viewer")
   await dialog.getByLabel("Password").fill("StrongPass99!")
   await dialog.getByRole("button", { name: "Create user" }).click()

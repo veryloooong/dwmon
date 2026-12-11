@@ -55,6 +55,10 @@ export function UsersPage() {
   }
 
   const roleOptions = ROLES.map((r) => ({ value: r, label: ROLE_LABELS[r] ?? r }))
+  const nonAdminRoleOptions = ROLES.filter((r) => r !== "admin").map((r) => ({
+    value: r,
+    label: ROLE_LABELS[r] ?? r,
+  }))
 
   const handleCreate = async () => {
     setSaving(true)
@@ -139,6 +143,11 @@ export function UsersPage() {
         </Text>
       )}
 
+      <Text size="xs" c="dimmed">
+        Admin accounts, admin promotions, and other-admin password resets are restricted to the host CLI (
+        <span className="dw-mono">dwmon create-admin</span> / <span className="dw-mono">dwmon reset-password</span>).
+      </Text>
+
       <div className="dw-table-wrap">
         <table className="dw-table">
           <thead>
@@ -152,6 +161,7 @@ export function UsersPage() {
           <tbody>
             {users.map((u) => {
               const isSelf = currentUser?.id === u.id
+              const isOtherAdmin = u.role === "admin" && !isSelf
               return (
                 <tr key={u.id}>
                   <td className="dw-mono">
@@ -164,7 +174,7 @@ export function UsersPage() {
                       size="xs"
                       w={130}
                       value={u.role}
-                      data={roleOptions}
+                      data={u.role === "admin" ? roleOptions : nonAdminRoleOptions}
                       disabled={isSelf || saving}
                       onChange={(e) => void updateUser(u.id, { role: e.currentTarget.value as Role })}
                     />
@@ -177,6 +187,8 @@ export function UsersPage() {
                       <Button
                         size="compact-xs"
                         variant="default"
+                        disabled={isOtherAdmin || saving}
+                        title={isOtherAdmin ? "Reset other admin passwords via host CLI" : undefined}
                         onClick={() => {
                           setErrorMsg(null)
                           setResetPassword("")
@@ -227,7 +239,7 @@ export function UsersPage() {
           <NativeSelect
             label="Role"
             value={newRole}
-            data={roleOptions}
+            data={nonAdminRoleOptions}
             onChange={(e) => setNewRole(e.currentTarget.value as Role)}
           />
           {errorMsg && (

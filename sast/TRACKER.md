@@ -105,7 +105,7 @@ No SQL injection, no XSS sink, no XXE/SSTI/GraphQL, no hardcoded secret, no miss
 ### Medium
 
 - [x] **D-03** — Sandbox script runs as the same uid that owns the shared socket volume and can hijack `sandbox.sock` for every later run — Fixed (`script-sandbox` isolates untrusted scripts as dedicated non-root `uid/gid 10002` with `0` caps inside `start_new_session=True`, `/run/dwmon-script-sandbox` is `0750 0:10001`, `os.killpg` + uid process sweep + Docker `init: true` reap all forked/`setsid` grandchildren, and `sandbox.sock` inode integrity verified on every connection; verified live in Docker).
-- [ ] **D-04** — Two-administrator script approval is satisfiable by one compromised admin (`uploader_id != caller.id` only).
+- [x] **D-04** — Two-administrator script approval is satisfiable by one compromised admin (`uploader_id != caller.id` only) — Fixed (CLI-only admin lifecycle: `POST /api/v1/users` rejects `role=admin`, `PATCH /api/v1/users/{id}` rejects promotion to `admin` and password reset on another `admin`; added `dwmon reset-password` CLI command and updated `UsersPage.tsx`).
 - [ ] **D-05** — Run cancel is not enforced after the fetch stage; an API-triggered run cannot be aborted and overwrites `CANCELLED` with `SUCCEEDED`.
 - [ ] **D-06** — `web_bs4.skip_if_regex` is an unvalidated, unbounded `re` pattern applied to untrusted scraped text on the worker event loop; `pagination.max_pages` unbounded — **incomplete fix of #23**.
 - [ ] **D-07** — Bounded exclusion matching fails open on budget exhaustion or an uncompilable pattern; validator compiles with `re` while matching uses `regex` — **incomplete fix of #23**.

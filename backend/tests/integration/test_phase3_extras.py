@@ -42,7 +42,7 @@ async def test_admin_user_management_requires_admin_api_key_scope(api_client, lo
     assert denied.json()["detail"] == "Insufficient API key scope"
 
 
-@pytest.mark.parametrize("target_role", ["analyst", "admin"])
+@pytest.mark.parametrize("target_role", ["analyst", "read_only"])
 async def test_password_reset_persists_and_audits_only_metadata(api_app, api_client, login_as, target_role):
     headers = await login_as("admin")
     initial = "SyntheticInitial123!"
@@ -155,6 +155,74 @@ async def test_user_management_requires_admin_and_supports_crud(api_client, logi
         json={"username": "secops-analyst", "password": "StrongPassword99!"},
     )
     assert blocked_login.status_code == 401
+
+
+async def test_admin_lifecycle_restricted_to_cli(api_app, api_client, login_as):
+    """Regression for D-04: web admins cannot mint, promote, or reset passwords for other admins."""
+    from app.domain.enums import Role
+    from app.repositories.sqlalchemy import SqlAlchemyApiKeyRepository, SqlAlchemyUserRepository
+    from app.security.auth import PasswordHasher
+    from app.services.auth_service import AuthService
+
+    admin_headers = await login_as("admin")
+    users = (await api_client.get("/api/v1/users", headers=admin_headers)).json()
+    self_admin_id = next(u["id"] for u in users if u["username"] == "admin")
+    analyst_id = next(u["id"] for u in users if u["username"] == "analyst")
+
+    # 1. Creating an admin via HTTP must be rejected.
+    mint_admin = await api_client.post(
+        "/api/v1/users",
+        headers=admin_headers,
+        json={"username": "rogue-admin", "password": "RoguePassword123!", "role": "admin"},
+    )
+    assert mint_admin.status_code == 403
+
+    # 2. Promoting an analyst to admin via HTTP must be rejected.
+    promote = await api_client.patch(
+        f"/api/v1/users/{analyst_id}",
+        headers=admin_headers,
+        json={"role": "admin"},
+    )
+    assert promote.status_code == 403
+
+    # 3. Seed a second CLI-provisioned admin; another web admin cannot reset their password.
+    async with api_app.state.session_factory() as session:
+        svc = AuthService(
+            users=SqlAlchemyUserRepository(session),
+            api_keys=SqlAlchemyApiKeyRepository(session),
+            hasher=PasswordHasher(),
+            jwt_provider=api_app.state.jwt_provider,
+        )
+        second_admin = await svc.create_user("cli-admin-2", "CliAdminPass123!", Role.ADMIN)
+        await session.commit()
+        second_admin_id = str(second_admin.id)
+
+    reset_other_admin = await api_client.patch(
+        f"/api/v1/users/{second_admin_id}",
+        headers=admin_headers,
+        json={"password": "HijackPassword123!"},
+    )
+    assert reset_other_admin.status_code == 403
+
+    # 4. Self password reset and deactivating another admin (when >=2 active) still work.
+    self_reset = await api_client.patch(
+        f"/api/v1/users/{self_admin_id}",
+        headers=admin_headers,
+        json={"password": "OwnNewPassword123!"},
+    )
+    assert self_reset.status_code == 200
+    fresh_login = await api_client.post(
+        "/api/v1/auth/login",
+        json={"username": "admin", "password": "OwnNewPassword123!"},
+    )
+    assert fresh_login.status_code == 200
+    fresh_headers = {"Authorization": f"Bearer {fresh_login.json()['access_token']}"}
+    deactivate_other = await api_client.patch(
+        f"/api/v1/users/{second_admin_id}",
+        headers=fresh_headers,
+        json={"active": False},
+    )
+    assert deactivate_other.status_code == 200
 
 
 async def test_findings_and_accounts_support_server_sorting(api_app, api_client, login_as):
