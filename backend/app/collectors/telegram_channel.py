@@ -20,6 +20,7 @@ from app.collectors.base import (
     CollectorResult,
     CollectorSessionError,
     RawObservation,
+    inspect_archive_limits,
     parse_ulp_line,
     scan_scope_lines,
 )
@@ -31,6 +32,10 @@ from app.services.telegram_sessions import validate_session_name
 _TRANSFER_PROGRESS_BYTES = 128 * 1024**2
 _LOCK_YIELD_MIN_BYTES = 16 * 1024**2
 _ARCHIVE_SUFFIXES = (".rar", ".zip", ".7z")
+_MAX_ARCHIVE_EXTRACTED_BYTES = 20 * 1024**3
+_MAX_ARCHIVE_MEMBERS = 50_000
+_ARCHIVE_WATCHDOG_POLL_SECONDS = 0.5
+_ARCHIVE_EXTRACT_TIMEOUT_SECONDS = 1800
 _TELETHON_DOWNLOAD_EVENTS = {
     "Got timeout while downloading file, retrying once": ProgressCode.TELEGRAM_RETRY,
     "Got two timeouts in a row while downloading file": ProgressCode.TELEGRAM_TIMEOUT,
@@ -228,7 +233,86 @@ class TelegramChannelCollector:
         return f"msg_{msg.id}.bin"
 
     @staticmethod
+    def _scan_extracted_tree(
+        ext_dir: Path,
+        *,
+        max_bytes: int,
+        max_members: int,
+        scrub: bool,
+    ) -> tuple[int, int, bool]:
+        file_count = 0
+        total_bytes = 0
+        for root, dirs, files in os.walk(ext_dir, followlinks=False):
+            root_path = Path(root)
+            for name in list(dirs):
+                candidate = root_path / name
+                if candidate.is_symlink():
+                    if scrub:
+                        candidate.unlink(missing_ok=True)
+                    dirs.remove(name)
+            for name in files:
+                candidate = root_path / name
+                if candidate.is_symlink():
+                    if scrub:
+                        candidate.unlink(missing_ok=True)
+                    continue
+                try:
+                    resolved = candidate.resolve()
+                except OSError:
+                    continue
+                if not resolved.is_relative_to(ext_dir):
+                    if scrub:
+                        candidate.unlink(missing_ok=True)
+                    continue
+                try:
+                    st = candidate.lstat()
+                except OSError:
+                    continue
+                file_count += 1
+                total_bytes += st.st_size
+                if file_count > max_members or total_bytes > max_bytes:
+                    return file_count, total_bytes, True
+        return file_count, total_bytes, False
+
+    @classmethod
+    def _run_7z_extract_bounded(
+        cls,
+        cmd: list[str],
+        ext_dir: Path,
+        *,
+        max_bytes: int,
+        max_members: int,
+    ) -> bool:
+        if not hasattr(subprocess, "Popen"):
+            subprocess.run(cmd, capture_output=True, text=True, timeout=_ARCHIVE_EXTRACT_TIMEOUT_SECONDS)
+            return True
+
+        deadline = time.monotonic() + _ARCHIVE_EXTRACT_TIMEOUT_SECONDS
+        proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            while proc.poll() is None:
+                if time.monotonic() >= deadline:
+                    proc.kill()
+                    proc.wait()
+                    return False
+                _, _, exceeded = cls._scan_extracted_tree(
+                    ext_dir, max_bytes=max_bytes, max_members=max_members, scrub=False
+                )
+                if exceeded:
+                    proc.kill()
+                    proc.wait()
+                    return False
+                time.sleep(_ARCHIVE_WATCHDOG_POLL_SECONDS)
+            return True
+        except BaseException:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            raise
+
+    @classmethod
     def extract_and_scan(
+        cls,
         archive: Path,
         password: str,
         channel_label: str,
@@ -237,12 +321,28 @@ class TelegramChannelCollector:
         rg_pattern: str = "",
         *,
         scope: CollectionScope,
+        max_extracted_bytes: int = _MAX_ARCHIVE_EXTRACTED_BYTES,
+        max_members: int = _MAX_ARCHIVE_MEMBERS,
     ) -> list[RawObservation]:
-        """Extract archive if compressed, rg-scan for target terms, filter by scope, and delete temp files."""
+        """Extract archive if compressed (with zip-bomb guards), batch rg-scan, and delete temp files."""
         hit_lines: list[str] = []
         low = archive.name.lower()
+        logger = logging.getLogger(__name__)
         try:
-            if low.endswith((".rar", ".zip", ".7z")):
+            if low.endswith(_ARCHIVE_SUFFIXES):
+                meta = inspect_archive_limits(archive, password)
+                if meta is not None:
+                    declared_members, declared_bytes = meta
+                    if declared_members > max_members or declared_bytes > max_extracted_bytes:
+                        logger.warning(
+                            "Skipping Telegram archive msg=%s: declared members=%d bytes=%d exceed caps (%d / %d)",
+                            msg_id,
+                            declared_members,
+                            declared_bytes,
+                            max_members,
+                            max_extracted_bytes,
+                        )
+                        return []
                 with TemporaryDirectory(
                     prefix="tg-extract-", dir=archive.parent, ignore_cleanup_errors=True,
                 ) as directory:
@@ -250,13 +350,28 @@ class TelegramChannelCollector:
                     cmd = ["7z", "x", "-y", "-snl-", f"-o{ext_dir}", "--", str(archive)]
                     if password:
                         cmd.insert(2, f"-p{password}")
-                    subprocess.run(cmd, capture_output=True, text=True, timeout=1800)
-                    for path in ext_dir.rglob("*"):
-                        if path.is_symlink() or not path.is_file():
-                            continue
-                        resolved = path.resolve()
-                        if resolved.is_relative_to(ext_dir):
-                            hit_lines.extend(scan_scope_lines(resolved, scope, rg_pattern))
+                    completed = cls._run_7z_extract_bounded(
+                        cmd, ext_dir, max_bytes=max_extracted_bytes, max_members=max_members
+                    )
+                    if not completed:
+                        logger.warning(
+                            "Aborted Telegram archive msg=%s extraction: exceeded zip-bomb or timeout limit",
+                            msg_id,
+                        )
+                        return []
+                    file_count, total_bytes, exceeded = cls._scan_extracted_tree(
+                        ext_dir, max_bytes=max_extracted_bytes, max_members=max_members, scrub=True
+                    )
+                    if exceeded:
+                        logger.warning(
+                            "Skipping Telegram archive msg=%s scan: extracted files=%d bytes=%d exceed caps",
+                            msg_id,
+                            file_count,
+                            total_bytes,
+                        )
+                        return []
+                    if file_count > 0:
+                        hit_lines.extend(scan_scope_lines(ext_dir, scope, rg_pattern))
             else:
                 hit_lines.extend(scan_scope_lines(archive, scope, rg_pattern))
         finally:

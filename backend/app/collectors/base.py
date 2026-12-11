@@ -127,6 +127,54 @@ def validate_rg_pattern(pattern: object) -> str:
     return stripped
 
 
+def inspect_archive_limits(archive: Path, password: str = "") -> tuple[int, int] | None:
+    """Inspect archive member count and total uncompressed bytes via `7z l -slt` without extracting."""
+    cmd = ["7z", "l", "-slt", f"-p{password}", "--", str(archive)]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if proc.returncode != 0:
+        return None
+
+    in_entries = False
+    member_count = 0
+    total_bytes = 0
+    has_path = False
+    is_folder = False
+    entry_size = 0
+
+    def _flush() -> None:
+        nonlocal member_count, total_bytes, has_path, is_folder, entry_size
+        if has_path and not is_folder:
+            member_count += 1
+            total_bytes += entry_size
+        has_path = False
+        is_folder = False
+        entry_size = 0
+
+    for line in proc.stdout.splitlines():
+        if not in_entries:
+            if line.strip() == "----------":
+                in_entries = True
+            continue
+        if not line.strip():
+            _flush()
+            continue
+        if line.startswith("Path = "):
+            if has_path:
+                _flush()
+            has_path = True
+        elif line.startswith("Folder = "):
+            is_folder = line.split("=", 1)[1].strip() == "+"
+        elif line.startswith("Size = "):
+            raw_size = line.split("=", 1)[1].strip()
+            if raw_size.isdigit():
+                entry_size = int(raw_size)
+    _flush()
+    return member_count, total_bytes
+
+
 def scan_scope_lines(target: Path, scope: CollectionScope, extra_pattern: str = "") -> list[str]:
     if not scope.company_domains:
         return []
@@ -134,7 +182,7 @@ def scan_scope_lines(target: Path, scope: CollectionScope, extra_pattern: str = 
     validated_extra = validate_rg_pattern(extra_pattern) if extra_pattern else ""
     if validated_extra:
         patterns.append(validated_extra)
-    command = ["rg", "-i", "-N", "--no-heading"]
+    command = ["rg", "-i", "-N", "--no-heading", "--no-filename", "--no-ignore", "--hidden"]
     for pattern in patterns:
         command.extend(("-e", pattern))
     result = subprocess.run([*command, "--", str(target)], capture_output=True, text=True, timeout=300)

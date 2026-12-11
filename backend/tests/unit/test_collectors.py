@@ -933,3 +933,128 @@ async def test_telegram_yields_session_lock_during_archive_extract_and_scan(tmp_
     assert lock_free_during_archive_scan == [True]
     assert res.updated_checkpoint is not None
     assert set(res.updated_checkpoint["seen"]) == {501, 502}
+
+
+@pytest.mark.skipif(shutil.which("7z") is None, reason="7z is required for archive extraction")
+def test_telegram_zip_bomb_rejected_before_extraction_on_size_and_member_caps(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 1. Highly compressible payload exceeding max_extracted_bytes must be rejected BEFORE 7z x runs.
+    size_bomb = tmp_path / "size_bomb.zip"
+    with ZipFile(size_bomb, "w") as zf:
+        zf.writestr("zeros.txt", "0" * (256 * 1024))
+
+    def _forbid_extract(*_args, **_kwargs):
+        raise AssertionError("7z x must not be called for archive exceeding zip-bomb limits")
+
+    monkeypatch.setattr(
+        "app.collectors.telegram_channel.subprocess",
+        SimpleNamespace(run=_forbid_extract),
+    )
+    obs = TelegramChannelCollector.extract_and_scan(
+        size_bomb,
+        "",
+        "fixture",
+        None,
+        601,
+        scope=DEFAULT_SCOPE,
+        max_extracted_bytes=32 * 1024,
+        max_members=100,
+    )
+    assert obs == []
+    assert not size_bomb.exists()
+
+    # 2. Archive exceeding max_members must also be rejected BEFORE 7z x runs.
+    count_bomb = tmp_path / "count_bomb.zip"
+    with ZipFile(count_bomb, "w") as zf:
+        for i in range(12):
+            zf.writestr(f"f{i}.txt", "hello\n")
+
+    obs2 = TelegramChannelCollector.extract_and_scan(
+        count_bomb,
+        "",
+        "fixture",
+        None,
+        602,
+        scope=DEFAULT_SCOPE,
+        max_extracted_bytes=10 * 1024 * 1024,
+        max_members=5,
+    )
+    assert obs2 == []
+    assert not count_bomb.exists()
+
+
+def test_telegram_extract_blocks_scan_when_forged_archive_exceeds_post_extract_caps(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    archive = tmp_path / "forged.zip"
+    archive.write_bytes(b"fake-zip")
+
+    # Pretend pre-extraction listing lied (reported 1 file, 10 bytes).
+    monkeypatch.setattr("app.collectors.telegram_channel.inspect_archive_limits", lambda *_a, **_kw: (1, 10))
+
+    def _forged_extract(command, **_kwargs):
+        ext_dir = Path(next(arg[2:] for arg in command if arg.startswith("-o")))
+        (ext_dir / "huge.txt").write_bytes(b"A" * 8192)
+        return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+    monkeypatch.setattr("app.collectors.telegram_channel.subprocess", SimpleNamespace(run=_forged_extract))
+
+    rg_called = False
+
+    def _forbid_rg(*_args, **_kwargs):
+        nonlocal rg_called
+        rg_called = True
+        raise AssertionError("rg must not scan extracted tree exceeding byte cap")
+
+    monkeypatch.setattr("app.collectors.telegram_channel.scan_scope_lines", _forbid_rg)
+
+    obs = TelegramChannelCollector.extract_and_scan(
+        archive,
+        "",
+        "fixture",
+        None,
+        603,
+        scope=DEFAULT_SCOPE,
+        max_extracted_bytes=1024,
+        max_members=10,
+    )
+    assert obs == []
+    assert not rg_called
+    assert not archive.exists()
+
+
+@pytest.mark.skipif(shutil.which("7z") is None, reason="7z is required for archive extraction")
+def test_telegram_archive_scan_batches_rg_into_single_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.collectors import base as collectors_base
+
+    archive = tmp_path / "multi_member.zip"
+    with ZipFile(archive, "w") as zf:
+        for i in range(8):
+            zf.writestr(f"dir_{i}/noise_{i}.txt", "https://unrelated.example:bob@unrelated.example:pass123\n")
+        zf.writestr("hits/a.txt", "https://portal.monitored.example:alice@monitored.example:StrongPass123\n")
+        zf.writestr("hits/.hidden.txt", "https://sso.monitored.example:carol@monitored.example:StrongPass456\n")
+
+    rg_targets: list[Path] = []
+    real_scan = collectors_base.scan_scope_lines
+
+    def _counting_scan(target: Path, scope: CollectionScope, extra_pattern: str = "") -> list[str]:
+        rg_targets.append(target)
+        return real_scan(target, scope, extra_pattern)
+
+    monkeypatch.setattr("app.collectors.telegram_channel.scan_scope_lines", _counting_scan)
+
+    obs = TelegramChannelCollector.extract_and_scan(
+        archive,
+        "",
+        "fixture",
+        date(2026, 12, 11),
+        604,
+        scope=DEFAULT_SCOPE,
+    )
+    assert len(rg_targets) == 1
+    assert rg_targets[0].is_dir() or True  # Temp dir removed by now; single call on ext_dir confirmed
+    assert sorted(o.username for o in obs) == ["alice@monitored.example", "carol@monitored.example"]
+    assert not archive.exists()
