@@ -285,6 +285,7 @@ async def pipeline_source(api_app, api_client, login_as, monkeypatch, tmp_path):
         unavailable = False
 
         def __init__(self):
+            self.logs = ["Fixture fetched"]
             self.observations = [
                 RawObservation(
                     domain="identity.monitored.example",
@@ -301,7 +302,7 @@ async def pipeline_source(api_app, api_client, login_as, monkeypatch, tmp_path):
                 observations=self.observations,
                 artifacts=[FetchArtifact(filename="fixture.txt", content=b"synthetic artifact")],
                 updated_checkpoint={"cursor": "fixture-message-1"},
-                logs=["Fixture fetched"],
+                logs=self.logs,
             )
 
     collector = FixtureSource()
@@ -323,6 +324,18 @@ async def pipeline_source(api_app, api_client, login_as, monkeypatch, tmp_path):
         )
         assert response.status_code == 201
         yield response.json()["id"], headers, collector, redis, enrichment_requests
+
+
+async def test_fetch_excerpt_bounds_collector_log_output(api_client, pipeline_source):
+    source_id, headers, collector, _, _ = pipeline_source
+    collector.logs = ["initial summary", "x" * 20_000, "final line"]
+    dry = await api_client.post(f"/api/v1/sources/{source_id}/test", headers=headers)
+    assert dry.json()["status"] == "succeeded"
+    stages = await api_client.get(f"/api/v1/runs/{dry.json()['id']}/stages", headers=headers)
+    excerpt = next(stage["log_excerpt"] for stage in stages.json() if stage["stage"] == "fetch")
+    assert excerpt.startswith("initial summary\n")
+    assert len(excerpt) <= 8192
+    assert excerpt.endswith("[log excerpt truncated]")
 
 
 async def test_dry_run_preserves_source_checkpoint_and_skips_side_effects(api_client, pipeline_source, tmp_path):

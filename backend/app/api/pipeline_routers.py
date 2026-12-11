@@ -67,6 +67,7 @@ pipeline_router = APIRouter(prefix="/api/v1")
 oathnet_router = APIRouter(route_class=BoundedUploadRoute)
 HibpDailyLimit = Annotated[int, Field(strict=True, ge=1)]
 _MANUAL_UPLOAD_SOURCE = "manual-upload"
+_NOTIFICATION_READ_BATCH_SIZE = 500
 _TELEGRAM_BINDING_KEYS = ("channel", "session_name", "api_id", "api_hash")
 _SOURCE_CONFIG_KEYS: dict[str, frozenset[str]] = {
     SourceKind.TELEGRAM_CHANNEL: frozenset({
@@ -252,6 +253,7 @@ class PaginatedNotificationsOut(BaseModel):
 
 class NotificationsMarkedOut(BaseModel):
     marked: int
+    has_more: bool
 
 
 async def _get_source_run_session(
@@ -808,14 +810,15 @@ async def mark_all_notifications_read(
     user: User = Depends(require_roles(Role.ADMIN, Role.ANALYST, scope="notifications:write")),
     session: AsyncSession = Depends(get_session),
 ) -> NotificationsMarkedOut:
-    notification_ids = await SqlAlchemyNotificationRepository(session).mark_all_read(user.id)
-    if notification_ids:
-        await SqlAlchemyAuditRepository(session).add_many([
-            AuditEvent(actor=user.username, action="notification.read", target_type="notification", target_id=notice_id)
-            for notice_id in notification_ids
-        ])
+    marked, has_more = await SqlAlchemyNotificationRepository(session).mark_all_read(
+        user.id, limit=_NOTIFICATION_READ_BATCH_SIZE,
+    )
+    if marked:
+        await SqlAlchemyAuditRepository(session).add(AuditEvent(
+            actor=user.username, action="notification.read_all", target_type="notification", diff={"marked": marked},
+        ))
     await session.commit()
-    return NotificationsMarkedOut(marked=len(notification_ids))
+    return NotificationsMarkedOut(marked=marked, has_more=has_more)
 
 
 @pipeline_router.patch("/notifications/{notification_id}/read", response_model=NotificationOut)

@@ -113,14 +113,14 @@ No SQL injection, no XSS sink, no XXE/SSTI/GraphQL, no hardcoded secret, no miss
 - [x] **D-09** — Login throttle keying — **withdrawn 2026-12-11 after live verification.** uvicorn 0.56.0 defaults `proxy_headers=True` and resolves `forwarded_allow_ips` from `FORWARDED_ALLOW_IPS=172.30.253.2`, so `ProxyHeadersMiddleware` is installed and the limiter keys on the real client address; a spoofed `X-Forwarded-For` is overwritten by nginx and ignored on the direct port. Retained as informational: the behaviour depends on that compose key, successful logins consume budget, and host traffic to `:8000` shares one bucket.
 - [x] **D-10** — SSE run-log stream has no concurrency cap and no lifetime bound; two DB sessions per second per stream — Fixed. Limit two streams per account and eight per API process, close each stream after 15 minutes, and use one session per poll. The browser retries temporary `429` responses with bounded backoff.
 - [x] **D-11** — SSE run-log stream never revalidates API-key callers mid-stream — Fixed. Each poll resolves the validated key ID and checks revocation, expiration, scopes, and the original owner's status and role before reading logs.
-- [ ] **D-12** — New `run_id` filter on `GET /findings` has no supporting index; two sequential scans per request, reachable by `read_only`.
-- [ ] **D-13** — `PATCH /notifications/read-all` is an unbounded single-transaction write with one audit row per notification.
-- [ ] **D-14** — Run-log events are append-only with no retention or per-run cap; `CollectorResult.logs` is unbounded into `log_excerpt`.
-- [ ] **D-15** — Deactivating and reactivating a user resurrects every JWT issued to that account (`jwt_version` rotates only on password change) — **residual of #18**.
-- [ ] **D-16** — Revoking an approved collector script does not stop an in-flight run.
-- [ ] **D-17** — Telegram seen-id checkpoint truncation plus a non-advanced `last_run` re-downloads old messages every run.
-- [ ] **D-18** — Telegram session-pool lock wait has no timeout and is not cancellable.
-- [ ] **D-19** — Failed `7z` extraction is treated as "zero hits" and permanently marks the message seen.
+- [x] **D-12** — The `run_id` filter on `GET /findings` lacked a supporting index. Alembic revision `0008_finding_first_run_index` adds a non-unique index on `findings.first_run_id` for the count and page queries.
+- [x] **D-13** — Fixed. Mark All acknowledges at most 500 notifications per request and records one audit event per batch. The UI completes all batches.
+- [x] **D-14** — Fixed. The scheduler prunes run-log events older than 30 days in bounded batches. Each run can record up to 1,000 progress events, and fetch excerpts are capped at 50 collector log entries and 8,192 characters.
+- [x] **D-15** — Fixed. Changes to account activation or role rotate the JWT version. Repeating the current settings preserves the session.
+- [x] **D-16** — Revoking an approved collector script does not stop an in-flight run. Ignored at the owner's request.
+- [x] **D-17** — Telegram can re-download messages whose seen IDs fall out of the checkpoint. Ignored at the owner's request.
+- [x] **D-18** — Fixed. Telegram runs wait up to five minutes for a session lock. Source validation and dry runs retain the two-second limit. Run cancellation interrupts the wait.
+- [x] **D-19** — Fixed. A failed or timed-out `7z` extraction fails Fetch and leaves the message eligible for retry. Archive size and member limits still skip capped files.
 
 ### Low and informational
 

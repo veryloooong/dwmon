@@ -1,7 +1,7 @@
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
-from sqlalchemy import DateTime, Select, Uuid, func, literal, select
+from sqlalchemy import DateTime, Select, Uuid, delete, func, literal, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -235,10 +235,6 @@ class SqlAlchemyAuditRepository:
         await self._s.flush()
         return event
 
-    async def add_many(self, events: list[AuditEvent]) -> None:
-        self._s.add_all(events)
-        await self._s.flush()
-
     async def list_events(self, limit: int = 100, offset: int = 0) -> tuple[list[AuditEvent], int]:
         total = int((await self._s.execute(select(func.count(AuditEvent.id)))).scalar_one())
         res = await self._s.execute(
@@ -324,6 +320,16 @@ class SqlAlchemyRunRepository:
             .limit(limit)
         )
         return list(rows)
+
+    async def purge_log_events_before(self, before: datetime, *, limit: int) -> int:
+        expired = (
+            select(RunLogEvent.id)
+            .where(RunLogEvent.timestamp < before)
+            .order_by(RunLogEvent.timestamp, RunLogEvent.id)
+            .limit(limit)
+        )
+        result = await self._s.execute(delete(RunLogEvent).where(RunLogEvent.id.in_(expired)))
+        return result.rowcount
 
 
 class SqlAlchemyRunLogRepository:
@@ -443,11 +449,13 @@ class SqlAlchemyNotificationRepository:
         recorded = await self._s.scalar(stmt) is not None
         return notification, recorded
 
-    async def mark_all_read(self, user_id: UUID) -> list[UUID]:
+    async def mark_all_read(self, user_id: UUID, *, limit: int) -> tuple[int, bool]:
+        is_unread = ~self._is_read(user_id)
         unread = (
             select(Notification.id, literal(user_id, Uuid()), literal(datetime.now(UTC), DateTime(timezone=True)))
-            .where(~self._is_read(user_id))
+            .where(is_unread)
             .order_by(Notification.id)
+            .limit(limit)
         )
         insert = sqlite_insert if self._s.get_bind().dialect.name == "sqlite" else pg_insert
         stmt = (
@@ -456,4 +464,6 @@ class SqlAlchemyNotificationRepository:
             .on_conflict_do_nothing(index_elements=[NotificationRead.notification_id, NotificationRead.user_id])
             .returning(NotificationRead.notification_id)
         )
-        return list(await self._s.scalars(stmt))
+        marked = len((await self._s.scalars(stmt)).all())
+        has_more = await self._s.scalar(select(select(Notification.id).where(is_unread).exists()))
+        return marked, bool(has_more)

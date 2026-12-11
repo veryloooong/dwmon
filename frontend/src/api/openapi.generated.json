@@ -764,13 +764,18 @@
       },
       "NotificationsMarkedOut": {
         "properties": {
+          "has_more": {
+            "title": "Has More",
+            "type": "boolean"
+          },
           "marked": {
             "title": "Marked",
             "type": "integer"
           }
         },
         "required": [
-          "marked"
+          "marked",
+          "has_more"
         ],
         "title": "NotificationsMarkedOut",
         "type": "object"

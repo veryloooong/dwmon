@@ -9,10 +9,13 @@ export function MarkAllNotificationsButton({ unreadCount }: { unreadCount: numbe
   const queryClient = useQueryClient()
   const markAll = useMutation({
     mutationFn: async () => {
-      const { response } = await apiClient.PATCH("/api/v1/notifications/read-all")
-      if (!response.ok) throw new Error("Could not mark alerts as read")
+      while (true) {
+        const { response, data } = await apiClient.PATCH("/api/v1/notifications/read-all")
+        if (!response.ok) throw new Error("Could not mark alerts as read")
+        if (!data?.has_more) return
+      }
     },
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["notifications", user?.id] }),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: ["notifications", user?.id] }),
   })
 
   if (!canTriage) return null

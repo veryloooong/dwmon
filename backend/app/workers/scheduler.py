@@ -11,9 +11,15 @@ from app.config import get_settings
 from app.db.session import create_engine_and_sessionmaker
 from app.domain.enums import SourceKind
 from app.domain.fetch_retry import FetchRetry
-from app.repositories.sqlalchemy import SqlAlchemyArtifactRepository, SqlAlchemySourceRepository
+from app.repositories.sqlalchemy import (
+    SqlAlchemyArtifactRepository,
+    SqlAlchemyRunRepository,
+    SqlAlchemySourceRepository,
+)
 
 logger = logging.getLogger("dwmon.scheduler")
+_RUN_LOG_RETENTION = timedelta(days=30)
+_RUN_LOG_PURGE_BATCH_SIZE = 5_000
 
 
 def is_source_due(
@@ -116,6 +122,16 @@ async def tick_once(
                     logger.info("Enqueued artifact purge queue=%s job_id=%s", queue_name, purge_job_id)
         except Exception as exc:
             logger.exception("Scheduler artifact purge enqueue error: %s", exc)
+
+    try:
+        async with session_factory.begin() as session:
+            purged = await SqlAlchemyRunRepository(session).purge_log_events_before(
+                now - _RUN_LOG_RETENTION, limit=_RUN_LOG_PURGE_BATCH_SIZE,
+            )
+        if purged:
+            logger.info("Purged %s expired run log events", purged)
+    except Exception:
+        logger.exception("Could not purge expired run log events")
     return enqueued
 
 

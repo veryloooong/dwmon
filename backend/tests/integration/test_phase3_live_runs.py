@@ -5,7 +5,7 @@ from uuid import uuid4
 import pytest
 from cryptography.fernet import Fernet
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import select
+from sqlalchemy import inspect, select
 
 from app.collectors.base import CollectorResult, RawObservation
 from app.config import Settings
@@ -272,6 +272,14 @@ async def test_get_run_detail_and_cancel_active_run_prevents_overwrite(tmp_path)
                 assert str(audit.target_id) == run_id
     finally:
         await engine.dispose()
+
+
+async def test_findings_schema_indexes_first_run_id(api_app):
+    async with api_app.state.session_factory() as session:
+        connection = await session.connection()
+        indexes = await connection.run_sync(lambda conn: inspect(conn).get_indexes("findings"))
+
+    assert any(index["column_names"] == ["first_run_id"] and not index["unique"] for index in indexes)
 
 
 async def test_findings_filter_by_run_id(api_app, api_client, login_as):

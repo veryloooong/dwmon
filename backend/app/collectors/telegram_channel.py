@@ -30,6 +30,7 @@ from telethon.utils import get_peer_id, resolve_id
 from app.collectors.base import (
     CollectionScope,
     CollectorResult,
+    CollectorRuntimeError,
     CollectorSessionError,
     RawObservation,
     inspect_archive_limits,
@@ -50,7 +51,9 @@ _ARCHIVE_WATCHDOG_POLL_SECONDS = 0.5
 _ARCHIVE_EXTRACT_TIMEOUT_SECONDS = 1800
 _CHANNEL_LOOKUP_TIMEOUT = 15.0
 _VALIDATION_LOCK_TIMEOUT = 2.0
+_RUN_LOCK_TIMEOUT = 300.0
 _VALIDATION_TIMEOUT = 20.0
+_MAX_PREVIEW_LOGS = 49
 _CHANNEL_LOOKUP_ERRORS = (
     ValueError, ChannelInvalidError, ChannelPrivateError, InviteHashExpiredError,
     InviteHashInvalidError, PeerIdInvalidError, UsernameInvalidError, UsernameNotOccupiedError,
@@ -67,6 +70,10 @@ class TelegramChannelUnavailable(CollectorSessionError):
 
 class TelegramSessionBusy(CollectorSessionError):
     """The Telegram session lock could not be acquired before validation timed out."""
+
+
+class TelegramArchiveExtractionError(CollectorRuntimeError):
+    """Telegram archive extraction failed before the file could be scanned."""
 
 
 class _TelegramSessionUnauthorized(CollectorSessionError):
@@ -182,7 +189,7 @@ def _resolve_session_candidates(settings: Settings, session_name: str | None) ->
 
 
 @asynccontextmanager
-async def _acquire_session_lock(candidates: list[Path], *, timeout: float | None = None) -> AsyncIterator[Path]:
+async def _acquire_session_lock(candidates: list[Path], *, timeout: float) -> AsyncIterator[Path]:
     """Acquire an exclusive flock on the first free Telegram session from the pool."""
     acquired_fd: int | None = None
     acquired_path: Path | None = None
@@ -295,7 +302,7 @@ class TelegramChannelCollector:
         config: dict[str, Any],
         scope: CollectionScope,
         *,
-        lock_timeout: float | None = None,
+        lock_timeout: float,
     ) -> AsyncIterator[tuple[Any, Any]]:
         settings = self._settings or get_settings()
         api_id = config.get("api_id") or settings.tg_api_id or os.environ.get("TG_API_ID")
@@ -310,8 +317,10 @@ class TelegramChannelCollector:
         failure: CollectorSessionError | None = None
 
         await scope.report(ProgressCode.WAIT_TELEGRAM)
+        lock_deadline = time.monotonic() + lock_timeout
         while candidates:
-            async with _acquire_session_lock(candidates, timeout=lock_timeout) as active_stem:
+            remaining = max(0.0, lock_deadline - time.monotonic())
+            async with _acquire_session_lock(candidates, timeout=remaining) as active_stem:
                 progress_logger = None
                 if self._client_factory is None:
                     progress_logger = _TelegramProgressLogger(scope)
@@ -407,31 +416,31 @@ class TelegramChannelCollector:
         max_members: int,
     ) -> bool:
         if not hasattr(subprocess, "Popen"):
-            subprocess.run(cmd, capture_output=True, text=True, timeout=_ARCHIVE_EXTRACT_TIMEOUT_SECONDS)
-            return True
-
-        deadline = time.monotonic() + _ARCHIVE_EXTRACT_TIMEOUT_SECONDS
-        proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        try:
-            while proc.poll() is None:
-                if time.monotonic() >= deadline:
+            completed = subprocess.run(cmd, capture_output=True, text=True, timeout=_ARCHIVE_EXTRACT_TIMEOUT_SECONDS)
+            returncode = completed.returncode
+        else:
+            deadline = time.monotonic() + _ARCHIVE_EXTRACT_TIMEOUT_SECONDS
+            proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            try:
+                while (returncode := proc.poll()) is None:
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError("Telegram archive extraction timed out")
+                    _, _, exceeded = cls._scan_extracted_tree(
+                        ext_dir, max_bytes=max_bytes, max_members=max_members, scrub=False
+                    )
+                    if exceeded:
+                        proc.kill()
+                        proc.wait()
+                        return False
+                    time.sleep(_ARCHIVE_WATCHDOG_POLL_SECONDS)
+            except BaseException:
+                if proc.poll() is None:
                     proc.kill()
                     proc.wait()
-                    return False
-                _, _, exceeded = cls._scan_extracted_tree(
-                    ext_dir, max_bytes=max_bytes, max_members=max_members, scrub=False
-                )
-                if exceeded:
-                    proc.kill()
-                    proc.wait()
-                    return False
-                time.sleep(_ARCHIVE_WATCHDOG_POLL_SECONDS)
-            return True
-        except BaseException:
-            if proc.poll() is None:
-                proc.kill()
-                proc.wait()
-            raise
+                raise
+        if returncode:
+            raise TelegramArchiveExtractionError("Telegram archive extraction failed")
+        return True
 
     @classmethod
     def extract_and_scan(
@@ -478,7 +487,7 @@ class TelegramChannelCollector:
                     )
                     if not completed:
                         logger.warning(
-                            "Aborted Telegram archive msg=%s extraction: exceeded zip-bomb or timeout limit",
+                            "Aborted Telegram archive msg=%s extraction: exceeded size or member limit",
                             msg_id,
                         )
                         return []
@@ -589,7 +598,9 @@ class TelegramChannelCollector:
                 session_stack = AsyncExitStack()
                 try:
                     active_client, active_entity = await session_stack.enter_async_context(
-                        self._open_channel(config, scope, lock_timeout=_VALIDATION_LOCK_TIMEOUT if dry_run else None),
+                        self._open_channel(
+                            config, scope, lock_timeout=_VALIDATION_LOCK_TIMEOUT if dry_run else _RUN_LOCK_TIMEOUT,
+                        ),
                     )
                 except BaseException:
                     await _release_session()
@@ -637,7 +648,8 @@ class TelegramChannelCollector:
                 if dry_run:
                     candidates += 1
                     await scope.report(ProgressCode.PREVIEW_FILE, item=msg.id, size=doc_size)
-                    preview_logs.append(ProgressCode.PREVIEW_FILE.format(item=int(msg.id), size=doc_size)[1])
+                    if len(preview_logs) < _MAX_PREVIEW_LOGS:
+                        preview_logs.append(ProgressCode.PREVIEW_FILE.format(item=int(msg.id), size=doc_size)[1])
                     continue
 
                 pending_downloads.append(

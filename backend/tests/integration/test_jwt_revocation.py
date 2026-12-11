@@ -47,6 +47,29 @@ async def test_password_reset_revokes_existing_sessions_and_allows_new_login(api
     assert (await api_client.get("/api/v1/auth/me", headers=renewed)).status_code == 200
 
 
+async def test_account_reactivation_does_not_restore_previous_sessions(api_client, login_as):
+    admin = await login_as("admin")
+    old_session = await login_as("analyst")
+    user = (await api_client.get("/api/v1/auth/me", headers=old_session)).json()
+    path = f"/api/v1/users/{user['id']}"
+    for active in (False, True):
+        assert (await api_client.patch(path, headers=admin, json={"active": active})).status_code == 200
+        assert (await api_client.get("/api/v1/auth/me", headers=old_session)).status_code == 401
+    assert (await api_client.get("/api/v1/auth/me", headers=await login_as("analyst"))).status_code == 200
+
+
+async def test_account_role_round_trip_revokes_sessions_and_no_op_preserves_them(api_client, login_as):
+    admin = await login_as("admin")
+    old_session = await login_as("analyst")
+    user = (await api_client.get("/api/v1/auth/me", headers=old_session)).json()
+    path = f"/api/v1/users/{user['id']}"
+    assert (await api_client.patch(path, headers=admin, json={"active": True, "role": "analyst"})).status_code == 200
+    assert (await api_client.get("/api/v1/auth/me", headers=old_session)).status_code == 200
+    for role in ("read_only", "analyst"):
+        assert (await api_client.patch(path, headers=admin, json={"role": role})).status_code == 200
+    assert (await api_client.get("/api/v1/auth/me", headers=old_session)).status_code == 401
+
+
 async def test_logout_does_not_revoke_api_keys(api_client, login_as):
     admin = await login_as("admin")
     created = await api_client.post("/api/v1/auth/api-keys", headers=admin, json={"name": "fixture-key"})

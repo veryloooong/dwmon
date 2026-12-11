@@ -10,7 +10,7 @@ from cryptography.fernet import Fernet
 
 from app.collectors.base import CollectorRegistry, RawObservation
 from app.collectors.manual_upload import ManualUploadCollector
-from app.db.models import Artifact, Base, Source
+from app.db.models import Artifact, Base, PipelineRun, RunLogEvent, Source
 from app.db.session import create_engine_and_sessionmaker
 from app.domain.enums import RunStatus, StageStatus
 from app.enrichers.hibp import HibpRangeEnricher
@@ -851,6 +851,38 @@ async def test_scheduler_enqueues_daily_artifact_purge_at_04_utc() -> None:
     assert await tick_once(factory, pool, now=datetime(2026, 12, 8, 4, 5, tzinfo=UTC)) == 0
     assert pool.calls[1]["kwargs"]["_job_id"] == pool.calls[0]["kwargs"]["_job_id"]
     await engine.dispose()
+
+
+async def test_scheduler_prunes_expired_run_logs_in_bounded_batches(monkeypatch):
+    from sqlalchemy import select
+
+    from app.workers.scheduler import tick_once
+
+    monkeypatch.setattr("app.workers.scheduler._RUN_LOG_PURGE_BATCH_SIZE", 1, raising=False)
+    now = datetime(2026, 12, 11, 6, tzinfo=UTC)
+    engine, factory = create_engine_and_sessionmaker("sqlite+aiosqlite:///:memory:")
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        async with factory.begin() as session:
+            source = Source(name="fixture", kind="manual_upload")
+            session.add(source)
+            await session.flush()
+            run = PipelineRun(source_id=source.id, trigger="manual", status="succeeded")
+            session.add(run)
+            await session.flush()
+            run_id = run.id
+            for message, age in (("oldest", 32), ("old", 31), ("recent", 1)):
+                session.add(RunLogEvent(run_id=run_id, level="info", message=message, timestamp=now - timedelta(days=age)))
+        await tick_once(factory, _FakeArqPool(), now=now)
+        async with factory() as session:
+            assert list(await session.scalars(select(RunLogEvent.message).order_by(RunLogEvent.id))) == ["old", "recent"]
+        await tick_once(factory, _FakeArqPool(), now=now)
+        async with factory() as session:
+            assert list(await session.scalars(select(RunLogEvent.message))) == ["recent"]
+            assert await session.get(PipelineRun, run_id) is not None
+    finally:
+        await engine.dispose()
 
 
 async def test_scheduler_catches_up_after_missing_the_purge_window() -> None:

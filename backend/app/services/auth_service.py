@@ -59,12 +59,15 @@ class AuthService:
         active: bool | None = None,
         password: str | None = None,
     ) -> User:
+        role_changed = role is not None and role.value != user.role
+        active_changed = active is not None and active != user.active
         if role is not None:
             user.role = role.value
         if active is not None:
             user.active = active
         if password:
             user.password_hash = self._hasher.hash(password)
+        if password or role_changed or active_changed:
             user.jwt_version = uuid4()
         return await self._users.save(user)
 

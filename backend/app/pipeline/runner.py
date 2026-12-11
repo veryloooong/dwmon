@@ -60,8 +60,25 @@ from app.services.retention_service import ArtifactRetentionService
 from app.services.run_log_failures import safe_failure
 
 _logger = logging.getLogger(__name__)
-_MAX_PROGRESS_EVENTS = 2_000
+_MAX_PROGRESS_EVENTS = 1_000
+_MAX_COLLECTOR_LOG_LINES = 50
+_MAX_LOG_EXCERPT_LENGTH = 8_192
+_LOG_TRUNCATION_NOTICE = "\n[log excerpt truncated]"
 _PROCESS_BATCH_SIZE = 32
+
+
+def _collector_log_excerpt(logs: list[str]) -> str:
+    parts: list[str] = []
+    remaining = _MAX_LOG_EXCERPT_LENGTH
+    for line in logs:
+        if len(parts) == _MAX_COLLECTOR_LOG_LINES or len(line) > remaining:
+            if len(parts) < _MAX_COLLECTOR_LOG_LINES and remaining > 0:
+                parts.append(line[:remaining])
+            limit = _MAX_LOG_EXCERPT_LENGTH - len(_LOG_TRUNCATION_NOTICE)
+            return "\n".join(parts)[:limit] + _LOG_TRUNCATION_NOTICE
+        parts.append(line)
+        remaining -= len(line) + 1
+    return "\n".join(parts)
 
 _SEVERITY_RANK = {
     Severity.P1_CONFIRMED.value: 5,
@@ -209,15 +226,15 @@ class PipelineRunner:
         async def report(level: str, message: str) -> None:
             nonlocal reported
             async with lock:
-                if reported > _MAX_PROGRESS_EVENTS:
+                if reported >= _MAX_PROGRESS_EVENTS:
                     return
-                if reported == _MAX_PROGRESS_EVENTS:
+                if reported == _MAX_PROGRESS_EVENTS - 1:
                     level, message = ProgressCode.PROGRESS_LIMIT.format(count=reported)
                 reported += 1
                 try:
                     await repository.append(run_id, level, message)
                 except SQLAlchemyError:
-                    reported = _MAX_PROGRESS_EVENTS + 1
+                    reported = _MAX_PROGRESS_EVENTS
                     _logger.warning("Collector progress logging unavailable for run %s", run_id)
 
         return report
@@ -339,7 +356,7 @@ class PipelineRunner:
                 fetch_stage,
                 StageStatus.SUCCEEDED,
                 metrics={"artifacts": len(col_res.artifacts), "raw_observations": len(col_res.observations)},
-                log_excerpt="\n".join(col_res.logs) or (
+                log_excerpt=_collector_log_excerpt(col_res.logs) or (
                     f"artifacts={len(col_res.artifacts)} raw_observations={len(col_res.observations)}"
                 ),
             )

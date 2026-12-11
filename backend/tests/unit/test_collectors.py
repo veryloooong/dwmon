@@ -12,7 +12,7 @@ from zipfile import ZipFile, ZipInfo
 import httpx
 import pytest
 
-from app.collectors.base import CollectionScope, parse_ulp_line
+from app.collectors.base import CollectionScope, CollectorRuntimeError, CollectorSessionError, parse_ulp_line
 from app.collectors.manual_upload import ManualUploadCollector
 from app.collectors.scripted import _scan
 from app.collectors.telegram_channel import (
@@ -904,6 +904,53 @@ async def test_telegram_resolves_an_uncached_numeric_channel_on_first_run(tmp_pa
     )
     assert result.metrics["candidates"] == 1
     assert client.downloaded == ([] if dry_run else [10])
+
+
+async def test_telegram_run_times_out_when_pinned_session_is_busy(tmp_path, monkeypatch):
+    import fcntl
+
+    (tmp_path / "tg.session").touch()
+    monkeypatch.setattr("app.collectors.telegram_channel._RUN_LOCK_TIMEOUT", 0.01, raising=False)
+    collector = TelegramChannelCollector(lambda *_: _FakeTelethonClient([]), _deployment_settings(tmp_path))
+    with (tmp_path / "tg.lock").open("wb") as held_lock:
+        fcntl.flock(held_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with pytest.raises(CollectorSessionError, match="session is busy"):
+            await asyncio.wait_for(collector.collect(
+                {"api_id": 123, "api_hash": "fixture", "session_name": "tg"}, {}, scope=DEFAULT_SCOPE,
+            ), timeout=0.3)
+
+
+async def test_telegram_failed_archive_extraction_keeps_message_retryable(tmp_path, monkeypatch):
+    (tmp_path / "tg.session").touch()
+    msg = SimpleNamespace(
+        id=10, date=datetime.now(UTC), raw_text="",
+        document=SimpleNamespace(size=20, attributes=[SimpleNamespace(file_name="fixture.zip")]),
+    )
+
+    class ArchiveClient(_FakeTelethonClient):
+        async def download_media(self, msg, file):
+            Path(file).write_bytes(b"synthetic archive")
+            return await super().download_media(msg, file)
+
+    monkeypatch.setattr("app.collectors.telegram_channel.inspect_archive_limits", lambda *_: None)
+    monkeypatch.setattr(
+        "app.collectors.telegram_channel.subprocess.Popen",
+        lambda *_, **_kwargs: SimpleNamespace(poll=lambda: 2, returncode=2),
+    )
+    checkpoint = {"seen": [5]}
+    updates = []
+
+    async def save(updated):
+        updates.append(updated)
+
+    collector = TelegramChannelCollector(lambda *_: ArchiveClient([msg]), _deployment_settings(tmp_path))
+    with pytest.raises(CollectorRuntimeError, match="archive extraction failed"):
+        await collector.collect(
+            {"api_id": 123, "api_hash": "fixture"}, checkpoint,
+            scope=CollectionScope(DEFAULT_SCOPE.company_domains, (), on_checkpoint=save),
+        )
+    assert updates == []
+    assert not list((tmp_path / "tg_dl").glob("*.zip"))
 
 
 async def test_telegram_yields_session_lock_during_archive_extract_and_scan(tmp_path: Path, monkeypatch) -> None:

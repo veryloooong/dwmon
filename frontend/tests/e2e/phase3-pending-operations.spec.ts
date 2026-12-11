@@ -222,32 +222,32 @@ test("the notification bell opens an unread popover and marks a notice read in p
 })
 
 for (const surface of ["bell popup", "Notifications page"]) {
-  test(`Mark all as read clears 90 alerts from the ${surface}`, async ({ page, api }) => {
-    let alerts = Array.from({ length: 90 }, (_, index) => ({ ...notification, id: String(index), title: `Alert ${index}` }))
+  test(`Mark all as read clears multiple batches of alerts from the ${surface}`, async ({ page, api }) => {
+    let alerts = Array.from({ length: 510 }, (_, index) => ({ ...notification, id: String(index), title: `Alert ${index}` }))
     api.stub("GET", "/notifications", ({ params }) => ({
       json: paginated(params.get("unread_only") === "true" ? alerts.filter((alert) => !alert.read) : alerts, params),
     }))
     api.stub("PATCH", "/notifications/read-all", () => {
-      const marked = alerts.filter((alert) => !alert.read).length
-      alerts = alerts.map((alert) => ({ ...alert, read: true }))
-      return { json: { marked } }
+      const batch = new Set(alerts.filter((alert) => !alert.read).slice(0, 500).map((alert) => alert.id))
+      alerts = alerts.map((alert) => batch.has(alert.id) ? { ...alert, read: true } : alert)
+      return { json: { marked: batch.size, has_more: alerts.some((alert) => !alert.read) } }
     })
 
     await visit(page, "Notifications")
     await page.getByRole("checkbox", { name: "Unread only" }).check()
     const main = page.getByRole("main")
-    await expect(main.getByText("90 total")).toBeVisible()
+    await expect(main.getByText("510 total")).toBeVisible()
     const bell = page.getByRole("button", { name: "Notification bell" })
     const popover = page.getByRole("dialog", { name: "Unread notifications" })
     if (surface === "bell popup") await bell.click()
     const controls = surface === "bell popup" ? popover : main
     await controls.getByRole("button", { name: "Mark all as read", exact: true }).click()
 
-    await expect(main.getByText("0 total")).toBeVisible()
+    await expect(main.getByText("0 total", { exact: true })).toBeVisible()
     if (surface === "Notifications page") await bell.click()
     await expect(popover.getByText("Unread notifications (0)")).toBeVisible()
     expect(api.requests.filter(({ method, path }) => method === "PATCH" && path.startsWith("/notifications"))
-      .map(({ path }) => path)).toEqual(["/notifications/read-all"])
+      .map(({ path }) => path)).toEqual(["/notifications/read-all", "/notifications/read-all"])
   })
 }
 

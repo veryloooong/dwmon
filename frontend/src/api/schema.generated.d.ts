@@ -1058,6 +1058,8 @@ export interface components {
         };
         /** NotificationsMarkedOut */
         NotificationsMarkedOut: {
+            /** Has More */
+            has_more: boolean;
             /** Marked */
             marked: number;
         };

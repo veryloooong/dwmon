@@ -158,7 +158,10 @@ class RunStage(Base):
 
 class RunLogEvent(Base):
     __tablename__ = "run_log_events"
-    __table_args__ = (Index("ix_run_log_events_run_id_id", "run_id", "id"),)
+    __table_args__ = (
+        Index("ix_run_log_events_run_id_id", "run_id", "id"),
+        Index("ix_run_log_events_timestamp_id", "timestamp", "id"),
+    )
 
     id: Mapped[int] = mapped_column(BigInteger().with_variant(Integer(), "sqlite"), primary_key=True)
     run_id: Mapped[UUID] = mapped_column(Uuid, ForeignKey("pipeline_runs.id", ondelete="CASCADE"))
@@ -213,7 +216,7 @@ class Finding(Base):
         Uuid, ForeignKey("sources.id", ondelete="SET NULL"), nullable=True
     )
     first_run_id: Mapped[UUID | None] = mapped_column(
-        Uuid, ForeignKey("pipeline_runs.id", ondelete="SET NULL"), nullable=True
+        Uuid, ForeignKey("pipeline_runs.id", ondelete="SET NULL"), nullable=True, index=True
     )
     artifact_id: Mapped[UUID | None] = mapped_column(
         Uuid, ForeignKey("artifacts.id", ondelete="SET NULL"), nullable=True

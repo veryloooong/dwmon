@@ -75,11 +75,10 @@ async def test_api_key_requires_notification_write_scope(api_client, login_as, s
 
 async def test_mark_all_acknowledges_every_page_for_the_caller_once(api_app, api_client, login_as):
     async with api_app.state.session_factory.begin() as session:
-        alerts = [Notification(title=f"Fixture alert {index}", body="Test alert") for index in range(90)]
+        alerts = [Notification(title=f"Fixture alert {index}", body="Test alert") for index in range(502)]
         session.add_all(alerts)
         await session.flush()
         first_id = alerts[0].id
-        alert_ids = {alert.id for alert in alerts}
 
     analyst = await login_as("analyst")
     admin = await login_as("admin")
@@ -89,15 +88,15 @@ async def test_mark_all_acknowledges_every_page_for_the_caller_once(api_app, api
     path = "/api/v1/notifications/read-all"
     marked = await api_client.patch(path, headers=analyst)
     assert marked.status_code == 200
-    assert marked.json() == {"marked": 89}
+    assert marked.json() == {"marked": 500, "has_more": True}
     repeated = await api_client.patch(path, headers=analyst)
-    assert repeated.json() == {"marked": 0}
+    assert repeated.json() == {"marked": 1, "has_more": False}
+    assert (await api_client.patch(path, headers=analyst)).json() == {"marked": 0, "has_more": False}
 
     unread = "/api/v1/notifications?unread_only=true&limit=20"
     assert (await api_client.get(unread, headers=analyst)).json()["total"] == 0
-    assert (await api_client.get(unread, headers=admin)).json()["total"] == 90
+    assert (await api_client.get(unread, headers=admin)).json()["total"] == 502
     async with api_app.state.session_factory() as session:
-        events = list(await session.scalars(select(AuditEvent).where(AuditEvent.action == "notification.read")))
-    assert len(events) == 90
-    assert {event.target_id for event in events} == alert_ids
+        events = list(await session.scalars(select(AuditEvent).where(AuditEvent.action == "notification.read_all")))
+    assert sorted(event.diff["marked"] for event in events) == [1, 500]
     assert {event.actor for event in events} == {"analyst"}
