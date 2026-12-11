@@ -640,6 +640,91 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/telegram-sessions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Telegram Sessions */
+        get: operations["list_telegram_sessions_api_v1_telegram_sessions_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/telegram-sessions/login/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Start Telegram Session Login */
+        post: operations["start_telegram_session_login_api_v1_telegram_sessions_login_start_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/telegram-sessions/login/{login_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Cancel Telegram Session Login */
+        delete: operations["cancel_telegram_session_login_api_v1_telegram_sessions_login__login_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/telegram-sessions/login/{login_id}/verify": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Verify Telegram Session Login */
+        post: operations["verify_telegram_session_login_api_v1_telegram_sessions_login__login_id__verify_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/telegram-sessions/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Delete Telegram Session */
+        delete: operations["delete_telegram_session_api_v1_telegram_sessions__name__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/uploads/oathnet-html": {
         parameters: {
             query?: never;
@@ -1205,7 +1290,7 @@ export interface components {
             catch_up: boolean;
             /**
              * Config
-             * @description telegram_channel accepts api_hash, api_id, catch_up, channel, exclude_filename_keywords, hours, max_catchup_days, max_gb, max_run_minutes, rg_pattern. web_bs4 accepts base_url, fields, headers, item_selector, pagination, skip_if_regex, source_label. rest_api accepts fields, records_path, url. scripted accepts version_id. manual_upload uses an empty config.
+             * @description telegram_channel accepts api_hash, api_id, catch_up, channel, download_connections, exclude_filename_keywords, hours, max_catchup_days, max_gb, max_run_minutes, rg_pattern, session_name. web_bs4 accepts base_url, fields, headers, item_selector, pagination, skip_if_regex, source_label. rest_api accepts fields, records_path, url. scripted accepts version_id. manual_upload uses an empty config.
              */
             config?: {
                 [key: string]: unknown;
@@ -1274,7 +1359,7 @@ export interface components {
             catch_up?: boolean | null;
             /**
              * Config
-             * @description telegram_channel accepts api_hash, api_id, catch_up, channel, exclude_filename_keywords, hours, max_catchup_days, max_gb, max_run_minutes, rg_pattern. web_bs4 accepts base_url, fields, headers, item_selector, pagination, skip_if_regex, source_label. rest_api accepts fields, records_path, url. scripted accepts version_id. manual_upload uses an empty config.
+             * @description telegram_channel accepts api_hash, api_id, catch_up, channel, download_connections, exclude_filename_keywords, hours, max_catchup_days, max_gb, max_run_minutes, rg_pattern, session_name. web_bs4 accepts base_url, fields, headers, item_selector, pagination, skip_if_regex, source_label. rest_api accepts fields, records_path, url. scripted accepts version_id. manual_upload uses an empty config.
              */
             config?: {
                 [key: string]: unknown;
@@ -1285,6 +1370,42 @@ export interface components {
             enabled?: boolean | null;
             /** Hibp Daily Limit */
             hibp_daily_limit?: number | null;
+        };
+        /** TelegramLoginStartRequest */
+        TelegramLoginStartRequest: {
+            /** Name */
+            name: string;
+            /** Phone */
+            phone: string;
+        };
+        /** TelegramLoginStepOut */
+        TelegramLoginStepOut: {
+            /** Login Id */
+            login_id: string;
+            session?: components["schemas"]["TelegramSessionOut"] | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "code_required" | "password_required" | "completed";
+        };
+        /** TelegramLoginVerifyRequest */
+        TelegramLoginVerifyRequest: {
+            /** Code */
+            code?: string | null;
+            /** Password */
+            password?: string | null;
+        };
+        /** TelegramSessionOut */
+        TelegramSessionOut: {
+            /** In Use */
+            in_use: boolean;
+            /** Is Default */
+            is_default: boolean;
+            /** Name */
+            name: string;
+            /** Updated At */
+            updated_at?: string | null;
         };
         /** TokenResponse */
         TokenResponse: {
@@ -2645,6 +2766,152 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["PipelineRunOut"];
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_telegram_sessions_api_v1_telegram_sessions_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TelegramSessionOut"][];
+                };
+            };
+        };
+    };
+    start_telegram_session_login_api_v1_telegram_sessions_login_start_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TelegramLoginStartRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TelegramLoginStepOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    cancel_telegram_session_login_api_v1_telegram_sessions_login__login_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                login_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    verify_telegram_session_login_api_v1_telegram_sessions_login__login_id__verify_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                login_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TelegramLoginVerifyRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TelegramLoginStepOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_telegram_session_api_v1_telegram_sessions__name__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {

@@ -56,7 +56,7 @@
 - [x] Add a separate Scripted source with two-admin approval, Bubblewrap isolation, an HTTPS fetch broker, and a passive Secretline adapter.
 - [x] Verify Bubblewrap isolation and compare passive Secretline discovery on a shared synthetic fixture.
 - [x] Verify parity on authorized production inputs. Roll out the host runner and switch the source after parity sign-off and explicit worker rollout approval.
-- [ ] Add multi-account Telegram session pool (`session_paths` / per-source dedicated `tg-*.session` across multiple SIMs) and yield `fcntl.flock` during 7z extract/scan with per-file checkpointing so heavy archive channels do not starve fast channels.
+- [x] Add multi-account Telegram session pool (interactive Settings UI login with phone/OTP/2FA, `session_name` auto/pinned selection across multiple SIMs) and yield `fcntl.flock` during 7z extract/scan with per-file checkpointing so heavy archive channels do not starve fast channels.
 
 ## Phase 4 — BYOK AI Assistant
 

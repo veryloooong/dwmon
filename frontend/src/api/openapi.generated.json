@@ -1392,7 +1392,7 @@
           },
           "config": {
             "additionalProperties": true,
-            "description": "telegram_channel accepts api_hash, api_id, catch_up, channel, exclude_filename_keywords, hours, max_catchup_days, max_gb, max_run_minutes, rg_pattern. web_bs4 accepts base_url, fields, headers, item_selector, pagination, skip_if_regex, source_label. rest_api accepts fields, records_path, url. scripted accepts version_id. manual_upload uses an empty config.",
+            "description": "telegram_channel accepts api_hash, api_id, catch_up, channel, download_connections, exclude_filename_keywords, hours, max_catchup_days, max_gb, max_run_minutes, rg_pattern, session_name. web_bs4 accepts base_url, fields, headers, item_selector, pagination, skip_if_regex, source_label. rest_api accepts fields, records_path, url. scripted accepts version_id. manual_upload uses an empty config.",
             "title": "Config",
             "type": "object"
           },
@@ -1544,7 +1544,7 @@
                 "type": "null"
               }
             ],
-            "description": "telegram_channel accepts api_hash, api_id, catch_up, channel, exclude_filename_keywords, hours, max_catchup_days, max_gb, max_run_minutes, rg_pattern. web_bs4 accepts base_url, fields, headers, item_selector, pagination, skip_if_regex, source_label. rest_api accepts fields, records_path, url. scripted accepts version_id. manual_upload uses an empty config.",
+            "description": "telegram_channel accepts api_hash, api_id, catch_up, channel, download_connections, exclude_filename_keywords, hours, max_catchup_days, max_gb, max_run_minutes, rg_pattern, session_name. web_bs4 accepts base_url, fields, headers, item_selector, pagination, skip_if_regex, source_label. rest_api accepts fields, records_path, url. scripted accepts version_id. manual_upload uses an empty config.",
             "title": "Config"
           },
           "cron_expr": {
@@ -1583,6 +1583,128 @@
           }
         },
         "title": "SourceUpdateRequest",
+        "type": "object"
+      },
+      "TelegramLoginStartRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "maxLength": 48,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "phone": {
+            "maxLength": 32,
+            "minLength": 8,
+            "title": "Phone",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "phone"
+        ],
+        "title": "TelegramLoginStartRequest",
+        "type": "object"
+      },
+      "TelegramLoginStepOut": {
+        "properties": {
+          "login_id": {
+            "title": "Login Id",
+            "type": "string"
+          },
+          "session": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TelegramSessionOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "status": {
+            "enum": [
+              "code_required",
+              "password_required",
+              "completed"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "login_id",
+          "status"
+        ],
+        "title": "TelegramLoginStepOut",
+        "type": "object"
+      },
+      "TelegramLoginVerifyRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "anyOf": [
+              {
+                "maxLength": 32,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Code"
+          },
+          "password": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Password"
+          }
+        },
+        "title": "TelegramLoginVerifyRequest",
+        "type": "object"
+      },
+      "TelegramSessionOut": {
+        "properties": {
+          "in_use": {
+            "title": "In Use",
+            "type": "boolean"
+          },
+          "is_default": {
+            "title": "Is Default",
+            "type": "boolean"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At"
+          }
+        },
+        "required": [
+          "name",
+          "is_default",
+          "in_use"
+        ],
+        "title": "TelegramSessionOut",
         "type": "object"
       },
       "TokenResponse": {
@@ -3848,6 +3970,204 @@
           }
         ],
         "summary": "Dry Run Source"
+      }
+    },
+    "/api/v1/telegram-sessions": {
+      "get": {
+        "operationId": "list_telegram_sessions_api_v1_telegram_sessions_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/TelegramSessionOut"
+                  },
+                  "title": "Response List Telegram Sessions Api V1 Telegram Sessions Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Telegram Sessions"
+      }
+    },
+    "/api/v1/telegram-sessions/login/start": {
+      "post": {
+        "operationId": "start_telegram_session_login_api_v1_telegram_sessions_login_start_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TelegramLoginStartRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TelegramLoginStepOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Start Telegram Session Login"
+      }
+    },
+    "/api/v1/telegram-sessions/login/{login_id}": {
+      "delete": {
+        "operationId": "cancel_telegram_session_login_api_v1_telegram_sessions_login__login_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "login_id",
+            "required": true,
+            "schema": {
+              "title": "Login Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Cancel Telegram Session Login"
+      }
+    },
+    "/api/v1/telegram-sessions/login/{login_id}/verify": {
+      "post": {
+        "operationId": "verify_telegram_session_login_api_v1_telegram_sessions_login__login_id__verify_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "login_id",
+            "required": true,
+            "schema": {
+              "title": "Login Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TelegramLoginVerifyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TelegramLoginStepOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Verify Telegram Session Login"
+      }
+    },
+    "/api/v1/telegram-sessions/{name}": {
+      "delete": {
+        "operationId": "delete_telegram_session_api_v1_telegram_sessions__name__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "title": "Name",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Delete Telegram Session"
       }
     },
     "/api/v1/uploads/oathnet-html": {

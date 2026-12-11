@@ -805,3 +805,131 @@ async def test_telegram_parallel_download_handles_short_pwrite_and_cancels_sibli
     assert sibling_cancelled
     assert not sibling_active_during_fallback
     assert dest2.read_bytes() == payload
+
+
+async def test_telegram_pool_auto_selects_free_session_and_pins_named_session(tmp_path: Path) -> None:
+    import fcntl
+    import os
+
+    (tmp_path / "tg.session").write_bytes(b"s1")
+    (tmp_path / "tg-sim2.session").write_bytes(b"s2")
+    opened_sessions: list[str] = []
+
+    class _RecordingClient(_FakeTelethonClient):
+        async def download_media(self, msg, file: str) -> str:
+            Path(file).write_text("https://portal.monitored.example:alice@monitored.example:StrongPass123\n", encoding="utf-8")
+            return await super().download_media(msg, file)
+
+    msg = SimpleNamespace(
+        id=401,
+        date=datetime.now(UTC),
+        document=SimpleNamespace(size=100, attributes=[SimpleNamespace(file_name="drop.txt")]),
+        raw_text="",
+    )
+
+    def _factory(session_path: str, _api_id: int, _api_hash: str) -> _RecordingClient:
+        opened_sessions.append(Path(session_path).name)
+        return _RecordingClient([msg])
+
+    # Hold lock on default "tg" session; auto pool must pick free "tg-sim2" without blocking.
+    lock_fd = os.open(tmp_path / "tg.lock", os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        collector = TelegramChannelCollector(client_factory=_factory, settings=_deployment_settings(tmp_path))
+        res = await asyncio.wait_for(
+            collector.collect(
+                config={"channel": "@example_channel_1", "api_id": 123, "api_hash": "fixture"},
+                checkpoint={},
+                scope=DEFAULT_SCOPE,
+            ),
+            timeout=2.0,
+        )
+        assert res.metrics["downloaded"] == 1
+        assert opened_sessions == ["tg-sim2"]
+    finally:
+        fcntl.flock(lock_fd, fcntl.LOCK_UN)
+        os.close(lock_fd)
+
+    # Explicit session_name pins strictly to that session.
+    opened_sessions.clear()
+    collector = TelegramChannelCollector(client_factory=_factory, settings=_deployment_settings(tmp_path))
+    res2 = await collector.collect(
+        config={"channel": "@example_channel_1", "session_name": "tg-sim2", "api_id": 123, "api_hash": "fixture"},
+        checkpoint={},
+        scope=DEFAULT_SCOPE,
+    )
+    assert res2.metrics["downloaded"] == 1
+    assert opened_sessions == ["tg-sim2"]
+
+    # Path traversal in session_name must be rejected.
+    with pytest.raises(ValueError):
+        await collector.collect(
+            config={"channel": "@example_channel_1", "session_name": "../evil", "api_id": 123, "api_hash": "fixture"},
+            checkpoint={},
+            scope=DEFAULT_SCOPE,
+        )
+
+
+async def test_telegram_yields_session_lock_during_archive_extract_and_scan(tmp_path: Path, monkeypatch) -> None:
+    import fcntl
+    import os
+
+    (tmp_path / "tg.session").write_bytes(b"s1")
+    now = datetime.now(UTC)
+    msgs = [
+        SimpleNamespace(
+            id=502,
+            date=now - timedelta(minutes=2),
+            document=SimpleNamespace(size=1024, attributes=[SimpleNamespace(file_name="heavy.7z")]),
+            raw_text="",
+        ),
+        SimpleNamespace(
+            id=501,
+            date=now - timedelta(minutes=5),
+            document=SimpleNamespace(size=1024, attributes=[SimpleNamespace(file_name="second.txt")]),
+            raw_text="",
+        ),
+    ]
+
+    class _ArchiveClient(_FakeTelethonClient):
+        async def download_media(self, msg, file: str) -> str:
+            Path(file).write_bytes(b"archive-bytes")
+            return await super().download_media(msg, file)
+
+        async def get_messages(self, _entity, ids=None):
+            for m in self._messages:
+                if m.id == ids:
+                    return m
+            return None
+
+    lock_free_during_archive_scan: list[bool] = []
+
+    def _probe_extract_and_scan(archive: Path, _pw, _label, _msg_date, msg_id: int, _rg, *, scope):
+        if archive.name.endswith(".7z"):
+            probe_fd = os.open(tmp_path / "tg.lock", os.O_CREAT | os.O_RDWR, 0o600)
+            try:
+                try:
+                    fcntl.flock(probe_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    lock_free_during_archive_scan.append(True)
+                    fcntl.flock(probe_fd, fcntl.LOCK_UN)
+                except BlockingIOError:
+                    lock_free_during_archive_scan.append(False)
+            finally:
+                os.close(probe_fd)
+        archive.unlink(missing_ok=True)
+        return []
+
+    monkeypatch.setattr(TelegramChannelCollector, "extract_and_scan", staticmethod(_probe_extract_and_scan))
+    collector = TelegramChannelCollector(
+        client_factory=lambda _s, _i, _h: _ArchiveClient(msgs),
+        settings=_deployment_settings(tmp_path),
+    )
+    res = await collector.collect(
+        config={"channel": "@example_channel_1", "api_id": 123, "api_hash": "fixture"},
+        checkpoint={},
+        scope=DEFAULT_SCOPE,
+    )
+    assert res.metrics["downloaded"] == 2
+    assert lock_free_during_archive_scan == [True]
+    assert res.updated_checkpoint is not None
+    assert set(res.updated_checkpoint["seen"]) == {501, 502}

@@ -3,7 +3,7 @@ from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from arq.constants import abort_jobs_ss
@@ -44,6 +44,15 @@ from app.services.collector_scripts import ScriptBinding, approved_script
 from app.services.notification_service import NotificationService
 from app.services.retention_service import ArtifactRetentionService
 from app.services.script_cookies import ScriptCookieStore
+from app.services.telegram_sessions import (
+    TelegramLoginError,
+    TelegramSessionConfigError,
+    TelegramSessionConflictError,
+    TelegramSessionManager,
+    TelegramSessionNotFoundError,
+    TelegramSessionRateLimitError,
+    validate_session_name,
+)
 
 pipeline_router = APIRouter(prefix="/api/v1")
 
@@ -52,8 +61,9 @@ HibpDailyLimit = Annotated[int, Field(strict=True, ge=1)]
 _MANUAL_UPLOAD_SOURCE = "manual-upload"
 _SOURCE_CONFIG_KEYS: dict[str, frozenset[str]] = {
     SourceKind.TELEGRAM_CHANNEL: frozenset({
-        "api_hash", "api_id", "catch_up", "channel", "exclude_filename_keywords",
-        "hours", "max_catchup_days", "max_gb", "max_run_minutes", "rg_pattern",
+        "api_hash", "api_id", "catch_up", "channel", "download_connections",
+        "exclude_filename_keywords", "hours", "max_catchup_days", "max_gb",
+        "max_run_minutes", "rg_pattern", "session_name",
     }),
     SourceKind.WEB_BS4: frozenset({
         "base_url", "fields", "headers", "item_selector", "pagination", "skip_if_regex", "source_label",
@@ -87,6 +97,13 @@ def _validate_source_config(v: dict[str, Any] | None) -> dict[str, Any] | None:
         conns = v["download_connections"]
         if isinstance(conns, bool) or not isinstance(conns, int) or not (1 <= conns <= 4):
             raise ValueError("config.download_connections must be an integer between 1 and 4")
+    if "session_name" in v and v["session_name"] is not None:
+        sname = v["session_name"]
+        if not isinstance(sname, str):
+            raise ValueError("config.session_name must be a string")
+        cleaned_sname = sname.strip()
+        if cleaned_sname and cleaned_sname != "auto":
+            validate_session_name(cleaned_sname)
     if "rg_pattern" in v and v["rg_pattern"] is not None:
         validate_rg_pattern(v["rg_pattern"])
     if "base_url" in v and v["base_url"] is not None and str(v["base_url"]).strip():
@@ -869,6 +886,154 @@ async def delete_script_cookie(
             action="script_cookie.delete",
             target_type="script_cookie",
             diff={"host": host.strip().lower()},
+        )
+    )
+    await session.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+class TelegramSessionOut(BaseModel):
+    name: str
+    is_default: bool
+    in_use: bool
+    updated_at: datetime | None = None
+
+
+class TelegramLoginStartRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(min_length=1, max_length=48)
+    phone: str = Field(min_length=8, max_length=32)
+
+
+class TelegramLoginVerifyRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    code: str | None = Field(default=None, max_length=32)
+    password: str | None = Field(default=None, max_length=256)
+
+
+class TelegramLoginStepOut(BaseModel):
+    login_id: str
+    status: Literal["code_required", "password_required", "completed"]
+    session: TelegramSessionOut | None = None
+
+
+def _tg_session_manager(request: Request) -> TelegramSessionManager:
+    return request.app.state.telegram_session_manager
+
+
+@pipeline_router.get("/telegram-sessions", response_model=list[TelegramSessionOut])
+async def list_telegram_sessions(
+    request: Request,
+    _user: User = Depends(require_roles(Role.ADMIN, scope="admin")),
+) -> list[TelegramSessionOut]:
+    items = _tg_session_manager(request).list_sessions()
+    return [
+        TelegramSessionOut(
+            name=item.name,
+            is_default=item.is_default,
+            in_use=item.in_use,
+            updated_at=item.updated_at,
+        )
+        for item in items
+    ]
+
+
+@pipeline_router.post("/telegram-sessions/login/start", response_model=TelegramLoginStepOut)
+async def start_telegram_session_login(
+    body: TelegramLoginStartRequest,
+    request: Request,
+    _user: User = Depends(require_roles(Role.ADMIN, scope="admin")),
+) -> TelegramLoginStepOut:
+    try:
+        res = await _tg_session_manager(request).start_login(name=body.name, phone=body.phone)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
+    except TelegramSessionConflictError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except TelegramSessionRateLimitError as exc:
+        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(exc)) from exc
+    except (TelegramSessionConfigError, TelegramLoginError) as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
+    return TelegramLoginStepOut(login_id=res.login_id, status=res.status)
+
+
+@pipeline_router.post("/telegram-sessions/login/{login_id}/verify", response_model=TelegramLoginStepOut)
+async def verify_telegram_session_login(
+    login_id: str,
+    body: TelegramLoginVerifyRequest,
+    request: Request,
+    user: User = Depends(require_roles(Role.ADMIN, scope="admin")),
+    session: AsyncSession = Depends(get_session),
+) -> TelegramLoginStepOut:
+    try:
+        res = await _tg_session_manager(request).verify_login(
+            login_id,
+            code=body.code,
+            password=body.password,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
+    except TelegramSessionNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except TelegramSessionConflictError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except TelegramSessionRateLimitError as exc:
+        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(exc)) from exc
+    except TelegramLoginError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
+
+    session_out = None
+    if res.session is not None:
+        session_out = TelegramSessionOut(
+            name=res.session.name,
+            is_default=res.session.is_default,
+            in_use=res.session.in_use,
+            updated_at=res.session.updated_at,
+        )
+        await SqlAlchemyAuditRepository(session).add(
+            AuditEvent(
+                actor=user.username,
+                action="telegram_session.create",
+                target_type="telegram_session",
+                diff={"name": res.session.name},
+            )
+        )
+        await session.commit()
+    return TelegramLoginStepOut(login_id=res.login_id, status=res.status, session=session_out)
+
+
+@pipeline_router.delete("/telegram-sessions/login/{login_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def cancel_telegram_session_login(
+    login_id: str,
+    request: Request,
+    _user: User = Depends(require_roles(Role.ADMIN, scope="admin")),
+) -> Response:
+    await _tg_session_manager(request).cancel_login(login_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@pipeline_router.delete("/telegram-sessions/{name}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_telegram_session(
+    name: str,
+    request: Request,
+    user: User = Depends(require_roles(Role.ADMIN, scope="admin")),
+    session: AsyncSession = Depends(get_session),
+) -> Response:
+    try:
+        clean_name = validate_session_name(name)
+        removed = _tg_session_manager(request).delete_session(clean_name)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
+    except TelegramSessionConflictError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    if not removed:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Telegram session not found")
+    await SqlAlchemyAuditRepository(session).add(
+        AuditEvent(
+            actor=user.username,
+            action="telegram_session.delete",
+            target_type="telegram_session",
+            diff={"name": clean_name},
         )
     )
     await session.commit()

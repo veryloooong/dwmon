@@ -21,7 +21,7 @@ import { useNavigate } from "react-router-dom"
 
 import { apiFetch } from "../api/client"
 import { SOURCE_KINDS } from "../api/enums.generated"
-import type { PipelineRunOut, RunStageOut, SourceOut } from "../api/types"
+import type { PipelineRunOut, RunStageOut, SourceOut, TelegramSessionOut } from "../api/types"
 import { useAuth } from "../auth/AuthContext"
 import { CollectorScriptsModal, useCollectorScripts } from "../components/CollectorScriptsModal"
 import { OathnetUploadModal } from "../components/OathnetUploadModal"
@@ -77,6 +77,7 @@ function parseCollectionSchema(text: string): Record<string, unknown> {
 const SCHEMA_REFERENCE_BY_KIND: Record<string, Array<{ key: string; type: string; def: string; desc: string }>> = {
   telegram_channel: [
     { key: "channel", type: "string", def: "@example_channel_1", desc: "Channel @username or numeric chat ID" },
+    { key: "session_name", type: "string", def: "auto", desc: "Pin a specific Telegram session slug or omit for automatic pool selection across all sessions" },
     { key: "hours", type: "number", def: "24", desc: "Default lookback window in hours" },
     { key: "catch_up", type: "boolean", def: "true", desc: "Resume from checkpoint.last_run with 2h overlap" },
     { key: "max_catchup_days", type: "number", def: "14", desc: "Max catch-up lookback days" },
@@ -125,6 +126,7 @@ export function SourcesPage() {
   const [newCron, setNewCron] = useState("0 5 * * *")
   const [newHibpLimit, setNewHibpLimit] = useState<number | null>(null)
   const [newChannel, setNewChannel] = useState("")
+  const [newSessionName, setNewSessionName] = useState("")
   const [newBaseUrl, setNewBaseUrl] = useState("")
   const [newItemSelector, setNewItemSelector] = useState("")
   const [newLinesSelector, setNewLinesSelector] = useState("")
@@ -153,6 +155,20 @@ export function SourcesPage() {
   const approvedScripts = (scriptVersions.data ?? []).filter((item) => item.status === "approved").map((item) => ({
     value: item.id, label: `${item.name} · ${item.sha256.slice(0, 12)}`,
   }))
+  const { data: tgSessions } = useQuery({
+    queryKey: ["telegram-sessions"],
+    queryFn: () => apiFetch<TelegramSessionOut[]>("/telegram-sessions"),
+    enabled: isAdmin && ((createOpen && newKind === "telegram_channel") || editing?.kind === "telegram_channel"),
+  })
+  const tgSessionOptions = useMemo(() => {
+    const names = new Set((tgSessions ?? []).map((s) => s.name))
+    const current = typeof draft?.config?.session_name === "string" ? draft.config.session_name.trim() : ""
+    if (current && current !== "auto") names.add(current)
+    return [
+      { value: "", label: "Auto (any free session)" },
+      ...Array.from(names).map((name) => ({ value: name, label: name })),
+    ]
+  }, [tgSessions, draft?.config?.session_name])
 
   const openEditor = (src: SourceOut) => {
     const initial: SourceDraft = {
@@ -282,7 +298,13 @@ export function SourcesPage() {
     try {
       let config: Record<string, unknown> = {}
       if (newKind === "telegram_channel") {
-        config = { channel: newChannel.trim(), max_gb: 4, max_run_minutes: 30, catch_up: true }
+        config = {
+          channel: newChannel.trim(),
+          max_gb: 4,
+          max_run_minutes: 30,
+          catch_up: true,
+          ...(newSessionName ? { session_name: newSessionName } : {}),
+        }
       } else if (newKind === "web_bs4") {
         config = {
           base_url: newBaseUrl.trim(),
@@ -312,6 +334,7 @@ export function SourcesPage() {
       setNewHibpLimit(null)
       setNewScriptVersion(null)
       setNewChannel("")
+      setNewSessionName("")
       setNewBaseUrl("")
       setNewItemSelector("")
       setNewLinesSelector("")
@@ -471,12 +494,20 @@ export function SourcesPage() {
           />
 
           {newKind === "telegram_channel" && (
-            <TextInput
-              label="Channel"
-              placeholder="@channel_or_id"
-              value={newChannel}
-              onChange={(e) => setNewChannel(e.currentTarget.value)}
-            />
+            <>
+              <TextInput
+                label="Channel"
+                placeholder="@channel_or_id"
+                value={newChannel}
+                onChange={(e) => setNewChannel(e.currentTarget.value)}
+              />
+              <NativeSelect
+                label="Telegram session"
+                value={newSessionName}
+                data={tgSessionOptions}
+                onChange={(e) => setNewSessionName(e.currentTarget.value)}
+              />
+            </>
           )}
 
           {newKind === "web_bs4" && (
@@ -620,14 +651,35 @@ export function SourcesPage() {
                     )}
                   </Box>
                   {editing.kind === "telegram_channel" ? (
-                    <TextInput
-                      label="Channel"
-                      className="dw-mono"
-                      value={typeof draft.config.channel === "string" ? draft.config.channel : ""}
-                      onChange={(e) =>
-                        updateDraft({ config: { ...draft.config, channel: e.currentTarget.value } })
-                      }
-                    />
+                    <Group grow>
+                      <TextInput
+                        label="Channel"
+                        className="dw-mono"
+                        value={typeof draft.config.channel === "string" ? draft.config.channel : ""}
+                        onChange={(e) =>
+                          updateDraft({ config: { ...draft.config, channel: e.currentTarget.value } })
+                        }
+                      />
+                      <NativeSelect
+                        label="Telegram session"
+                        value={
+                          typeof draft.config.session_name === "string" && draft.config.session_name !== "auto"
+                            ? draft.config.session_name
+                            : ""
+                        }
+                        data={tgSessionOptions}
+                        onChange={(e) => {
+                          const val = e.currentTarget.value
+                          const nextConfig = { ...draft.config }
+                          if (val) {
+                            nextConfig.session_name = val
+                          } else {
+                            delete nextConfig.session_name
+                          }
+                          updateDraft({ config: nextConfig })
+                        }}
+                      />
+                    </Group>
                   ) : (
                     <TextInput
                       label="Target URL"

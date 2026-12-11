@@ -1,3 +1,6 @@
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any
 
 import redis.asyncio as aioredis
@@ -17,6 +20,7 @@ from app.security.auth import JwtTokenProvider
 from app.security.crypto import FernetPasswordCipher
 from app.services.export_service import SlidingWindowRateLimiter
 from app.services.login_rate_limiter import LoginRateLimiter
+from app.services.telegram_sessions import TelegramSessionManager
 from app.workers.tasks import build_default_registry
 
 
@@ -31,7 +35,24 @@ def create_app(
     if redis_client is None:
         redis_client = aioredis.from_url(cfg.redis_url, decode_responses=True)
 
-    app = FastAPI(title="dwmon API", version="0.2.0")
+    tg_base = Path(cfg.tg_session_path or "/var/lib/dwmon/sessions/tg")
+    if tg_base.suffix == ".session":
+        tg_base = tg_base.with_suffix("")
+    tg_manager = TelegramSessionManager(
+        sessions_dir=tg_base.parent,
+        default_session_name=tg_base.name,
+        api_id=cfg.tg_api_id,
+        api_hash=cfg.tg_api_hash,
+    )
+
+    @asynccontextmanager
+    async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        try:
+            yield
+        finally:
+            await _app.state.telegram_session_manager.shutdown()
+
+    app = FastAPI(title="dwmon API", version="0.2.0", lifespan=_lifespan)
 
     @app.exception_handler(RequestValidationError)
     async def _validation_exception_handler(_request: Request, exc: RequestValidationError) -> JSONResponse:
@@ -53,6 +74,7 @@ def create_app(
         window_seconds=60,
     )
     app.state.collector_registry = build_default_registry(cfg, session_factory)
+    app.state.telegram_session_manager = tg_manager
     app.include_router(router)
     app.include_router(pipeline_router)
     app.include_router(script_router)

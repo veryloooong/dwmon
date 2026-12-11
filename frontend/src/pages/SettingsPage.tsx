@@ -18,7 +18,14 @@ import {
 import { Check, Copy, Plus } from "lucide-react"
 
 import { apiFetch } from "../api/client"
-import type { ApiKeyCreatedOut, ApiKeyOut, ScopeSettingsOut, ScriptCookieOut } from "../api/types"
+import type {
+  ApiKeyCreatedOut,
+  ApiKeyOut,
+  ScopeSettingsOut,
+  ScriptCookieOut,
+  TelegramLoginStepOut,
+  TelegramSessionOut,
+} from "../api/types"
 import { useAuth } from "../auth/AuthContext"
 
 const ALL_KEY_SCOPES = [
@@ -43,6 +50,12 @@ export function SettingsPage() {
   const { data: scriptCookies } = useQuery({
     queryKey: ["script-cookies"],
     queryFn: () => apiFetch<ScriptCookieOut[]>("/script-cookies"),
+    enabled: isAdmin,
+  })
+
+  const { data: tgSessions } = useQuery({
+    queryKey: ["telegram-sessions"],
+    queryFn: () => apiFetch<TelegramSessionOut[]>("/telegram-sessions"),
     enabled: isAdmin,
   })
 
@@ -73,6 +86,18 @@ export function SettingsPage() {
   const [cookieSaving, setCookieSaving] = useState(false)
   const [cookieError, setCookieError] = useState<string | null>(null)
   const [cookieStatus, setCookieStatus] = useState<string | null>(null)
+
+  // Telegram interactive session login state
+  const [tgModalOpen, setTgModalOpen] = useState(false)
+  const [tgStep, setTgStep] = useState<"credentials" | "code_required" | "password_required">("credentials")
+  const [tgName, setTgName] = useState("")
+  const [tgPhone, setTgPhone] = useState("")
+  const [tgLoginId, setTgLoginId] = useState<string | null>(null)
+  const [tgCode, setTgCode] = useState("")
+  const [tgPassword, setTgPassword] = useState("")
+  const [tgBusy, setTgBusy] = useState(false)
+  const [tgError, setTgError] = useState<string | null>(null)
+  const [tgStatus, setTgStatus] = useState<string | null>(null)
 
   useEffect(() => {
     if (!settings) return
@@ -216,6 +241,107 @@ export function SettingsPage() {
       setCookieStatus(`Removed session cookie for ${host}.`)
     } catch (err) {
       setCookieStatus(`Remove failed: ${err instanceof Error ? err.message : "Unknown error"}`)
+    }
+  }
+
+  const openTgModal = () => {
+    setTgStep("credentials")
+    setTgName("")
+    setTgPhone("")
+    setTgLoginId(null)
+    setTgCode("")
+    setTgPassword("")
+    setTgError(null)
+    setTgModalOpen(true)
+  }
+
+  const closeTgModal = () => {
+    const activeLoginId = tgLoginId
+    setTgModalOpen(false)
+    setTgStep("credentials")
+    setTgName("")
+    setTgPhone("")
+    setTgLoginId(null)
+    setTgCode("")
+    setTgPassword("")
+    setTgError(null)
+    if (activeLoginId) {
+      void apiFetch<void>(`/telegram-sessions/login/${encodeURIComponent(activeLoginId)}`, {
+        method: "DELETE",
+      }).catch(() => undefined)
+    }
+  }
+
+  const handleTgStart = async () => {
+    const cleanName = tgName.trim().toLowerCase()
+    const cleanPhone = tgPhone.trim()
+    if (!cleanName || !cleanPhone) return
+    setTgBusy(true)
+    setTgError(null)
+    setTgStatus(null)
+    try {
+      const res = await apiFetch<TelegramLoginStepOut>("/telegram-sessions/login/start", {
+        method: "POST",
+        body: JSON.stringify({ name: cleanName, phone: cleanPhone }),
+      })
+      setTgName(cleanName)
+      setTgLoginId(res.login_id)
+      setTgStep("code_required")
+      setTgCode("")
+    } catch (err) {
+      setTgError(err instanceof Error ? err.message : "Failed to send Telegram verification code")
+    } finally {
+      setTgBusy(false)
+    }
+  }
+
+  const handleTgVerify = async () => {
+    if (!tgLoginId) return
+    const payload = tgStep === "code_required" ? { code: tgCode.trim() } : { password: tgPassword }
+    if (tgStep === "code_required" && !payload.code) return
+    if (tgStep === "password_required" && !payload.password) return
+    setTgBusy(true)
+    setTgError(null)
+    try {
+      const res = await apiFetch<TelegramLoginStepOut>(
+        `/telegram-sessions/login/${encodeURIComponent(tgLoginId)}/verify`,
+        {
+          method: "POST",
+          body: JSON.stringify(payload),
+        },
+      )
+      if (res.status === "password_required") {
+        setTgStep("password_required")
+        setTgPassword("")
+        return
+      }
+      if (res.status === "completed") {
+        const savedName = res.session?.name ?? tgName
+        setTgLoginId(null)
+        setTgModalOpen(false)
+        setTgStep("credentials")
+        setTgName("")
+        setTgPhone("")
+        setTgCode("")
+        setTgPassword("")
+        await queryClient.invalidateQueries({ queryKey: ["telegram-sessions"] })
+        setTgStatus(`Added Telegram session "${savedName}" — available to workers immediately.`)
+      }
+    } catch (err) {
+      setTgError(err instanceof Error ? err.message : "Telegram verification failed")
+    } finally {
+      setTgBusy(false)
+    }
+  }
+
+  const handleDeleteTgSession = async (name: string) => {
+    setTgStatus(null)
+    try {
+      await apiFetch<void>(`/telegram-sessions/${encodeURIComponent(name)}`, { method: "DELETE" })
+      await queryClient.invalidateQueries({ queryKey: ["telegram-sessions"] })
+      setTgStatus(`Removed Telegram session "${name}".`)
+    } catch (err) {
+      setTgStatus(`Remove failed: ${err instanceof Error ? err.message : "Unknown error"}`)
     }
   }
 
@@ -445,6 +571,168 @@ export function SettingsPage() {
           </table>
         </Box>
       )}
+
+      {isAdmin && (
+        <Box className="dw-table-wrap">
+          <Group px="sm" py="xs" justify="space-between" style={{ borderBottom: "1px solid var(--dw-border)" }}>
+            <Text size="sm" fw={600}>
+              Telegram Sessions ({tgSessions?.length ?? 0})
+            </Text>
+            <Button
+              size="compact-xs"
+              color="cyan"
+              leftSection={<Plus size={12} />}
+              onClick={openTgModal}
+            >
+              Add session
+            </Button>
+          </Group>
+          {tgStatus && (
+            <Text role="status" size="xs" c="cyan" className="dw-mono" px="sm" py="xs">
+              {tgStatus}
+            </Text>
+          )}
+          <table className="dw-table">
+            <thead>
+              <tr>
+                <th>Session</th>
+                <th>Status</th>
+                <th>Updated</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {(tgSessions ?? []).map((item) => (
+                <tr key={item.name}>
+                  <td className="dw-mono">
+                    {item.name}
+                    {item.is_default ? " (default)" : ""}
+                  </td>
+                  <td className="dw-mono">{item.in_use ? "In use" : "Idle"}</td>
+                  <td className="dw-mono">
+                    {item.updated_at ? item.updated_at.slice(0, 19).replace("T", " ") : "—"}
+                  </td>
+                  <td>
+                    <Button
+                      size="compact-xs"
+                      variant="subtle"
+                      color="red"
+                      disabled={item.in_use}
+                      aria-label={`Remove Telegram session ${item.name}`}
+                      onClick={() => void handleDeleteTgSession(item.name)}
+                    >
+                      Remove
+                    </Button>
+                  </td>
+                </tr>
+              ))}
+              {(tgSessions ?? []).length === 0 && (
+                <tr>
+                  <td colSpan={4} style={{ color: "var(--dw-text-muted)" }}>
+                    No Telegram sessions configured.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </Box>
+      )}
+
+      <Modal
+        opened={tgModalOpen}
+        onClose={closeTgModal}
+        title="Add Telegram session"
+        size="md"
+      >
+        <Stack gap="md">
+          {tgStep === "credentials" && (
+            <>
+              <TextInput
+                label="Session name"
+                description="Lowercase slug (e.g. tg-sim2). Workers can auto-pick from all sessions or pin one per source."
+                placeholder="tg-sim2"
+                className="dw-mono"
+                value={tgName}
+                onChange={(e) => setTgName(e.currentTarget.value)}
+              />
+              <TextInput
+                label="Phone number"
+                description="International E.164 format. Uses deployment TG_API_ID / TG_API_HASH; never stored or logged."
+                placeholder="+15551234567"
+                className="dw-mono"
+                value={tgPhone}
+                onChange={(e) => setTgPhone(e.currentTarget.value)}
+              />
+            </>
+          )}
+          {tgStep === "code_required" && (
+            <>
+              <Text size="xs" c="dimmed">
+                Enter the verification code sent to Telegram for session <span className="dw-mono">{tgName}</span>.
+              </Text>
+              <TextInput
+                label="Verification code"
+                placeholder="12345"
+                className="dw-mono"
+                value={tgCode}
+                onChange={(e) => setTgCode(e.currentTarget.value)}
+              />
+            </>
+          )}
+          {tgStep === "password_required" && (
+            <>
+              <Text size="xs" c="dimmed">
+                Two-step verification is enabled on this Telegram account. Enter the cloud password for{" "}
+                <span className="dw-mono">{tgName}</span>.
+              </Text>
+              <PasswordInput
+                label="2FA password"
+                placeholder="Cloud password"
+                value={tgPassword}
+                onChange={(e) => setTgPassword(e.currentTarget.value)}
+              />
+            </>
+          )}
+          {tgError && (
+            <Text size="xs" c="red" role="alert">
+              {tgError}
+            </Text>
+          )}
+          <Group justify="flex-end">
+            <Button variant="default" onClick={closeTgModal}>
+              Cancel
+            </Button>
+            {tgStep === "credentials" ? (
+              <Button
+                color="cyan"
+                loading={tgBusy}
+                disabled={!tgName.trim() || !tgPhone.trim()}
+                onClick={() => void handleTgStart()}
+              >
+                Send code
+              </Button>
+            ) : tgStep === "code_required" ? (
+              <Button
+                color="cyan"
+                loading={tgBusy}
+                disabled={!tgCode.trim()}
+                onClick={() => void handleTgVerify()}
+              >
+                Verify code
+              </Button>
+            ) : (
+              <Button
+                color="cyan"
+                loading={tgBusy}
+                disabled={!tgPassword}
+                onClick={() => void handleTgVerify()}
+              >
+                Complete login
+              </Button>
+            )}
+          </Group>
+        </Stack>
+      </Modal>
 
       <Modal
         opened={cookieModalOpen}

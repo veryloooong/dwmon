@@ -6,7 +6,8 @@ import re
 import subprocess
 import time
 from collections.abc import AsyncIterator, Callable
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -25,8 +26,11 @@ from app.collectors.base import (
 from app.config import Settings, get_settings
 from app.domain.classifiers import matches_scope_target
 from app.domain.run_logs import ProgressCode
+from app.services.telegram_sessions import validate_session_name
 
 _TRANSFER_PROGRESS_BYTES = 128 * 1024**2
+_LOCK_YIELD_MIN_BYTES = 16 * 1024**2
+_ARCHIVE_SUFFIXES = (".rar", ".zip", ".7z")
 _TELETHON_DOWNLOAD_EVENTS = {
     "Got timeout while downloading file, retrying once": ProgressCode.TELEGRAM_RETRY,
     "Got two timeouts in a row while downloading file": ProgressCode.TELEGRAM_TIMEOUT,
@@ -86,24 +90,89 @@ def should_skip_filename(fname: str, exclude_keywords: list[str]) -> str | None:
     return None
 
 
-@asynccontextmanager
-async def _session_lock(lock_path: Path) -> AsyncIterator[None]:
-    """Serialize Telethon SQLite session access across worker processes/containers."""
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
-    try:
-        while True:
+@dataclass(slots=True)
+class _PendingDownload:
+    msg_id: int
+    doc_size: int
+    fname: str
+    password: str
+    msg_date: date | None
+    msg: Any
+
+
+def _should_yield_lock(fname: str, doc_size: int) -> bool:
+    return fname.lower().endswith(_ARCHIVE_SUFFIXES) or doc_size >= _LOCK_YIELD_MIN_BYTES
+
+
+def _resolve_session_candidates(settings: Settings, session_name: str | None) -> list[Path]:
+    raw_base = str(settings.tg_session_path or os.environ.get("TG_SESSION_PATH") or "/var/lib/dwmon/sessions/tg")
+    base = Path(raw_base)
+    if base.suffix == ".session":
+        base = base.with_suffix("")
+    sessions_dir = base.parent
+    default_stem = base.name
+
+    requested = (session_name or "").strip()
+    if requested and requested != "auto":
+        clean_name = validate_session_name(requested)
+        target = sessions_dir / clean_name
+        if not Path(f"{target}.session").exists():
+            raise CollectorSessionError(f"Telegram session '{clean_name}' not found")
+        return [target]
+
+    candidates: list[Path] = []
+    seen_stems: set[str] = set()
+    if sessions_dir.exists():
+        entries: list[str] = []
+        for entry in sessions_dir.iterdir():
+            if entry.name.startswith(".") or entry.suffix != ".session":
+                continue
+            if entry.is_symlink() or not entry.is_file():
+                continue
             try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
-            except BlockingIOError:
-                await asyncio.sleep(1.0)
-        yield
+                stem = validate_session_name(entry.stem)
+            except ValueError:
+                continue
+            entries.append(stem)
+        entries.sort(key=lambda stem: (0 if stem == default_stem else 1, stem))
+        for stem in entries:
+            seen_stems.add(stem)
+            candidates.append(sessions_dir / stem)
+    if default_stem not in seen_stems and (Path(f"{base}.session").exists() or base.exists()):
+        candidates.insert(0, base)
+    if not candidates:
+        raise CollectorSessionError("Telegram session file not found")
+    return candidates
+
+
+@asynccontextmanager
+async def _acquire_session_lock(candidates: list[Path], *, poll_interval: float = 1.0) -> AsyncIterator[Path]:
+    """Acquire an exclusive flock on the first free Telegram session from the pool."""
+    acquired_fd: int | None = None
+    acquired_path: Path | None = None
+    try:
+        while acquired_fd is None:
+            for cand in candidates:
+                lock_path = Path(f"{cand}.lock")
+                lock_path.parent.mkdir(parents=True, exist_ok=True)
+                fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    acquired_fd = fd
+                    acquired_path = cand
+                    break
+                except BlockingIOError:
+                    os.close(fd)
+            if acquired_fd is None:
+                await asyncio.sleep(poll_interval)
+        assert acquired_path is not None
+        yield acquired_path
     finally:
-        try:
-            fcntl.flock(fd, fcntl.LOCK_UN)
-        finally:
-            os.close(fd)
+        if acquired_fd is not None:
+            try:
+                fcntl.flock(acquired_fd, fcntl.LOCK_UN)
+            finally:
+                os.close(acquired_fd)
 
 
 class _TelegramProgressLogger(logging.Logger):
@@ -229,13 +298,12 @@ class TelegramChannelCollector:
         settings = self._settings or get_settings()
         api_id_raw = config.get("api_id") or settings.tg_api_id or os.environ.get("TG_API_ID")
         api_hash = str(config.get("api_hash") or settings.tg_api_hash or os.environ.get("TG_API_HASH") or "").strip()
-        session_path = str(
-            settings.tg_session_path or os.environ.get("TG_SESSION_PATH") or "/var/lib/dwmon/sessions/tg"
-        )
         if not api_id_raw or not api_hash:
             raise CollectorSessionError("Telegram API credentials are required")
-        if not (Path(f"{session_path}.session").exists() or Path(session_path).exists()):
-            raise CollectorSessionError("Telegram session file not found")
+        raw_session_name = config.get("session_name")
+        if raw_session_name is not None and not isinstance(raw_session_name, str):
+            raise ValueError("session_name must be a string")
+        session_candidates = _resolve_session_candidates(settings, raw_session_name)
 
         channel = str(config.get("channel") or "@example_channel_1")
         hours = int(config.get("hours", 24))
@@ -269,103 +337,169 @@ class TelegramChannelCollector:
         oversized = 0
         downloaded = 0
         budget_reached = False
+        target: int | str = int(channel) if channel.lstrip("-").isdigit() else channel
 
-        await scope.report(ProgressCode.WAIT_TELEGRAM)
-        async with _session_lock(Path(f"{session_path}.lock")):
-            progress_logger = None
+        def _make_client(session_stem: Path) -> tuple[Any, _TelegramProgressLogger | None]:
             if self._client_factory is None:
-                progress_logger = _TelegramProgressLogger(scope) if scope.on_progress is not None else None
-                client = self._default_client_factory(session_path, int(api_id_raw), api_hash, progress_logger)
+                plog = _TelegramProgressLogger(scope) if scope.on_progress is not None else None
+                return self._default_client_factory(str(session_stem), int(api_id_raw), api_hash, plog), plog
+            return self._client_factory(str(session_stem), int(api_id_raw), api_hash), None
+
+        @asynccontextmanager
+        async def _open_session() -> AsyncIterator[tuple[Any, Any]]:
+            await scope.report(ProgressCode.WAIT_TELEGRAM)
+            async with _acquire_session_lock(session_candidates) as active_stem:
+                client, plog = _make_client(active_stem)
+                try:
+                    await client.connect()
+                    if not await client.is_user_authorized():
+                        raise CollectorSessionError("Telegram session is not authorized")
+                    entity = await client.get_entity(target)
+                    yield client, entity
+                finally:
+                    try:
+                        await client.disconnect()
+                    finally:
+                        if plog is not None:
+                            await plog.flush_reports()
+
+        pending_downloads: list[_PendingDownload] = []
+        ch_id = ""
+        label = ""
+        scan_started = 0.0
+
+        session_stack: AsyncExitStack | None = None
+        active_client: Any = None
+        active_entity: Any = None
+
+        async def _release_session() -> None:
+            nonlocal session_stack, active_client, active_entity
+            if session_stack is not None:
+                stack = session_stack
+                session_stack = None
+                active_client = None
+                active_entity = None
+                await stack.aclose()
+
+        async def _ensure_session() -> tuple[Any, Any]:
+            nonlocal session_stack, active_client, active_entity
+            if active_client is None or active_entity is None:
+                session_stack = AsyncExitStack()
+                try:
+                    active_client, active_entity = await session_stack.enter_async_context(_open_session())
+                except BaseException:
+                    await _release_session()
+                    raise
+            return active_client, active_entity
+
+        try:
+            client, entity = await _ensure_session()
+            ch_id = str(entity.id)
+            label = str(getattr(entity, "username", None) or ch_id)
+            await scope.report(ProgressCode.SCAN_TELEGRAM)
+            scan_started = time.monotonic()
+
+            async for msg in client.iter_messages(entity, offset_date=now):
+                msg_dt = getattr(msg, "date", None)
+                if msg_dt is not None:
+                    aware_dt = msg_dt.replace(tzinfo=UTC) if msg_dt.tzinfo is None else msg_dt
+                    if aware_dt < cutoff:
+                        break
+                if msg.id in done_ids:
+                    continue
+                doc = getattr(msg, "document", None)
+                if doc is None:
+                    continue
+
+                fname = self.doc_name(msg)
+                matched_kw = should_skip_filename(fname, exclude_keywords)
+                if matched_kw is not None:
+                    filtered += 1
+                    await scope.report(ProgressCode.SKIP_FILTERED, item=msg.id)
+                    if not dry_run:
+                        await _persist_seen(int(msg.id))
+                    continue
+
+                pw = caption_password(getattr(msg, "raw_text", "") or "")
+                doc_size = int(getattr(doc, "size", 0) or 0)
+
+                if doc_size > max_bytes:
+                    oversized += 1
+                    await scope.report(ProgressCode.SKIP_OVERSIZED, item=msg.id, size=doc_size)
+                    if not dry_run:
+                        await _persist_seen(int(msg.id))
+                    continue
+
+                if dry_run:
+                    candidates += 1
+                    await scope.report(ProgressCode.PREVIEW_FILE, item=msg.id, size=doc_size)
+                    preview_logs.append(ProgressCode.PREVIEW_FILE.format(item=int(msg.id), size=doc_size)[1])
+                    continue
+
+                pending_downloads.append(
+                    _PendingDownload(
+                        msg_id=int(msg.id),
+                        doc_size=doc_size,
+                        fname=fname,
+                        password=pw,
+                        msg_date=msg_dt.date() if msg_dt is not None else None,
+                        msg=msg,
+                    )
+                )
+
+            if dry_run or not pending_downloads:
+                await _release_session()
             else:
-                client = self._client_factory(session_path, int(api_id_raw), api_hash)
-            try:
-                await client.connect()
-                if not await client.is_user_authorized():
-                    raise CollectorSessionError("Telegram session is not authorized")
-                target: int | str = int(channel) if channel.lstrip("-").isdigit() else channel
-                entity = await client.get_entity(target)
-                ch_id = str(entity.id)
-                label = str(getattr(entity, "username", None) or ch_id)
-                await scope.report(ProgressCode.SCAN_TELEGRAM)
-                scan_started = time.monotonic()
+                dl_dir = scratch_dir / "tg_dl"
+                dl_dir.mkdir(parents=True, exist_ok=True)
+                os.chmod(dl_dir, 0o700)
 
-                async for msg in client.iter_messages(entity, offset_date=now):
-                    msg_dt = getattr(msg, "date", None)
-                    if msg_dt is not None:
-                        aware_dt = msg_dt.replace(tzinfo=UTC) if msg_dt.tzinfo is None else msg_dt
-                        if aware_dt < cutoff:
-                            break
-                    if msg.id in done_ids:
-                        continue
-                    doc = getattr(msg, "document", None)
-                    if doc is None:
-                        continue
-
-                    fname = self.doc_name(msg)
-                    matched_kw = should_skip_filename(fname, exclude_keywords)
-                    if matched_kw is not None:
-                        filtered += 1
-                        await scope.report(ProgressCode.SKIP_FILTERED, item=msg.id)
-                        if not dry_run:
-                            await _persist_seen(int(msg.id))
-                        continue
-
-                    pw = caption_password(getattr(msg, "raw_text", "") or "")
-                    doc_size = int(getattr(doc, "size", 0) or 0)
-
-                    if doc_size > max_bytes:
-                        oversized += 1
-                        await scope.report(ProgressCode.SKIP_OVERSIZED, item=msg.id, size=doc_size)
-                        if not dry_run:
-                            await _persist_seen(int(msg.id))
-                        continue
-
-                    if dry_run:
-                        candidates += 1
-                        await scope.report(ProgressCode.PREVIEW_FILE, item=msg.id, size=doc_size)
-                        preview_logs.append(ProgressCode.PREVIEW_FILE.format(item=int(msg.id), size=doc_size)[1])
-                        continue
-
+                for idx, item in enumerate(pending_downloads):
                     if max_run_minutes > 0 and (time.monotonic() - scan_started) >= max_run_minutes * 60:
                         budget_reached = True
                         await scope.report(ProgressCode.TIME_BUDGET_REACHED, count=int(round(max_run_minutes)))
                         break
 
-                    dl_dir = scratch_dir / "tg_dl"
-                    dl_dir.mkdir(parents=True, exist_ok=True)
-                    os.chmod(dl_dir, 0o700)
-                    safe = re.sub(r"[^A-Za-z0-9._-]+", "_", fname)
-                    dest = dl_dir / f"{ch_id}_{msg.id}_{safe}"
-                    await scope.report(ProgressCode.DOWNLOAD_MESSAGE, item=msg.id, size=doc_size)
-                    await self._download(client, msg, dest, scope, connections=download_connections)
+                    was_released = active_client is None
+                    client, entity = await _ensure_session()
+                    dl_msg = item.msg
+                    if was_released and hasattr(client, "get_messages"):
+                        refreshed = await client.get_messages(entity, ids=item.msg_id)
+                        if refreshed is not None and getattr(refreshed, "document", None) is not None:
+                            dl_msg = refreshed
+
+                    safe = re.sub(r"[^A-Za-z0-9._-]+", "_", item.fname)
+                    dest = dl_dir / f"{ch_id}_{item.msg_id}_{safe}"
+                    await scope.report(ProgressCode.DOWNLOAD_MESSAGE, item=item.msg_id, size=item.doc_size)
+                    await self._download(client, dl_msg, dest, scope, connections=download_connections)
                     downloaded += 1
-                    await scope.report(ProgressCode.SCAN_MESSAGE, item=msg.id)
-                    msg_date = msg_dt.date() if msg_dt is not None else None
+
+                    # Release session flock before slow archive extraction so other workers can use this account.
+                    if _should_yield_lock(item.fname, item.doc_size) or idx == len(pending_downloads) - 1:
+                        await _release_session()
+
+                    await scope.report(ProgressCode.SCAN_MESSAGE, item=item.msg_id)
                     msg_obs = await asyncio.to_thread(
                         self.extract_and_scan,
                         dest,
-                        pw,
+                        item.password,
                         label,
-                        msg_date,
-                        int(msg.id),
+                        item.msg_date,
+                        item.msg_id,
                         rg_pattern,
                         scope=scope,
                     )
                     observations.extend(msg_obs)
                     if msg_obs:
-                        done_ids.add(int(msg.id))
-                        seen_list.append(int(msg.id))
+                        done_ids.add(item.msg_id)
+                        seen_list.append(item.msg_id)
                     else:
-                        await _persist_seen(int(msg.id))
-                    await scope.report(ProgressCode.SCANNED_MESSAGE, item=msg.id, count=len(msg_obs))
-            except TimedOutError:
-                raise TimeoutError("Telegram request timed out") from None
-            finally:
-                try:
-                    await client.disconnect()
-                finally:
-                    if progress_logger is not None:
-                        await progress_logger.flush_reports()
+                        await _persist_seen(item.msg_id)
+                    await scope.report(ProgressCode.SCANNED_MESSAGE, item=item.msg_id, count=len(msg_obs))
+        except TimedOutError:
+            raise TimeoutError("Telegram request timed out") from None
+        finally:
+            await _release_session()
 
         now_str = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S")
         if dry_run:

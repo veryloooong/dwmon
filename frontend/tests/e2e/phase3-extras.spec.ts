@@ -387,3 +387,54 @@ test("settings script cookies handles 204 delete and refreshes list cleanly", as
   await expect(page.getByText("Remove failed")).toHaveCount(0)
   await expect(page.getByText("No scripted collector cookies configured.")).toBeVisible()
 })
+
+test("settings interactive Telegram login adds session via OTP + 2FA and removes cleanly", async ({ page, api }) => {
+  let sessions = [
+    { name: "tg", is_default: true, in_use: true, updated_at: "2026-12-10T09:00:00Z" },
+  ]
+  api.stub("GET", "/telegram-sessions", () => ({ json: sessions }))
+  api.stub("POST", "/telegram-sessions/login/start", ({ body }) => {
+    const req = body as { name: string; phone: string }
+    expect(req).toEqual({ name: "tg-sim2", phone: "+15550001111" })
+    return { json: { login_id: "login-xyz", status: "code_required", session: null } }
+  })
+  api.stub("POST", "/telegram-sessions/login/login-xyz/verify", ({ body }) => {
+    const req = body as { code?: string; password?: string }
+    if (req.code === "54321") {
+      return { json: { login_id: "login-xyz", status: "password_required", session: null } }
+    }
+    if (req.password === "Synthetic2faPass!") {
+      const added = { name: "tg-sim2", is_default: false, in_use: false, updated_at: "2026-12-11T03:00:00Z" }
+      sessions = [...sessions, added]
+      return { json: { login_id: "login-xyz", status: "completed", session: added } }
+    }
+    return { status: 422, json: { detail: "Unexpected payload" } }
+  })
+  api.stub("DELETE", "/telegram-sessions/tg-sim2", () => {
+    sessions = sessions.filter((s) => s.name !== "tg-sim2")
+    return { status: 204, body: "" }
+  })
+
+  await visit(page, "Settings")
+  await expect(page.getByText("Telegram Sessions (1)")).toBeVisible()
+  await expect(page.getByRole("button", { name: "Remove Telegram session tg" })).toBeDisabled()
+
+  await page.getByRole("button", { name: "Add session" }).click()
+  const dialog = page.getByRole("dialog", { name: "Add Telegram session" })
+  await dialog.getByLabel("Session name").fill("tg-sim2")
+  await dialog.getByLabel("Phone number").fill("+15550001111")
+  await dialog.getByRole("button", { name: "Send code" }).click()
+
+  await dialog.getByLabel("Verification code").fill("54321")
+  await dialog.getByRole("button", { name: "Verify code" }).click()
+
+  await dialog.getByLabel("2FA password").fill("Synthetic2faPass!")
+  await dialog.getByRole("button", { name: "Complete login" }).click()
+
+  await expect(page.getByText('Added Telegram session "tg-sim2" — available to workers immediately.')).toBeVisible()
+  await expect(page.getByText("Telegram Sessions (2)")).toBeVisible()
+
+  await page.getByRole("button", { name: "Remove Telegram session tg-sim2" }).click()
+  await expect(page.getByText('Removed Telegram session "tg-sim2".')).toBeVisible()
+  await expect(page.getByText("Telegram Sessions (1)")).toBeVisible()
+})

@@ -549,3 +549,140 @@ async def test_admin_script_cookies_crud_redaction_and_rbac(api_app, api_client,
     assert "SuperSecretCookieToken999" not in audit.text
     actions = [e["action"] for e in audit.json()["items"] if e["target_type"] == "script_cookie"]
     assert {"script_cookie.update", "script_cookie.delete"}.issubset(set(actions))
+
+
+async def test_admin_telegram_sessions_interactive_login_rbac_and_redaction(api_app, api_client, login_as, tmp_path):
+    from pathlib import Path
+
+    from telethon.errors import SessionPasswordNeededError
+
+    from app.services.telegram_sessions import TelegramSessionManager
+
+    class _FakeInteractiveClient:
+        def __init__(self, session_path: str, _api_id: int, _api_hash: str) -> None:
+            self.session_path = session_path
+
+        async def connect(self) -> None:
+            Path(f"{self.session_path}.session").write_bytes(b"sqlite-session")
+
+        async def send_code_request(self, _phone: str):
+            class _Sent:
+                phone_code_hash = "synthetic-hash"
+
+            return _Sent()
+
+        async def sign_in(self, phone=None, code=None, *, phone_code_hash=None, password=None):
+            if password is not None:
+                assert password == "Synthetic2faPass!"
+                return object()
+            assert code == "54321"
+            raise SessionPasswordNeededError(request=None)
+
+        async def disconnect(self) -> None:
+            return None
+
+    api_app.state.telegram_session_manager = TelegramSessionManager(
+        sessions_dir=tmp_path / "sessions",
+        default_session_name="tg",
+        api_id=12345,
+        api_hash="synthetic-api-hash",
+        client_factory=lambda p, i, h: _FakeInteractiveClient(p, i, h),
+    )
+
+    admin_h = await login_as("admin")
+    analyst_h = await login_as("analyst")
+    viewer_h = await login_as("viewer")
+
+    for non_admin in (analyst_h, viewer_h):
+        assert (await api_client.get("/api/v1/telegram-sessions", headers=non_admin)).status_code == 403
+        assert (
+            await api_client.post(
+                "/api/v1/telegram-sessions/login/start",
+                headers=non_admin,
+                json={"name": "tg-sim2", "phone": "+15550001111"},
+            )
+        ).status_code == 403
+        assert (await api_client.delete("/api/v1/telegram-sessions/tg-sim2", headers=non_admin)).status_code == 403
+
+    assert (await api_client.get("/api/v1/telegram-sessions", headers=admin_h)).json() == []
+
+    # Invalid payload must never echo submitted phone number in 422 response
+    bad_start = await api_client.post(
+        "/api/v1/telegram-sessions/login/start",
+        headers=admin_h,
+        json={"name": "../bad", "phone": "+15559998888"},
+    )
+    assert bad_start.status_code == 422
+    assert "+15559998888" not in bad_start.text
+
+    # Step 1: start login
+    step1 = await api_client.post(
+        "/api/v1/telegram-sessions/login/start",
+        headers=admin_h,
+        json={"name": "tg-sim2", "phone": "+15550001111"},
+    )
+    assert step1.status_code == 200
+    assert step1.json()["status"] == "code_required"
+    assert "+15550001111" not in step1.text
+    login_id = step1.json()["login_id"]
+
+    # Step 2: submit OTP -> triggers 2FA prompt
+    step2 = await api_client.post(
+        f"/api/v1/telegram-sessions/login/{login_id}/verify",
+        headers=admin_h,
+        json={"code": "54321"},
+    )
+    assert step2.status_code == 200
+    assert step2.json()["status"] == "password_required"
+    assert "54321" not in step2.text
+
+    # Step 3: submit 2FA password -> completes and saves session
+    step3 = await api_client.post(
+        f"/api/v1/telegram-sessions/login/{login_id}/verify",
+        headers=admin_h,
+        json={"password": "Synthetic2faPass!"},
+    )
+    assert step3.status_code == 200
+    assert step3.json()["status"] == "completed"
+    assert step3.json()["session"]["name"] == "tg-sim2"
+    assert "Synthetic2faPass!" not in step3.text
+
+    listed = await api_client.get("/api/v1/telegram-sessions", headers=admin_h)
+    assert listed.status_code == 200
+    assert [item["name"] for item in listed.json()] == ["tg-sim2"]
+
+    # Source config accepts valid session_name and rejects path traversal
+    good_src = await api_client.post(
+        "/api/v1/sources",
+        headers=admin_h,
+        json={
+            "name": "tg-sim2-channel",
+            "kind": "telegram_channel",
+            "config": {"channel": "@example_channel_1", "session_name": "tg-sim2"},
+        },
+    )
+    assert good_src.status_code == 201
+    assert good_src.json()["config"]["session_name"] == "tg-sim2"
+
+    bad_src = await api_client.post(
+        "/api/v1/sources",
+        headers=admin_h,
+        json={
+            "name": "tg-bad-session-channel",
+            "kind": "telegram_channel",
+            "config": {"channel": "@example_channel_1", "session_name": "../etc"},
+        },
+    )
+    assert bad_src.status_code == 422
+
+    # Delete session returns 204
+    deleted = await api_client.delete("/api/v1/telegram-sessions/tg-sim2", headers=admin_h)
+    assert deleted.status_code == 204
+    assert (await api_client.delete("/api/v1/telegram-sessions/tg-sim2", headers=admin_h)).status_code == 404
+
+    audit = await api_client.get("/api/v1/audit", headers=admin_h)
+    assert "+15550001111" not in audit.text
+    assert "54321" not in audit.text
+    assert "Synthetic2faPass!" not in audit.text
+    tg_actions = [e["action"] for e in audit.json()["items"] if e["target_type"] == "telegram_session"]
+    assert {"telegram_session.create", "telegram_session.delete"}.issubset(set(tg_actions))

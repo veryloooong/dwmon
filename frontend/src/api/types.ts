@@ -23,6 +23,8 @@ export type NotificationOut = Schemas["NotificationOut"]
 export type OverviewStatsOut = Schemas["OverviewStatsOut"]
 export type ScopeSettingsOut = Schemas["ScopeSettingsOut"]
 export type ScriptCookieOut = Schemas["ScriptCookieOut"]
+export type TelegramSessionOut = Schemas["TelegramSessionOut"]
+export type TelegramLoginStepOut = Schemas["TelegramLoginStepOut"]
 export type AuditEventOut = Schemas["AuditEventOut"]
 
 export interface Paginated<T> {
