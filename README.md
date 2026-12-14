@@ -68,6 +68,7 @@ Open `http://localhost:3000`, sign in, and set your monitored domains in **Setti
 ## Further reading
 
 - [docs/INSTALLATION.md](docs/INSTALLATION.md): full setup, secret generation, Telegram sessions, SIEM webhooks, BYOK assistant, MCP client config, upgrades, and backups.
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): system topology, backend layers, database schema, worker pipeline, script sandbox, and security boundaries.
 - [TESTING.md](TESTING.md): backend (`pytest`, Phase 4, Phase 5, `ruff`) and frontend (`vitest`, TypeScript, Playwright) test commands.
 - [AGENTS.md](AGENTS.md): engineering rules, module boundaries, and pipeline details.
 - [TODO.md](TODO.md): delivery checklist across Phases 1–5.
