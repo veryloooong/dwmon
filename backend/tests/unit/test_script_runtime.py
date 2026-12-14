@@ -425,9 +425,13 @@ async def test_sandbox_server_kills_forked_grandchild_on_exit(tmp_path):
             "    os.close(0); os.close(1); os.close(2)\n"
             "    time.sleep(60)\n"
             "    os._exit(0)\n"
-            "print(json.dumps({'op': 'done', 'skipped': pid}), flush=True)\n"
+            "print(json.dumps({'op': 'skip', 'id': str(pid)}), flush=True)\n"
+            "json.loads(input())\n"
+            "print(json.dumps({'op': 'done', 'skipped': 1}), flush=True)\n"
         )
-        _, _, grandchild_pid = await runner.discover(forking_script, [], FetchBroker(policy))
+        # PIDs can exceed the protocol's 100,000 skipped-item limit.
+        _, [child_id], _ = await runner.discover(forking_script, [], FetchBroker(policy))
+        grandchild_pid = int(child_id)
         assert grandchild_pid > 0
         # Wait briefly for kernel to mark grandchild gone or zombie (if PID 1 hasn't reaped yet).
         alive = True
