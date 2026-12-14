@@ -1,10 +1,10 @@
-# SAST Remediation Tracker
+# SAST remediation tracker
 
-Tracks the 35 confirmed findings and 10 manual-review items from the [December 4 audit](./final-report.md) (results recorded in `daf1257`; the original `6584f13` baseline is no longer in history).
+The [December 4 audit](./final-report.md#december-4-baseline) identified 35 findings and 10 items for manual review. Commit `daf1257` records the results. The original revision `6584f13` is no longer in the repository history.
 
 **Last updated** 2026-12-11
 
-## Progress Summary
+## December 4 findings by severity
 
 | Severity | Total | Fixed | Ignored | Open |
 |---|---:|---:|---:|---:|
@@ -14,16 +14,16 @@ Tracks the 35 confirmed findings and 10 manual-review items from the [December 4
 | Low | 6 | 5 | 1 | 0 |
 | **Total** | **35** | **32** | **3** | **0** |
 
-The December audit is closed. A [delta assessment](./delta-report.md) of the 64 commits after the recorded baseline (`daf1257`..HEAD) was completed on 2026-12-11 and found 54 new or reopened items, including eight that reopen or weaken findings recorded as fixed here. See [Delta assessment](#delta-assessment--2026-12-11) below.
+All 35 baseline findings are closed. The [December 11 review](./final-report.md#december-11-delta) covered the next 64 commits (`daf1257..7bef1b7`) and identified 54 items. Eight exposed gaps in earlier fixes. See [delta decisions](#delta-assessment--2026-12-11) for the status of each high and medium finding.
 
 ## Manual review
 
-Of the 10 original entries, four are fixed and six were accepted by the owner. The manual review is complete. The original entries are in the [path traversal](./pathtraversal-results.md), [authorization](./missingauth-results.md#needs-manual-review), and [notification visibility](./idor-results.md) reports.
+All 10 reviews are complete. The team fixed four issues and the owner accepted the other six.
 
 | Item | Status | Current state and follow-up |
 |---|---|---|
 | Telegram archive extraction | Accepted | The collector disables symlink creation in `7z` and scans only regular files inside a fresh extraction directory. Symlink suppression was verified with the worker image. The owner accepted the extractor running with the worker's filesystem permissions. [Collector](../backend/app/collectors/telegram_channel.py#L177) |
-| Collector scratch and session paths | Fixed | The deployment controls scratch storage and the Telegram session path. The API rejects per-source path overrides, and collectors ignore legacy overrides already saved in the database. [Telegram](../backend/app/collectors/telegram_channel.py#L227) · [Secretline](../backend/app/collectors/custom/secretline.py#L343) |
+| Collector scratch and session paths | Fixed | The deployment controls scratch storage and the Telegram session path. The API rejects per-source path overrides, and collectors ignore legacy overrides already saved in the database. [Telegram](../backend/app/collectors/telegram_channel.py#L227) · Secretline (`daf1257:backend/app/collectors/custom/secretline.py:343`) |
 | Retained artifact path containment | Accepted | The owner accepted the residual risk from incorrect database paths. The retention service generates the path, and the UI and API expose retention limits only. [Retention service](../backend/app/services/retention_service.py#L75) |
 | Admin-to-Admin account changes | Fixed | A PostgreSQL transaction lock serializes account updates. The API rechecks the acting Admin and preserves the last-active-Admin guard before committing the update and audit event. The owner approved peer Admin password resets. [User update route](../backend/app/api/routers.py#L295) |
 | Triage transition rules | Accepted | The owner accepted #22. Severity and verification status remain independently editable. |
@@ -84,7 +84,7 @@ Of the 10 original entries, four are fixed and six were accepted by the owner. T
 
 ## Delta assessment — 2026-12-11
 
-Scope `daf1257..HEAD` (64 commits, 137 files, ~15.4k insertions). Full report: [delta-report.md](./delta-report.md). Per-pass detail: [sast/delta/](./delta/). None of the 35 findings above are restated; items that reopen or weaken one are marked.
+The [delta report](./final-report.md#december-11-delta) covers `daf1257..7bef1b7` (64 commits, 137 files, ~15.4k insertions). It flags gaps in earlier fixes and excludes duplicate reports of the 35 baseline findings.
 
 | Severity | New | Incomplete fix / residual | Total |
 |---|---:|---:|---:|
@@ -95,7 +95,7 @@ Scope `daf1257..HEAD` (64 commits, 137 files, ~15.4k insertions). Full report: [
 | Informational | 4 | 0 | 4 |
 | **Total** | **46** | **8** | **54** |
 
-No SQL injection, no XSS sink, no XXE/SSTI/GraphQL, no hardcoded secret, no missing authentication on any delta route. The scripted-collector egress path held under review.
+Reviewers found no SQL injection, XSS sink, XXE, SSTI, GraphQL issue or hardcoded secret. Reviewers found no missing authentication checks on the routes covered by the delta. The scripted collector’s outbound request controls held during review.
 
 ### High
 
@@ -124,8 +124,14 @@ No SQL injection, no XSS sink, no XXE/SSTI/GraphQL, no hardcoded secret, no miss
 
 ### Low and informational
 
-32 Low items (D-20 … D-51) and 3 informational (D-52 … D-54) are listed in [delta-report.md](./delta-report.md#low-grouped). They cover script-runtime hardening (broker network position, no rlimits/seccomp, dead `bwrap` path), cookie-jar storage and scoping, the removed run-log redaction pass, upload bounds, downloader flags, extraction as root, retention path containment, API-key ownership, frontend cache and headers, and audit gaps.
+32 Low items (D-20 … D-51) and 3 informational (D-52 … D-54) are listed in [the combined report](./final-report.md#low-grouped). They cover script-runtime hardening (broker network position, no rlimits/seccomp, dead `bwrap` path), cookie-jar storage and scoping, the removed run-log redaction pass, upload bounds, downloader flags, extraction as root, retention path containment, API-key ownership, frontend cache and headers, and audit gaps.
 
-### Phase 4
+### Phase 4 assistant prerequisites
 
-The BYOK assistant prerequisites are in [phase4-readiness.md](./delta/phase4-readiness.md): no arbitrary-host outbound call site for `base_url`; no `assistant_settings` table or migration; `PipelineRunner.run_source` unusable for dry-run on Postgres (NOT NULL `sources` FK); no runtime redaction (`source_url`, `legacy_metadata.extra_tokens`); the removed run-log redaction (D-25); no assistant audit actions; no durable rate, round or message caps; reuse D-11's API-key revalidation for assistant streams; and `openai` absent from `pyproject.toml` with `safe_failure` not matching `openai` exception types.
+The [Phase 4 review](./delta/phase4-readiness.md) identified these prerequisites for the BYOK assistant.
+
+- Validate the syntax of `base_url` on save and pin the destination when connecting to a user-selected host. Add the missing `assistant_settings` table and migration.
+- Provide a dry run that works on Postgres. `PipelineRunner.run_source` requires a non-null `sources` foreign key.
+- Redact `source_url` and `legacy_metadata.extra_tokens` at runtime. Run-log redaction was removed (D-25).
+- Audit assistant actions, enforce durable limits on request rates, rounds and messages, and reuse D-11's API-key revalidation for assistant streams.
+- Add `openai` to `pyproject.toml` and update `safe_failure` to handle `openai` exceptions.

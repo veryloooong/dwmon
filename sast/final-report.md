@@ -1,15 +1,21 @@
-# Security Assessment Final Report
+# dwmon security assessment reports
+
+[December 4 baseline](#december-4-baseline) · [December 11 delta](#december-11-delta) · [Remediation tracker](./TRACKER.md)
+
+The December 2026 reports describe the system at scan time. The baseline numbers findings #1–#35. The delta uses D-01–D-54. The tracker records later fixes and decisions.
+
+## December 4 baseline
 
 **Project**: `dwmon` — Automated Dark Web Monitoring Platform (TLP:AMBER · Authorized passive monitoring)
 **Generated**: 2026-12-04
 **Repository / revision assessed**: `/home/ubuntu/Downloads/dwmon` @ `6584f13` (branch `main`)
-**Scans completed**: IDOR, SQLi, SSRF, XSS, RCE, XXE, File Upload, Path Traversal, SSTI, JWT, Missing Auth, Business Logic, GraphQL injection (all 13 skills produced a results file)
+**Scans completed**: IDOR, SQLi, SSRF, XSS, RCE, XXE, File Upload, Path Traversal, SSTI, JWT, Missing Auth, Business Logic, GraphQL injection
 
 **Assessment method**: static, read-only source analysis. No production code was modified, no collectors were run, no external services were contacted, and `.env`, Telegram session, and runtime artifact contents were not inspected. No secret values are reproduced in this report.
 
 ---
 
-## Executive Summary
+### December 4 findings by severity
 
 | Severity | Count |
 |----------|-------|
@@ -21,9 +27,9 @@
 
 **Scans with no confirmed vulnerabilities**: SSTI (no template engine in the stack), GraphQL injection (no GraphQL technology present), SQLi (5 construction sites analysed, all parameterised), XSS (6 sink sites analysed, no HTML-injection sink reachable with attacker data), XXE (5 markup-parse sites analysed, all resolve to lxml's *HTML* parser).
 
-The original audit flagged 10 items for manual review across the path traversal, IDOR, and missing authorization scans. See the [remediation tracker](./TRACKER.md#manual-review) for their current status.
+The path traversal, IDOR and missing authorization scans flagged 10 items for manual review. The [remediation tracker](./TRACKER.md#manual-review) records the decisions.
 
-**Raw vs. deduplicated counts**: the thirteen result files contain **47** `[VULNERABLE]` / `[LIKELY VULNERABLE]` (business-logic: `[EXPLOITABLE]` / `[LIKELY EXPLOITABLE]`) entries. Cross-report reconciliation merged these into **35** distinct findings. Duplicates removed:
+The thirteen scans produced 47 entries marked `[VULNERABLE]` or `[LIKELY VULNERABLE]`. The business logic scan used `[EXPLOITABLE]` and `[LIKELY EXPLOITABLE]` for the same categories. Combining the duplicate entries listed below left 35 distinct findings.
 
 | Merged finding | Source reports that reported it |
 |---|---|
@@ -37,20 +43,20 @@ The original audit flagged 10 items for manual review across the path traversal,
 | Ripgrep `--pre` argument injection (Telegram sink + Secretline sink + shared unvalidated-config root cause) | RCE (3 entries) |
 | Plaintext export has no audit trail | Business Logic, Missing Auth (manual-review item) |
 
-### Headline risk
+#### Four main risks to stored credentials
 
-The platform's stated mission is to hold **plaintext leaked credentials** for authorised domains. Four findings therefore dominate:
+The platform stores leaked credentials for authorised domains. Four findings posed the greatest risk to those credentials.
 
 1. **Critical — a publicly committed default HS256 JWT secret** (`dev-insecure-jwt-secret-change-in-prod-32b`) with no startup guard. Any deployment that has not overridden `DWMON_JWT_SECRET` permits full token forgery and therefore bulk plaintext-credential exfiltration through `/reveal` and `/exports/*`.
 2. **High — the same class of defect for the Fernet key**: `DWMON_ENCRYPTION_KEY` falls back to a per-process ephemeral key, so credentials written by a worker cannot be decrypted by the API, and every restart permanently destroys all stored plaintext.
 3. **High — ripgrep `--pre` argument injection** turns an Admin "source administration" capability into arbitrary binary execution inside containers that hold `DWMON_ENCRYPTION_KEY`, `DATABASE_URL`, the Telegram session, and bind-mounted host directories.
 4. **High — the read boundary is weaker than the write boundary** for the two objects that carry secrets: `GET /api/v1/sources` (Telegram `api_hash`/`api_id`/`session_path`, collector auth `headers`) and `GET /api/v1/settings` (`webhook_url`) are readable by the lowest-privilege `read_only` role and by any API key regardless of scope.
 
-A recurring secondary theme is **audit-trail absence**: bulk plaintext export, manual upload, notification suppression, and source-configuration changes all mutate or disclose sensitive state without writing an `audit_events` row, defeating the AGENTS.md §1 immutability/attribution requirement.
+Bulk plaintext exports, manual uploads, notification suppression and source configuration changes all disclosed or changed sensitive data without writing an `audit_events` row. That left no immutable record of who performed each action, as required by AGENTS.md §1.
 
 ---
 
-## Vulnerability Index
+### Vulnerability index
 
 | # | Title | Type | Severity | Endpoint / File |
 |---|-------|------|----------|----------------|
@@ -92,13 +98,13 @@ A recurring secondary theme is **audit-trail absence**: bulk plaintext export, m
 
 ---
 
-## Findings
+### Findings
 
-### Critical
+#### Critical
 
-#### Publicly known default HS256 signing secret allows full token forgery — JWT
+##### Publicly known default HS256 signing secret allows full token forgery — JWT
 
-- **Source scan**: `sast/jwt-results.md`
+- **Source scan**: JWT scan
 - **Classification**: Vulnerable
 - **Endpoint / File**: `backend/app/config.py:13`; `docker-compose.yml:40,67,87,112`; `backend/app/security/auth.py:41-46,59-60`; `backend/app/main.py:32` → `JwtTokenProvider.decode_token` → `get_current_user` (`backend/app/api/deps.py:49-78`) → **every authenticated endpoint** in `backend/app/api/routers.py` and `backend/app/api/pipeline_routers.py`
 - **Severity rationale**: Critical. This is a complete authentication bypass on any deployment that has not overridden `DWMON_JWT_SECRET`, and the platform's highest-value endpoints (`POST /findings/{id}/reveal`, `GET /exports/csv`, `GET /exports/xlsx`) return **plaintext leaked credentials** in bulk. The default value is committed to the repository in two independent places, so it is publicly known; confidentiality impact is total and no compensating control exists (no startup guard, no entropy check, no production-mode assertion).
@@ -164,11 +170,11 @@ A recurring secondary theme is **audit-trail absence**: bulk plaintext export, m
 
 ---
 
-### High
+#### High
 
-#### Ripgrep `--pre` argument injection via unvalidated source `config` enables arbitrary binary execution — RCE ⚠ Likely Vulnerable
+##### Ripgrep `--pre` argument injection via unvalidated source `config` enables arbitrary binary execution — RCE ⚠ Likely Vulnerable
 
-- **Source scan**: `sast/rce-results.md` (three entries reconciled into one finding: the Telegram sink, the Secretline sink, and the shared unvalidated-`config` root cause)
+- **Source scan**: RCE scan (three entries reconciled into one finding: the Telegram sink, the Secretline sink, and the shared unvalidated-`config` root cause)
 - **Classification**: Likely Vulnerable
 - **Endpoint / File**:
   - Sink A: `backend/app/collectors/telegram_channel.py:119-126` (`rg_scan`), reached from `telegram_channel.py:150,152,205,276-284`
@@ -235,9 +241,9 @@ A recurring secondary theme is **audit-trail absence**: bulk plaintext export, m
 
 ---
 
-#### Bulk plaintext credential export with no audit trail, no row cap, and no rate limit — Business Logic
+##### Bulk plaintext credential export with no audit trail, no row cap, and no rate limit — Business Logic
 
-- **Source scan**: `sast/businesslogic-results.md` (also recorded as a manual-review item in `sast/missingauth-results.md` — reconciled here)
+- **Source scan**: Business logic scan (also recorded as a manual-review item in Authorization scan — reconciled here)
 - **Classification**: Vulnerable
 - **Endpoint / File**: `GET /api/v1/exports/csv`, `GET /api/v1/exports/xlsx`, `GET /api/v1/exports/xlsx-redacted` — `backend/app/api/routers.py:527-581`; `backend/app/services/export_service.py:30-59`
 - **Severity rationale**: High. This is the single largest confidentiality exposure in the application: a single request returns **every** decrypted plaintext password in the platform, with no attribution. AGENTS.md §1 requires every plaintext disclosure to write an immutable `audit_events` record; the omission makes bulk exfiltration indistinguishable from normal analyst activity and therefore undetectable during incident response.
@@ -295,9 +301,9 @@ A recurring secondary theme is **audit-trail absence**: bulk plaintext export, m
 
 ---
 
-#### `GET /api/v1/sources` returns the full Admin-only collector `config` (Telegram `api_hash`, `session_path`, auth `headers`) to any authenticated principal — IDOR / Missing Auth
+##### `GET /api/v1/sources` returns the full Admin-only collector `config` (Telegram `api_hash`, `session_path`, auth `headers`) to any authenticated principal — IDOR / Missing Auth
 
-- **Source scan**: `sast/idor-results.md` and `sast/missingauth-results.md` (duplicate entries reconciled)
+- **Source scan**: IDOR scan and Authorization scan (duplicate entries reconciled)
 - **Classification**: Likely Vulnerable
 - **Endpoint / File**: `GET /api/v1/sources` — `backend/app/api/pipeline_routers.py:169-175` (route), `pipeline_routers.py:74-86` (`SourceOut`); credential consumers at `backend/app/collectors/telegram_channel.py:189-206` and `backend/app/collectors/web_bs4.py:43-50`
 - **Severity rationale**: High. The read boundary for this object is materially weaker than its write boundary, and the object is an explicit credential carrier. `read_only` — the lowest privilege tier — and any API key regardless of scope receive long-lived third-party secrets (Telegram `api_hash`, the Telethon session path, and outbound `Cookie`/`Authorization` headers for authenticated scraping targets). Confidentiality impact is high and the disclosure is unconditional.
@@ -346,9 +352,9 @@ A recurring secondary theme is **audit-trail absence**: bulk plaintext export, m
 
 ---
 
-#### API-key entitlement model is advisory: scopes unenforced on read routes, `expires_at` never checked, no revocation route, arbitrary `*` scope accepted — IDOR / Missing Auth / Business Logic
+##### API-key entitlement model is advisory: scopes unenforced on read routes, `expires_at` never checked, no revocation route, arbitrary `*` scope accepted — IDOR / Missing Auth / Business Logic
 
-- **Source scan**: `sast/idor-results.md`, `sast/missingauth-results.md`, `sast/businesslogic-results.md` (four entries reconciled into one finding)
+- **Source scan**: IDOR scan, Authorization scan, Business logic scan (four entries reconciled into one finding)
 - **Classification**: Vulnerable (the scope-enforcement and expiry gaps were reported as Likely Vulnerable; the revocation/scope-allowlist gaps were reported as Exploitable)
 - **Endpoint / File**: `backend/app/api/deps.py:49-91`; `backend/app/services/auth_service.py:60-84`; `backend/app/db/models.py:53-64`; `backend/alembic/versions/0001_initial_schema.py:43`; `backend/app/api/schemas.py:40-43`; `backend/app/api/routers.py:170-187`. Affected routes: every route whose only dependency is `Depends(get_current_user)` — `GET /overview/stats`, `/findings`, `/findings/{id}`, `/accounts`, `/accounts/{id}`, `/settings`, `/sources`, `/runs`, `/runs/{id}/stages`, `/runs/{id}/logs`, `/notifications` — plus every route accepting `Authorization: Bearer dwmon_…`
 - **Severity rationale**: High. The scope list is the platform's only per-principal grant mechanism for non-human callers, and it is advisory rather than enforced. Combined with the absence of expiry and revocation, a leaked integration key escalates from "read findings" to permanent, untraceable read access to the entire collector and SIEM configuration, and — with `exports:read` — to every plaintext credential in the platform. This is the primary containment failure behind a credential-disclosure incident.
@@ -437,9 +443,9 @@ A recurring secondary theme is **audit-trail absence**: bulk plaintext export, m
 
 ---
 
-#### SSRF-01 — `web_bs4` collector fetches a fully admin-controlled URL with response read-back — SSRF
+##### SSRF-01 — `web_bs4` collector fetches a fully admin-controlled URL with response read-back — SSRF
 
-- **Source scan**: `sast/ssrf-results.md`
+- **Source scan**: SSRF scan
 - **Classification**: Vulnerable
 - **Endpoint / File**: `backend/app/collectors/web_bs4.py:19-27,42,57-60,91-106`; reached from `backend/app/pipeline/runner.py:103,112` and `backend/app/api/pipeline_routers.py:178-262` — `POST /api/v1/sources` / `PATCH /api/v1/sources/{source_id}` (write) → `POST /api/v1/sources/{source_id}/test` and `/run` (trigger)
 - **Severity rationale**: High. This is a **full-read** SSRF, not a blind one: the response body is returned to the caller inside `PipelineRunOut.metrics`. On the assessed AWS host, `169.254.169.254` is reachable from the containers unless IMDSv2-only is enforced, so cloud IAM credentials are directly exfiltrable. Ranked first among the SSRF findings on confidentiality impact because of the read-back channel.
@@ -486,9 +492,9 @@ A recurring secondary theme is **audit-trail absence**: bulk plaintext export, m
 
 ---
 
-#### Secretline download path built from unsanitized remote `data-file-id` (arbitrary file write + delete) — Path Traversal
+##### Secretline download path built from unsanitized remote `data-file-id` (arbitrary file write + delete) — Path Traversal
 
-- **Source scan**: `sast/pathtraversal-results.md`
+- **Source scan**: Path traversal scan
 - **Classification**: Vulnerable
 - **Endpoint / File**: `backend/app/collectors/custom/secretline.py:58,62,269,299-315`; reached from `POST /api/v1/sources/{id}/run`, `POST /api/v1/sources/{id}/test`, the scheduler, and ARQ `run_source_job`
 - **Severity rationale**: High. This is the only finding in the assessment that yields an arbitrary **write** of attacker-controlled bytes and an unconditional **delete** outside the intended directory, from the external-service trust boundary. The write primitive reaches `curl -o`, so the file body is whatever the attacker-controlled mirror serves. Given the bind-mounted `data/artifacts`, `data/scratch`, and `sessions` directories, this permits corruption of retained (encrypted) artifacts, scratch state, or any `.txt`-suffixed path writable by the `api`/`worker` process.
@@ -544,9 +550,9 @@ A recurring secondary theme is **audit-trail absence**: bulk plaintext export, m
 
 ---
 
-#### SSRF-02 — `secretline` `base_url` reaches `urllib.request.OpenerDirector.open` (arbitrary scheme and host) plus an external account-registration side effect — SSRF
+##### SSRF-02 — `secretline` `base_url` reaches `urllib.request.OpenerDirector.open` (arbitrary scheme and host) plus an external account-registration side effect — SSRF
 
-- **Source scan**: `sast/ssrf-results.md`
+- **Source scan**: SSRF scan
 - **Classification**: Vulnerable
 - **Endpoint / File**: `backend/app/collectors/custom/secretline.py:110-160,218,227,237,273,276-278,291`; reached from `POST/PATCH /api/v1/sources` (write) → `POST /api/v1/sources/{id}/test` or `/run`, or the scheduled `run_source_job`
 - **Severity rationale**: High. Blind SSRF to arbitrary internal hosts and ports from the `api` / `worker-fast` / `worker-heavy` containers, with an error-based oracle readable by **any** authenticated role, non-HTTP scheme reach (`ftp://`, `file://`), and an outbound credential/registration side effect against an attacker-chosen host. Ranked below SSRF-01 because there is no direct response-body read-back, but above SSRF-03 because of the wider scheme surface and the registration side effect.
@@ -594,9 +600,9 @@ A recurring secondary theme is **audit-trail absence**: bulk plaintext export, m
 
 ---
 
-#### SSRF-03 — stored `webhook_url` used verbatim as an outbound POST destination with no validation — SSRF
+##### SSRF-03 — stored `webhook_url` used verbatim as an outbound POST destination with no validation — SSRF
 
-- **Source scan**: `sast/ssrf-results.md`
+- **Source scan**: SSRF scan
 - **Classification**: Vulnerable
 - **Endpoint / File**: `backend/app/publishers/sinks.py:41-47,74-79`; written via `backend/app/api/schemas.py:154` and `backend/app/services/reclassify_service.py:83-85`; triggered from `backend/app/pipeline/runner.py:307,317-320` — `PATCH /api/v1/settings` (write) → `ReclassifyService.update_settings` → `CompositePublisher._dispatch` → `WebhookPublisher.publish`
 - **Severity rationale**: High. Blind SSRF from the `api` and worker containers to any host, port, and scheme `httpx` accepts, using a **POST with a JSON body** — usable for internal service invocation (internal Redis/HTTP control endpoints, internal admin APIs, an IMDSv2 token endpoint) rather than only GET-based probing. It also converts the pipeline into an outbound-request amplifier: every ingested finding triggers a request to the configured destination. Ranked below SSRF-01/02 because the response body is never returned (`resp.raise_for_status()` only).
@@ -634,9 +640,9 @@ A recurring secondary theme is **audit-trail absence**: bulk plaintext export, m
 
 ---
 
-#### SSRF-04 — Secretline mirror downloaders (`curl` / `megadl`) fetch destinations scraped from a remote page — SSRF ⚠ Likely Vulnerable
+##### SSRF-04 — Secretline mirror downloaders (`curl` / `megadl`) fetch destinations scraped from a remote page — SSRF ⚠ Likely Vulnerable
 
-- **Source scan**: `sast/ssrf-results.md`
+- **Source scan**: SSRF scan
 - **Classification**: Likely Vulnerable
 - **Endpoint / File**: `backend/app/collectors/custom/secretline.py:66-78,163-210,273-301` — `SecretlineCollector.extract_mirrors` → `SecretlineCollector._download_file`, invoked from `SecretlineCollector._collect_sync`
 - **Severity rationale**: High, ranked last within the High tier. It reaches internal services and cloud metadata (the skill baseline for that is High), but it is blind and carries an extra precondition: the immediate taint source is an **external service** page rather than admin configuration, so exploitation requires a compromised/spoofed upstream page or an admin who points `base_url` at an attacker-controlled host via SSRF-02. A conditional read channel exists (downloaded bytes are scanned with `rg` and ULP-parsable lines become findings), but only for responses whose content happens to parse as `host:user:password`.
@@ -673,9 +679,9 @@ A recurring secondary theme is **audit-trail absence**: bulk plaintext export, m
 
 ---
 
-#### Ephemeral Fernet key fallback silently destroys credential decryptability across processes and restarts — Business Logic
+##### Ephemeral Fernet key fallback silently destroys credential decryptability across processes and restarts — Business Logic
 
-- **Source scan**: `sast/businesslogic-results.md`
+- **Source scan**: Business logic scan
 - **Classification**: Vulnerable
 - **Endpoint / File**: `backend/app/config.py:12,21-25`; `backend/app/main.py:31`; `backend/app/workers/tasks.py:49`; `docker-compose.yml` (`api`, `scheduler`, `worker-fast`, `worker-heavy` env blocks); read path `backend/app/security/crypto.py:30-36`. Affected endpoints: `POST /api/v1/findings/{id}/reveal`, `GET /api/v1/exports/csv`, `GET /api/v1/exports/xlsx`
 - **Severity rationale**: High. Although its confidentiality impact is indirect (it destroys rather than discloses), it is an **irreversible** loss of the platform's primary asset and it is the exact same class of defect as the Critical JWT default — a committed configuration fallback with no startup guard. It also silently converts every stored plaintext credential into an undecryptable blob, which destroys the evidence base for incident response.
@@ -734,9 +740,9 @@ A recurring secondary theme is **audit-trail absence**: bulk plaintext export, m
 
 ---
 
-#### Manual upload injects fabricated findings and P1 alerts with no audit trail and no size limit — Business Logic
+##### Manual upload injects fabricated findings and P1 alerts with no audit trail and no size limit — Business Logic
 
-- **Source scan**: `sast/businesslogic-results.md`
+- **Source scan**: Business logic scan
 - **Classification**: Vulnerable
 - **Endpoint / File**: `POST /api/v1/uploads/oathnet-html` — `backend/app/api/pipeline_routers.py:345-381`; `backend/app/collectors/manual_upload.py:84-118`; `backend/app/pipeline/runner.py:187-189,250-251,307-315`
 - **Severity rationale**: High. An Analyst can manufacture a permanent `p1_candidate` finding for an arbitrary high-value identity, fire a critical in-app notification, and emit an ECS/OCSF/dwmon event to the SIEM — with no audit record of who submitted it. This corrupts both the monitoring record and the downstream IR signal, and it is also an unbounded-memory DoS against a directly published API port.
@@ -807,13 +813,13 @@ A recurring secondary theme is **audit-trail absence**: bulk plaintext export, m
          -H "Authorization: Bearer $ANALYST_TOKEN" -F "file=@/tmp/big.bin"
      Expected (vulnerable): the API process RSS grows by ~2 GB; no 413.
   ```
-- **Cross-reference**: the same endpoint is separately reported by `sast/fileupload-results.md` for missing filename/extension/content-type validation (finding #32) and by `sast/missingauth-results.md` for performing an Admin-only source creation under an Analyst guard (finding #33). The three findings have distinct remediations and are kept separate.
+- **Cross-reference**: the same endpoint is separately reported by File upload scan for missing filename/extension/content-type validation (finding #32) and by Authorization scan for performing an Admin-only source creation under an Analyst guard (finding #33). The three findings have distinct remediations and are kept separate.
 
 ---
 
-#### Admin-configured `company_domains` is ignored by severity classification and by Telegram/Secretline scope filters — Business Logic
+##### Admin-configured `company_domains` is ignored by severity classification and by Telegram/Secretline scope filters — Business Logic
 
-- **Source scan**: `sast/businesslogic-results.md`
+- **Source scan**: Business logic scan
 - **Classification**: Vulnerable
 - **Endpoint / File**: `backend/app/domain/classifiers.py:158-174,100-118`; `backend/app/collectors/telegram_channel.py:165`; `backend/app/collectors/custom/secretline.py:93`; `backend/app/pipeline/runner.py:104-106,188-189`; `backend/app/collectors/base.py:48-56` — `PATCH /api/v1/settings` (scope configuration) → `POST /api/v1/sources/{id}/run` (collection) → `GET /api/v1/findings` (severity)
 - **Severity rationale**: High. This is a silent, total failure of the platform's core detection function for exactly the assets it exists to protect. The Settings UI and the audit log both record the scope change as effective, so operators believe a newly scoped domain is monitored when it is not. It is also bidirectional: de-scoping a domain does not stop Telegram/Secretline from continuing to harvest it.
@@ -899,9 +905,9 @@ A recurring secondary theme is **audit-trail absence**: bulk plaintext export, m
 
 ---
 
-#### No failure isolation between pipeline stages — one bad observation or webhook failure discards the whole run — Business Logic
+##### No failure isolation between pipeline stages — one bad observation or webhook failure discards the whole run — Business Logic
 
-- **Source scan**: `sast/businesslogic-results.md`
+- **Source scan**: Business logic scan
 - **Classification**: Vulnerable
 - **Endpoint / File**: `backend/app/pipeline/runner.py:108-333`; `backend/app/publishers/sinks.py:41-47,74-79`; `backend/app/db/models.py:188-201`; `backend/app/collectors/base.py:77-92`; `backend/app/api/pipeline_routers.py:239-244,256-262` — `POST /api/v1/sources/{source_id}/run`, `POST /api/v1/uploads/oathnet-html`, ARQ job `run_source_job`
 - **Severity rationale**: High. Ranked last within the High tier because its primary impact is availability and monitoring-coverage rather than direct confidentiality, but it is a platform-wide denial of collection: a misconfigured or briefly unavailable SIEM webhook makes the platform unable to ingest anything at all, and a single malformed dump line permanently blocks a source. It also discards P1-candidate notifications that were already raised inside the same transaction.
@@ -1015,11 +1021,11 @@ A recurring secondary theme is **audit-trail absence**: bulk plaintext export, m
 
 ---
 
-### Medium
+#### Medium
 
-#### Soft-deleted findings remain revealable, listable, and counted — Business Logic / IDOR
+##### Soft-deleted findings remain revealable, listable, and counted — Business Logic / IDOR
 
-- **Source scan**: `sast/businesslogic-results.md` (Exploitable) and `sast/idor-results.md` (two Likely Vulnerable entries) — reconciled
+- **Source scan**: Business logic scan (Exploitable) and IDOR scan (two Likely Vulnerable entries) — reconciled
 - **Classification**: Vulnerable
 - **Endpoint / File**: `backend/app/services/triage_service.py:33-46,85-103`; `backend/app/api/routers.py:272-323,420-456`; `backend/app/pipeline/runner.py:211`; `backend/app/repositories/sqlalchemy.py:139-140,146-196` — `POST /api/v1/findings/{id}/reveal`, `GET /api/v1/findings?include_deleted=true`, `GET /api/v1/findings/{id}`, `GET /api/v1/accounts/{id}`
 - **Severity rationale**: Medium, ranked first within the tier on confidentiality impact because it defeats the platform's only "remove this from analyst reach" control. A finding removed for sensitivity (a personal account, a third-party individual's credential, a finding under legal hold) remains fully revealable in plaintext by any Analyst and enumerable in masked form by any `read_only` user.
@@ -1120,9 +1126,9 @@ A recurring secondary theme is **audit-trail absence**: bulk plaintext export, m
 
 ---
 
-#### `GET /api/v1/settings` discloses the SIEM webhook destination and monitoring scope to every authenticated principal — IDOR / Missing Auth
+##### `GET /api/v1/settings` discloses the SIEM webhook destination and monitoring scope to every authenticated principal — IDOR / Missing Auth
 
-- **Source scan**: `sast/idor-results.md` and `sast/missingauth-results.md` (duplicate entries reconciled)
+- **Source scan**: IDOR scan and Authorization scan (duplicate entries reconciled)
 - **Classification**: Likely Vulnerable
 - **Endpoint / File**: `GET /api/v1/settings` — `backend/app/api/routers.py:459-466`; `backend/app/api/schemas.py:139-147`; `backend/app/db/models.py:79-88`
 - **Severity rationale**: Medium. The read path is materially less protected than the write path for the same object. The disclosed `webhook_url` is a credential-stuffing / event-injection target and a network-topology disclosure; `company_domains` and `exclusion_patterns` reveal the exact TLP:AMBER monitoring scope an attacker would need to evade. Ranked below the `GET /sources` finding because the object carries no long-lived third-party secret equivalent to the Telegram `api_hash`.
@@ -1161,9 +1167,9 @@ A recurring secondary theme is **audit-trail absence**: bulk plaintext export, m
 
 ---
 
-#### Run stage log excerpts and the SSE log stream are readable by `read_only` principals — Missing Auth
+##### Run stage log excerpts and the SSE log stream are readable by `read_only` principals — Missing Auth
 
-- **Source scan**: `sast/missingauth-results.md` (two entries) and the cross-cutting note in `sast/ssrf-results.md` — reconciled
+- **Source scan**: Authorization scan (two entries) and the cross-cutting note in SSRF scan — reconciled
 - **Classification**: Likely Vulnerable
 - **Endpoint / File**: `GET /api/v1/runs/{run_id}/stages` — `backend/app/api/pipeline_routers.py:282-289`; `GET /api/v1/runs/{run_id}/logs` (SSE) — `backend/app/api/pipeline_routers.py:292-310`; `RunStageOut` at `pipeline_routers.py:89-98`
 - **Severity rationale**: Medium. `sast/architecture.md` explicitly classifies `run_stages.log_excerpt` and `pipeline_runs.error_summary` as sensitive ("Must be treated as sensitive because collector exceptions and external content may enter logs"). Collector logs for `secretline`, `telegram_channel`, and `web_bs4` runs can contain mirror/download URLs, scratch and session file paths, Telegram channel identifiers, and exception text from `7z`/`rg`/`curl`/`megadl` invocations. Combined with the `GET /sources` config exposure (finding #4), a `read_only` user can reconstruct the full collection infrastructure. This also provides the cross-privilege read-back channel that turns the SSRF findings into observable probes.
@@ -1223,13 +1229,13 @@ A recurring secondary theme is **audit-trail absence**: bulk plaintext export, m
   # EXPECTED (secure): 403 Forbidden
   # OBSERVED (vulnerable): 200 text/event-stream with raw collector log lines
   ```
-- **Adjacent non-finding**: `sast/xss-results.md` records that the SSE emitter at `pipeline_routers.py:306-307` does not strip newlines from `log_excerpt`, so a `log_excerpt` containing `\n` can inject additional SSE frames. The frontend (`client.ts:134-139`) splits on `\n`, keeps only lines prefixed `data:`, and renders them as text in `<pre>`, so this is a log-integrity/correctness issue, **not** XSS. Recommendation: strip or escape `\r`/`\n` in `log_excerpt` before SSE emission.
+- **Adjacent non-finding**: XSS scan records that the SSE emitter at `pipeline_routers.py:306-307` does not strip newlines from `log_excerpt`, so a `log_excerpt` containing `\n` can inject additional SSE frames. The frontend (`client.ts:134-139`) splits on `\n`, keeps only lines prefixed `data:`, and renders them as text in `<pre>`, so this is a log-integrity/correctness issue, **not** XSS. Recommendation: strip or escape `\r`/`\n` in `log_excerpt` before SSE emission.
 
 ---
 
-#### No JWT revocation — 8-hour tokens survive logout and admin password reset — JWT
+##### No JWT revocation — 8-hour tokens survive logout and admin password reset — JWT
 
-- **Source scan**: `sast/jwt-results.md`
+- **Source scan**: JWT scan
 - **Classification**: Vulnerable
 - **Endpoint / File**: `backend/app/security/auth.py:48-66`; `backend/app/config.py:14`; `backend/app/api/deps.py:69-78`; `backend/app/api/routers.py:228-269`; `frontend/src/auth/AuthContext.tsx:57-60` — `JwtTokenProvider.create_access_token` / `decode_token`; `PATCH /api/v1/users/{user_id}` (admin password reset)
 - **Severity rationale**: Medium. For a platform whose highest-value operations return plaintext leaked credentials, an 8-hour unrevocable window materially extends the impact of any token theft. Ranked below the other Medium findings on confidentiality impact only because it requires a prior token-theft event rather than being directly exploitable.
@@ -1272,9 +1278,9 @@ A recurring secondary theme is **audit-trail absence**: bulk plaintext export, m
 
 ---
 
-#### False-positive and verified-invalid findings are exported as live plaintext credentials — Business Logic
+##### False-positive and verified-invalid findings are exported as live plaintext credentials — Business Logic
 
-- **Source scan**: `sast/businesslogic-results.md`
+- **Source scan**: Business logic scan
 - **Classification**: Vulnerable
 - **Endpoint / File**: `backend/app/services/export_service.py:30-49,61-102`; `backend/app/repositories/sqlalchemy.py:146-189`; `backend/app/api/routers.py:527-562` — `GET /api/v1/exports/csv`, `GET /api/v1/exports/xlsx`
 - **Severity rationale**: Medium. Confidentiality impact is real but indirect: credentials the security team has already determined are not genuine are delivered in plaintext to downstream IR/IAM consumers, driving unnecessary password resets and false breach notifications. Combined with the missing export audit trail (finding #3), an analyst can suppress findings from the UI's default severity views while they remain fully present in every plaintext export.
@@ -1342,9 +1348,9 @@ A recurring secondary theme is **audit-trail absence**: bulk plaintext export, m
 
 ---
 
-#### Notification read-state is global, writable by any authenticated principal, and unaudited — IDOR / Missing Auth / Business Logic
+##### Notification read-state is global, writable by any authenticated principal, and unaudited — IDOR / Missing Auth / Business Logic
 
-- **Source scan**: `sast/idor-results.md` (Vulnerable), `sast/missingauth-results.md` (Vulnerable), `sast/businesslogic-results.md` (Exploitable) — three duplicate entries reconciled
+- **Source scan**: IDOR scan (Vulnerable), Authorization scan (Vulnerable), Business logic scan (Exploitable) — three duplicate entries reconciled
 - **Classification**: Vulnerable
 - **Endpoint / File**: `PATCH /api/v1/notifications/{notification_id}/read` and `GET /api/v1/notifications` — `backend/app/api/pipeline_routers.py:313-342`; `backend/app/repositories/sqlalchemy.py:313-341`; `backend/app/db/models.py:227-241`; `backend/app/pipeline/runner.py:138-143,308-315`
 - **Severity rationale**: Medium. This is a detection-evasion primitive against the platform's primary in-app escalation signal for exposed company credentials, reachable by the lowest-privilege principal and unauditable. Ranked below the settings/log disclosure findings because it suppresses rather than discloses data.
@@ -1445,13 +1451,13 @@ A recurring secondary theme is **audit-trail absence**: bulk plaintext export, m
          -d '{"severity":"p3"}' -i | head -1
      Expected: HTTP 403 — proving the role boundary exists elsewhere but not here.
   ```
-- **Related manual-review item (excluded from the body)**: `sast/idor-results.md` records that `GET /api/v1/notifications` returns per-principal alert state (`read`) with no owner column and discloses `title`/`body` values that embed credential metadata (`runner.py:309-315`) and raw collector exception text (`runner.py:138-143`). Whether global notification visibility is an accepted product decision cannot be determined statically; confirm with the owner.
+- **Related manual-review item (excluded from the body)**: IDOR scan records that `GET /api/v1/notifications` returns per-principal alert state (`read`) with no owner column and discloses `title`/`body` values that embed credential metadata (`runner.py:309-315`) and raw collector exception text (`runner.py:138-143`). Whether global notification visibility is an accepted product decision cannot be determined statically; confirm with the owner.
 
 ---
 
-#### No last-admin protection and no non-empty scope validation — Business Logic
+##### No last-admin protection and no non-empty scope validation — Business Logic
 
-- **Source scan**: `sast/businesslogic-results.md`
+- **Source scan**: Business logic scan
 - **Classification**: Vulnerable
 - **Endpoint / File**: `backend/app/api/routers.py:199-269`; `backend/app/services/reclassify_service.py:44-100`; `backend/app/services/auth_service.py:24-50`; `backend/app/domain/classifiers.py:42-47,139-155`; `frontend/src/pages/SettingsPage.tsx:92-93` — `PATCH /api/v1/users/{user_id}`, `PATCH /api/v1/settings`
 - **Severity rationale**: Medium. The empty-scope case is the more dangerous of the two: after clearing `company_domains`, the platform continues to collect and store credentials and continues to display findings, but **no finding can ever be classified above `p3`**, no `p1_candidate` notification is ever generated, and no `p1_candidate` SIEM event is ever published — a silent, total failure of the platform's core detection function achievable through the ordinary Settings UI.
@@ -1576,9 +1582,9 @@ A recurring secondary theme is **audit-trail absence**: bulk plaintext export, m
 
 ---
 
-#### Severity / verification-status cross-field rules are unenforced — Business Logic
+##### Severity / verification-status cross-field rules are unenforced — Business Logic
 
-- **Source scan**: `sast/businesslogic-results.md`
+- **Source scan**: Business logic scan
 - **Classification**: Vulnerable
 - **Endpoint / File**: `backend/app/api/schemas.py:104-107`; `backend/app/services/triage_service.py:48-83`; `backend/app/domain/classifiers.py:158-174`; `backend/app/services/reclassify_service.py:113-116` — `PATCH /api/v1/findings/{finding_id}`
 - **Severity rationale**: Medium. It corrupts the triage signal the security team uses to prioritise remediation, in both directions: a fabricated `p1_confirmed` ranks above genuine candidates, and a `false_positive` finding can retain `p1_candidate` severity. The audit log records it as an ordinary `update_status` event with no indication that the invariant was violated.
@@ -1645,9 +1651,9 @@ A recurring secondary theme is **audit-trail absence**: bulk plaintext export, m
 
 ---
 
-#### Admin exclusion patterns are unvalidated regexes applied to untrusted content — Business Logic
+##### Admin exclusion patterns are unvalidated regexes applied to untrusted content — Business Logic
 
-- **Source scan**: `sast/businesslogic-results.md`
+- **Source scan**: Business logic scan
 - **Classification**: Vulnerable
 - **Endpoint / File**: `backend/app/services/reclassify_service.py:62-64,83-100`; `backend/app/domain/classifiers.py:90-97`; `backend/app/pipeline/runner.py:156`; `backend/app/api/schemas.py:149-154`; `frontend/src/pages/SettingsPage.tsx:92-93,180-188` — `PATCH /api/v1/settings` (`exclusion_patterns`), `POST /api/v1/settings/reclassify`
 - **Severity rationale**: Medium. One admin typo takes the entire collection pipeline offline for every source (the scope rule is global), and a catastrophically backtracking pattern gives an external content author a CPU-exhaustion primitive against the collection tier. Ranked here because the primary impact is availability/coverage rather than disclosure.
@@ -1747,9 +1753,9 @@ A recurring secondary theme is **audit-trail absence**: bulk plaintext export, m
 
 ---
 
-#### Secretline dry run registers external accounts, and transient download failures permanently skip files — Business Logic
+##### Secretline dry run registers external accounts, and transient download failures permanently skip files — Business Logic
 
-- **Source scan**: `sast/businesslogic-results.md`
+- **Source scan**: Business logic scan
 - **Classification**: Vulnerable
 - **Endpoint / File**: `backend/app/collectors/custom/secretline.py:110-160,212-261,294-315`; `backend/app/api/pipeline_routers.py:229-244` — `POST /api/v1/sources/{source_id}/test` (dry run), `POST /api/v1/sources/{source_id}/run`
 - **Severity rationale**: Medium. The dry-run defect is a direct violation of the AGENTS.md §1 passive-collection constraint (no darknet registration, no interaction with threat actors) and creates reputational and legal exposure for the security team. The checkpoint defect is a silent, permanent monitoring gap for exactly the dumps the platform exists to analyse.
@@ -1855,9 +1861,9 @@ A recurring secondary theme is **audit-trail absence**: bulk plaintext export, m
 
 ---
 
-#### Cron schedule is not enforced for `web_bs4` sources (~24x request amplification) — Business Logic
+##### Cron schedule is not enforced for `web_bs4` sources (~24x request amplification) — Business Logic
 
-- **Source scan**: `sast/businesslogic-results.md`
+- **Source scan**: Business logic scan
 - **Classification**: Vulnerable
 - **Endpoint / File**: `backend/app/workers/scheduler.py:18-62,65-89`; `backend/app/collectors/web_bs4.py:112-117`; `backend/app/collectors/telegram_channel.py:292`; `backend/app/collectors/custom/secretline.py:258,320`; `backend/app/pipeline/runner.py:253-256` — `POST /api/v1/sources` (kind `web_bs4`), scheduler process `app.workers.scheduler`
 - **Severity rationale**: Medium. Against a rate-limited or metered target this causes request amplification, potential IP blocking, and possible ToS violation for a platform whose stated posture is passive collection only. It also undermines the deliberate fast/heavy staggering required by AGENTS.md §3 and inflates the Runs and Overview dashboards with spurious activity.
@@ -1934,9 +1940,9 @@ A recurring secondary theme is **audit-trail absence**: bulk plaintext export, m
 
 ---
 
-#### Cron expressions are never validated server-side — Business Logic
+##### Cron expressions are never validated server-side — Business Logic
 
-- **Source scan**: `sast/businesslogic-results.md`
+- **Source scan**: Business logic scan
 - **Classification**: Vulnerable
 - **Endpoint / File**: `backend/app/api/pipeline_routers.py:44-71,203-226`; `backend/app/workers/scheduler.py:32,36,55,59,74-88`; `frontend/src/pages/SourcesPage.tsx:187-190,259-275,429-434,469-492` — `POST /api/v1/sources`, `PATCH /api/v1/sources/{source_id}`
 - **Severity rationale**: Medium. An admin typo silently and permanently disables a source's schedule — a silent monitoring gap for a security platform — and `* * * * *` on a `heavy`-queue Telegram source exhausts Redis queue capacity and starves the fast worker, defeating the AGENTS.md §3 staggering guarantee.
@@ -2011,9 +2017,9 @@ A recurring secondary theme is **audit-trail absence**: bulk plaintext export, m
 
 ---
 
-#### Quota guard and 429/403 circuit breaker are dead code; `quota_alerts` can never fire — Business Logic
+##### Quota guard and 429/403 circuit breaker are dead code; `quota_alerts` can never fire — Business Logic
 
-- **Source scan**: `sast/businesslogic-results.md`
+- **Source scan**: Business logic scan
 - **Classification**: Vulnerable
 - **Endpoint / File**: `backend/app/enrichers/quota.py:1-42`; `backend/app/enrichers/hibp.py:19-40`; `backend/app/pipeline/runner.py:191-195`; `backend/app/api/routers.py:106-120`; `backend/app/workers/tasks.py:62-80` — `GET /api/v1/overview/stats` (`quota_alerts`), `POST /api/v1/sources/{id}/run`, ARQ job `run_source_job`
 - **Severity rationale**: Medium. A documented security control (AGENTS.md §3: "metered OSINT enrichers stay quota-gated with `429`/`403` circuit breakers") does not exist in the running system, and the Overview dashboard displays an indicator that gives operators false assurance. Data-quality impact: `hibp_pwned_count` is populated as `NULL` rather than `0` on rate limiting, so analysts cannot distinguish "not found in HIBP" from "enrichment never ran", and the field is unreliable in ECS/OCSF SIEM events.
@@ -2107,9 +2113,9 @@ A recurring secondary theme is **audit-trail absence**: bulk plaintext export, m
 
 ---
 
-#### No concurrency guard on runs of the same source — Business Logic ⚠ Likely Vulnerable
+##### No concurrency guard on runs of the same source — Business Logic ⚠ Likely Vulnerable
 
-- **Source scan**: `sast/businesslogic-results.md`
+- **Source scan**: Business logic scan
 - **Classification**: Likely Vulnerable
 - **Endpoint / File**: `backend/app/api/pipeline_routers.py:229-262`; `backend/app/pipeline/runner.py:82-103,180-183,197-214,253-256`; `backend/app/workers/tasks.py:58-83`; `backend/app/repositories/sqlalchemy.py:92-94,125-128,142-144` — `POST /api/v1/sources/{source_id}/run`, `POST /api/v1/sources/{source_id}/test`, ARQ job `run_source_job`
 - **Severity rationale**: Medium. The database unique indexes prevent silent duplicate findings, so this is not clean data corruption — but they convert the race into a hard failure (`IntegrityError` → HTTP 500 → whole transaction rolled back → checkpoint not advanced), which chains with the retry-forever behaviour (finding #29) into a persistent failure loop. The lost updates on `finding_count` and the checkpoint are genuinely silent. Exploitation requires only two overlapping requests.
@@ -2202,9 +2208,9 @@ A recurring secondary theme is **audit-trail absence**: bulk plaintext export, m
 
 ---
 
-#### Permanently failing sources retry forever with no backoff and flood notifications — Business Logic ⚠ Likely Vulnerable
+##### Permanently failing sources retry forever with no backoff and flood notifications — Business Logic ⚠ Likely Vulnerable
 
-- **Source scan**: `sast/businesslogic-results.md`
+- **Source scan**: Business logic scan
 - **Classification**: Likely Vulnerable
 - **Endpoint / File**: `backend/app/workers/scheduler.py:18-40,65-89`; `backend/app/pipeline/runner.py:130-145,253-256`; `backend/app/services/notification_service.py:16-32`; `backend/app/repositories/sqlalchemy.py:313-341`; `backend/app/workers/tasks.py:101-118` — scheduler process `app.workers.scheduler`; `GET /api/v1/notifications`; `GET /api/v1/runs`
 - **Severity rationale**: Medium. A permanently failing source produces ~24 failed runs and ~24 error notifications per day per source, indefinitely — a slow but certain notification-table and runs-table growth that degrades the compact paginated Notifications view the analysts rely on, and risks burying genuine P1 alerts. A slow-failing source additionally occupies a worker slot for up to six hours per attempt, starving legitimate work. Rated Likely rather than confirmed because the exact retry cadence depends on ARQ's `keep_result` configuration and on the source's `catch_up` setting, neither of which is pinned in `FastWorkerSettings`/`HeavyWorkerSettings`; the qualitative defect (no backoff, no breaker, no dedup) is unambiguous in the code.
@@ -2280,11 +2286,11 @@ A recurring secondary theme is **audit-trail absence**: bulk plaintext export, m
 
 ---
 
-### Low
+#### Low
 
-#### JWT signing secret validated by length only — weak operator-chosen secrets accepted — JWT ⚠ Likely Vulnerable
+##### JWT signing secret validated by length only — weak operator-chosen secrets accepted — JWT ⚠ Likely Vulnerable
 
-- **Source scan**: `sast/jwt-results.md`
+- **Source scan**: JWT scan
 - **Classification**: Likely Vulnerable
 - **Endpoint / File**: `backend/app/security/auth.py:41-46` — `JwtTokenProvider.__init__` (applies to both issuance and verification)
 - **Severity rationale**: Low. Exploitability depends entirely on the secret an operator actually sets in `DWMON_JWT_SECRET`, which cannot be determined from source (and `.env` contents were out of assessment scope). The defect is the absence of enforcement, not a confirmed weak value — and finding #1 already covers the far more serious known-default case. It is retained because it is the control that would have caught finding #1.
@@ -2313,9 +2319,9 @@ A recurring secondary theme is **audit-trail absence**: bulk plaintext export, m
 
 ---
 
-#### FastAPI documentation and OpenAPI schema are unauthenticated and directly reachable on the host — Missing Auth ⚠ Likely Vulnerable
+##### FastAPI documentation and OpenAPI schema are unauthenticated and directly reachable on the host — Missing Auth ⚠ Likely Vulnerable
 
-- **Source scan**: `sast/missingauth-results.md` (also recorded as defense-in-depth observation D5 in `sast/xss-results.md`)
+- **Source scan**: Authorization scan (also recorded as defense-in-depth observation D5 in XSS scan)
 - **Classification**: Likely Vulnerable
 - **Endpoint / File**: `GET /docs`, `GET /redoc`, `GET /openapi.json` — `backend/app/main.py:27,34-35`; `docker-compose.yml:46-47`; `frontend/nginx.conf:8-16`
 - **Severity rationale**: Low. There is no sensitive data and no state change, so this is information disclosure rather than a missing-auth vulnerability on a sensitive action. It is retained because it materially shortens the attack path for findings #4 and #16 by mapping the privilege model and enumerating the exact admin-only routes, role enum values, API-key scope vocabulary, and the `SourceCreateRequest.config` structure.
@@ -2354,9 +2360,9 @@ A recurring secondary theme is **audit-trail absence**: bulk plaintext export, m
 
 ---
 
-#### OathNet HTML / ULP manual upload endpoint accepts any file type with no validation — File Upload ⚠ Likely Vulnerable
+##### OathNet HTML / ULP manual upload endpoint accepts any file type with no validation — File Upload ⚠ Likely Vulnerable
 
-- **Source scan**: `sast/fileupload-results.md`
+- **Source scan**: File upload scan
 - **Classification**: Likely Vulnerable
 - **Endpoint / File**: `POST /api/v1/uploads/oathnet-html` — `backend/app/api/pipeline_routers.py:345-381`; downstream `backend/app/collectors/manual_upload.py:84-118` and `backend/app/services/retention_service.py:30-69`
 - **Severity rationale**: Low. No RCE path is reachable: the stored file is Fernet-encrypted before being written, renamed with a server-generated SHA-256 prefix and a forced `.enc` suffix, placed outside any web root with dir mode `0700` / file mode `0600`, and never served, executed, or extracted. The residual risk from the missing validation is defense-in-depth plus two out-of-skill-class issues (unvalidated-filename persistence into `artifacts.filename` / `findings.raw_source_file` / run-log excerpts, and unbounded in-memory buffering).
@@ -2404,9 +2410,9 @@ A recurring secondary theme is **audit-trail absence**: bulk plaintext export, m
 
 ---
 
-#### Upload OathNet HTML — Analyst-level endpoint performs Admin-only source creation — Missing Auth ⚠ Likely Vulnerable
+##### Upload OathNet HTML — Analyst-level endpoint performs Admin-only source creation — Missing Auth ⚠ Likely Vulnerable
 
-- **Source scan**: `sast/missingauth-results.md`
+- **Source scan**: Authorization scan
 - **Classification**: Likely Vulnerable
 - **Endpoint / File**: `POST /api/v1/uploads/oathnet-html` — `backend/app/api/pipeline_routers.py:345-381`
 - **Severity rationale**: Low. The practical impact is limited — the name, kind, queue, and config are fixed constants, not attacker-controlled, and the `0 0 31 2 *` cron never fires — so this is a boundary-consistency defect rather than an escalation to arbitrary source creation. It is retained because a non-Admin can durably add a row to the Admin-owned `sources` table and trigger a full live pipeline run (`dry_run=False`) that ingests credentials and publishes to Redis Streams and any configured webhook.
@@ -2463,9 +2469,9 @@ A recurring secondary theme is **audit-trail absence**: bulk plaintext export, m
 
 ---
 
-#### Source-kind enum and collector registry disagree — Business Logic
+##### Source-kind enum and collector registry disagree — Business Logic
 
-- **Source scan**: `sast/businesslogic-results.md`
+- **Source scan**: Business logic scan
 - **Classification**: Vulnerable
 - **Endpoint / File**: `backend/app/domain/enums.py:40-45`; `backend/app/workers/tasks.py:33-39`; `backend/app/api/pipeline_routers.py:44-51,111,187-197,229-262`; `backend/app/cli.py:132-151`; `frontend/src/pages/SourcesPage.tsx:43-49,343,372-376` — `POST /api/v1/sources`, `POST /api/v1/sources/{id}/run`, `POST /api/v1/sources/{id}/test`
 - **Severity rationale**: Low. No confidentiality or privilege boundary is crossed, but the Secretline collector — the platform's second most important collector — cannot be created or reconfigured through the admin UI at all, so its `base_url`, `max_bytes`, `rg_pattern`, and delays are only settable by editing the database or re-running the CLI. This weakens the audit story: scope-relevant collector parameters for Secretline cannot be changed through the audited Settings/Sources path.
@@ -2562,9 +2568,9 @@ A recurring secondary theme is **audit-trail absence**: bulk plaintext export, m
 
 ---
 
-#### Artifact retention collides on content hash and does not react to policy changes — Business Logic ⚠ Likely Vulnerable
+##### Artifact retention collides on content hash and does not react to policy changes — Business Logic ⚠ Likely Vulnerable
 
-- **Source scan**: `sast/businesslogic-results.md`
+- **Source scan**: Business logic scan
 - **Classification**: Likely Vulnerable
 - **Endpoint / File**: `backend/app/services/retention_service.py:30-87`; `backend/app/workers/tasks.py:86-94,101-108`; `backend/app/services/reclassify_service.py:66-82`; `backend/app/repositories/sqlalchemy.py:302-310` — `POST /api/v1/uploads/oathnet-html`, `POST /api/v1/sources/{id}/run`, `PATCH /api/v1/settings`, ARQ cron `purge_expired_artifacts_job`
 - **Severity rationale**: Low. The 64-bit prefix collision is astronomically unlikely by chance, but the realistic trigger — identical content producing a shared storage path — is *reliably* reproducible (re-uploading the same OathNet HTML twice, or two Telegram runs retaining the same archive), so the premature-deletion consequence is deterministic rather than probabilistic. Severity is bounded because there is no artifact-download API endpoint (`read_retained` is not exposed through any router), so the impact today is orphaned metadata rows pointing at missing files rather than a data leak. It is classified Likely rather than confirmed because the user-visible impact requires an artifact-read surface that does not currently exist.
@@ -2678,29 +2684,29 @@ A recurring secondary theme is **audit-trail absence**: bulk plaintext export, m
 
 ---
 
-## Appendix: Scan Coverage
+### Scan coverage
 
-| Scan | Result File | Status | Confirmed findings | Not vulnerable | Manual review |
-|------|-------------|--------|--------------------|----------------|---------------|
-| IDOR | `sast/idor-results.md` | Completed | 6 (1 Vulnerable + 5 Likely Vulnerable) | 14 | 1 |
-| SQLi | `sast/sqli-results.md` | Completed | **0** | 5 | 0 |
-| SSRF | `sast/ssrf-results.md` | Completed | 4 (3 Vulnerable + 1 Likely Vulnerable) | 2 | 0 |
-| XSS | `sast/xss-results.md` | Completed | **0** | 6 | 0 |
-| RCE | `sast/rce-results.md` | Completed | 3 (0 Vulnerable + 3 Likely Vulnerable) | 4 | 0 |
-| XXE | `sast/xxe-results.md` | Completed | **0** | 5 | 0 |
-| File Upload | `sast/fileupload-results.md` | Completed | 1 (0 Vulnerable + 1 Likely Vulnerable) | 0 | 0 |
-| Path Traversal | `sast/pathtraversal-results.md` | Completed | 1 (1 Vulnerable) | 10 | 3 |
-| SSTI | `sast/ssti-results.md` | Completed | **0** | 0 (no template engine present) | 0 |
-| JWT | `sast/jwt-results.md` | Completed | 3 (2 Vulnerable + 1 Likely Vulnerable) | 3 | 0 |
-| Missing Auth | `sast/missingauth-results.md` | Completed | 9 (1 Vulnerable + 8 Likely Vulnerable) | 29 endpoint assessments | 6 |
-| Business Logic | `sast/businesslogic-results.md` | Completed | 20 (17 Exploitable + 3 Likely Exploitable) | 0 | 0 |
-| GraphQL injection | `sast/graphql-results.md` | Completed | **0** | 0 (no GraphQL technology present) | 0 |
+| Scan | Status | Confirmed findings | Not vulnerable | Manual review |
+|------|--------|--------------------|----------------|---------------|
+| IDOR | Completed | 6 (1 Vulnerable + 5 Likely Vulnerable) | 14 | 1 |
+| SQLi | Completed | **0** | 5 | 0 |
+| SSRF | Completed | 4 (3 Vulnerable + 1 Likely Vulnerable) | 2 | 0 |
+| XSS | Completed | **0** | 6 | 0 |
+| RCE | Completed | 3 (0 Vulnerable + 3 Likely Vulnerable) | 4 | 0 |
+| XXE | Completed | **0** | 5 | 0 |
+| File Upload | Completed | 1 (0 Vulnerable + 1 Likely Vulnerable) | 0 | 0 |
+| Path Traversal | Completed | 1 (1 Vulnerable) | 10 | 3 |
+| SSTI | Completed | **0** | 0 (no template engine present) | 0 |
+| JWT | Completed | 3 (2 Vulnerable + 1 Likely Vulnerable) | 3 | 0 |
+| Missing Auth | Completed | 9 (1 Vulnerable + 8 Likely Vulnerable) | 29 endpoint assessments | 6 |
+| Business Logic | Completed | 20 (17 Exploitable + 3 Likely Exploitable) | 0 | 0 |
+| GraphQL injection | Completed | **0** | 0 (no GraphQL technology present) | 0 |
 
-*Note: the 47 raw `[VULNERABLE]` / `[LIKELY VULNERABLE]` / `[EXPLOITABLE]` / `[LIKELY EXPLOITABLE]` entries across the thirteen result files were reconciled into the 35 findings above. The 10 `[NEEDS MANUAL REVIEW]` entries are excluded from the body by design and remain in their source files.*
+The thirteen scans produced 47 entries marked `[VULNERABLE]`, `[LIKELY VULNERABLE]`, `[EXPLOITABLE]` or `[LIKELY EXPLOITABLE]`. After deduplication, 35 findings remained. The tracker covers the 10 `[NEEDS MANUAL REVIEW]` entries separately.
 
-### Scans with zero confirmed findings — explicit accounting
+#### Scans with no confirmed findings
 
-| Scan | What was checked | Why no finding |
+| Scan | Coverage | Reason for closing without a finding |
 |---|---|---|
 | **SSTI** | All server-side template rendering sites (Jinja2/Django `render_template_string`, `mark_safe`, `Markup(`, `\|safe`, `autoescape`, `template.HTML/JS/URL`, `@Html.Raw`, `v-html`, `bypassSecurityTrust*`). | The backend has **no template engine** and constructs no HTML; all responses are `application/json`, `text/csv`, XLSX, or `text/event-stream`. The frontend renders exclusively through React JSX text children. No dynamic-string template rendering exists anywhere in the repository. |
 | **GraphQL injection** | Python GraphQL libraries (strawberry-graphql, graphene, ariadne, sangria, gql) in `pyproject.toml`/`uv.lock`; JS/TS packages (`graphql`, `@apollo/*`, `graphql-yoga`, `mercurius`, `graphql-tag`); schema artifacts (`*.graphql`, `*.graphqls`, `*.gql`); `/graphql` route mounts; operation-document assembly (template literals, f-strings, `.format()`, `+` concatenation, `execute()`, `gql` tag, `operationName`/`persistedQuery`/introspection); dynamic persisted-query ID lookups; Phase 4/5 AI and MCP contracts. | `dwmon` exposes a FastAPI REST/OpenAPI 3.1 API (`/api/v1/*`) consumed by an `openapi-fetch` React client. There is **no GraphQL server, client, schema, gateway, or downstream GraphQL request construction** anywhere in the codebase. The only `gql` matches were a base64 `integrity` hash in `package-lock.json` and vendored third-party trees. Candidate sites analysed: 0. |
@@ -2708,7 +2714,7 @@ A recurring secondary theme is **audit-trail absence**: bulk plaintext export, m
 | **XSS** | 6 sink sites — 2 blob-URL download helpers (`frontend/src/api/client.ts:85-104`, `frontend/src/pages/RunDetailPage.tsx:90-100`), the SSE run-log `<pre>` render, the checkbox `indeterminate` ref assignment, Mantine `dangerouslySetInnerHTML` CSS-variable emission, and React Router `<Link to={...}>` dynamic paths. Server-side: zero matches for `HTMLResponse`, `PlainTextResponse`, `mark_safe`, `Markup(`, `render_template_string`, `StaticFiles`, `FileResponse`, or HTML string concatenation. Client-side: zero matches for `dangerouslySetInnerHTML`, `innerHTML`, `document.write`, `insertAdjacentHTML`, `eval(`, `new Function(`, `v-html`, jQuery `.html()`, `postMessage` listeners, `location.search`/`location.hash` reads, `<img>`/`<iframe>`/`srcDoc`, or Markdown/HTML rendering libraries. | The architecture is structurally resistant to XSS: the backend is a pure JSON API with no server-side HTML rendering layer, and the frontend is React 19 with no HTML-injection sink in application code. All attacker-influenceable data (usernames, domains, source URLs, breach names, admin notes, audit diffs, run log excerpts, dry-run samples, notification titles/bodies) renders exclusively as React text children, which React escapes by default. `source_url` is rendered as **text, not as an `<a href>`**, which eliminates the `javascript:` URI vector. The only `dangerouslySetInnerHTML` occurrences are inside `@mantine/core` library internals, fed exclusively by literal style values. Five defense-in-depth observations were recorded (no CSP anywhere; no `X-Content-Type-Options: nosniff`; SSE frame injection — a log-integrity issue, not XSS; JWT in `localStorage`; unauthenticated FastAPI docs — the last two are carried into this report as findings #18 and #31). |
 | **XXE** | 5 markup/XML parsing sites — 4 `BeautifulSoup(markup, "lxml")` calls (`manual_upload.py:31`, `web_bs4.py:61`, `secretline.py:53`, `secretline.py:67`) and the `openpyxl` XLSX path (`export_service.py:4-5,61-118`). Also searched for `xml.etree`, `ElementTree`, `minidom`, `xml.sax`, `xmltodict`, `defusedxml`, `lxml.etree`, `etree.parse`/`fromstring`/`XMLParser`/`iterparse`/`objectify`, and Node `DOMParser`/`parseFromString`/`xml2js`/`libxmljs`/`sax`. | The codebase contains no XML parser that resolves external entities. The four `BeautifulSoup(..., "lxml")` calls resolve to **lxml's HTML parser** (`LXMLTreeBuilder`, `is_xml = False`), not `lxml.etree.XMLParser`; the XML tree builder is only selected by the `lxml-xml`/`xml` features, which are not used anywhere. `lxml.etree.HTMLParser` accepts no `resolve_entities` or `load_dtd` argument at all, `no_network` defaults to `True`, and libxml2's `htmlParseDocument` does not process `<!ENTITY ... SYSTEM ...>` declarations from a DOCTYPE internal subset — so `file://`/`http://` external entities are never fetched and there is no Billion-Laughs amplification path. `bs4`'s `prepare_markup`/`UnicodeDammit` handling does not switch builders for `<?xml ...?>`-prefixed input. `openpyxl` is **write-only** in production (`openpyxl.load_workbook()` appears only in tests, against bytes the application generated itself). Hardening recommendations were recorded: use `defusedxml` for any future untrusted-XML parse path, and pin/assert the parser choice so a refactor cannot silently switch to `lxml-xml`. |
 
-### Cross-cutting themes
+#### Recurring causes and gaps in controls
 
 1. **Committed configuration defaults with no startup guard.** `DWMON_JWT_SECRET` (Critical, finding #1) and `DWMON_ENCRYPTION_KEY` (High, finding #11) both fall back to committed values in `backend/app/config.py` and `docker-compose.yml`, and `env_file` is declared `required: false`. Both services therefore boot successfully with insecure or unrecoverable key material. A single startup assertion validating both secrets (rejecting the known defaults, enforcing entropy, and verifying a canary decrypt) would close the two highest-impact findings in the assessment.
 2. **Read boundary weaker than write boundary.** `GET /api/v1/sources` (finding #4), `GET /api/v1/settings` (finding #16), and `GET /api/v1/runs/{id}/stages|logs` (finding #17) require only `get_current_user` while their write counterparts require `require_roles(Role.ADMIN, scope="admin")`. `GET /api/v1/notifications/{id}/read` (finding #20) is the only write route in the application with no role gate at all.
@@ -2716,7 +2722,7 @@ A recurring secondary theme is **audit-trail absence**: bulk plaintext export, m
 4. **Audit-trail gaps defeat the AGENTS.md §1 attribution requirement.** Bulk plaintext export (finding #3), manual upload (finding #12), notification suppression (finding #20), and source-configuration changes (noted in the IDOR scan) all mutate or disclose sensitive state without writing an `audit_events` row, while the per-finding `reveal` path does. The audit log is therefore not a reliable record of plaintext access.
 5. **Missing deployment hardening.** `docker-compose.yml` publishes `8000:8000` on the host (bypassing nginx body-size limits and exposing unauthenticated `/docs`, finding #31) and defines no `internal:` networks, no egress restrictions, and no metadata-endpoint blocking — which is what turns the SSRF findings into cloud-credential exposure. No CSP or `X-Content-Type-Options: nosniff` header is set anywhere (XSS defense-in-depth observations D1/D2).
 
-### Remediation priority
+#### Remediation priority
 
 | Priority | Findings | Rationale |
 |---|---|---|
@@ -2725,3 +2731,211 @@ A recurring secondary theme is **audit-trail absence**: bulk plaintext export, m
 | **P2 — planned** | #10, #12, #13, #14, #15, #16, #17, #18, #19, #20 | Monitoring-coverage, detection-evasion, and triage-integrity defects. |
 | **P3 — backlog** | #21–#35 | Availability, scheduling, data-quality, and boundary-consistency hardening. |
 
+## December 11 delta
+
+The review covered `git diff daf1257..7bef1b7` (64 commits, 137 files, ~15.4k insertions). Commit `daf1257` records the [December 4 baseline](#december-4-baseline). According to `sast/TRACKER.md`, all 35 findings and 10 manual-review items were either fixed or accepted by the owner.
+
+Reviewers mapped the [architecture changes](./architecture.md#december-11-delta) and ran 12 detection passes in parallel. They reviewed source code without changing it and performed the three read-only runtime checks listed under "Independent verification".
+
+The delta excludes duplicates of the 35 closed findings. Entries marked `incomplete fix of #N` or `residual of #N` identify changes that reopened an issue or left a gap in a fix.
+
+### New findings and gaps in earlier fixes
+
+| Severity | New | Incomplete fix / residual | Total |
+|---|---:|---:|---:|
+| Critical | 0 | 0 | 0 |
+| High | 2 | 0 | 2 |
+| Medium | 11 | 5 | 16 |
+| Low | 29 | 3 | 32 |
+| Informational | 4 | 0 | 4 |
+| **Total** | **46** | **8** | **54** |
+
+Closed findings reopened by the delta: **#4** (structural only), **#6/#8/#9** (SSRF guard), **#12** (upload bounds), **#17** (run-log disclosure), **#18** (revocation), **#23** (regex DoS, twice).
+
+Reviewers found no SQL injection, XSS sink, XXE, SSTI, GraphQL issue, hardcoded secret or new cryptographic primitive. Reviewers found no missing authentication checks on the routes covered by the delta. The scripted collector’s outbound request controls held during review.
+
+### High
+
+#### D-01 Deterministic `sched:` job id freezes a `catch_up` source for up to 24 h when a run does not advance `checkpoint.last_run`
+- Source: Business logic scan BL-01 · Severity High · Confidence High · new
+- Location: scheduler job-id derivation from `checkpoint.last_run`; ARQ job-key TTL
+- Path: any run that finishes without advancing `last_run` — one `ingest_errors` row, a Telegram time-budget stop, or a crashed worker — leaves the deterministic `sched:` key present, so the next scheduled enqueue is rejected as a duplicate until ARQ's key TTL expires (up to 24 h). With the default `catch_up=True` the gap is silent: no failure, no notification, no coverage.
+- Impact: undetected monitoring outage on credential sources, which is the product's core function.
+- Fix: derive the job id from the scheduled fire time rather than the checkpoint, or delete the key when a run completes without advancing `last_run`.
+
+#### D-02 Telegram archive handling has no cumulative byte budget, no extracted-size cap, no member cap, and no time budget during extraction
+- Sources: Business logic scan BL-02 (High), Path traversal scan PT-02, File upload scan FU-02, RCE scan RCE-D3 · new
+- Location: `backend/app/collectors/telegram_channel.py:231-259`, `:471-483`
+- Path: `max_gb` bounds a single downloaded file only, and `max_run_minutes` is checked between messages, not inside extraction. An attacker who can post to a monitored channel uploads an archive that expands far beyond its compressed size; `7z x` runs with `timeout=1800`, then the scan loop spawns one `rg` per extracted member.
+- Impact: host `./data/scratch` bind mount filled, worker pinned for up to 30 minutes per archive, other sources starved on the unified pool.
+- Fix: cap cumulative downloaded bytes per run, cap extracted bytes and member count (measure after extraction, before scanning), check the run deadline inside the extraction/scan loop, and batch the `rg` scan instead of one process per member.
+
+### Medium
+
+#### D-03 Sandbox script can hijack the shared sandbox socket and persist across runs — **confirmed exploitable live, 2026-12-11**
+- Source: RCE scan RCE-D1 · new · `backend/app/script_runtime/sandbox.py:46-112`, `runner.py:163-225`
+- The untrusted script runs as uid 10001, the same uid that owns the shared `script_sandbox_sock` volume, and `process.kill()` reaps only the direct child. A forked grandchild survives, unlinks `sandbox.sock` and rebinds it, so every later scripted run talks to attacker code: it reads future script source and can inject observations into other sources' findings.
+- Fix: run the script under a different uid than the socket server, or use an abstract/namespaced socket the script cannot reach, and kill the whole process group.
+- Live proof (RCE scan, RCE-D1): on the running pair, a malicious job unlinked and rebound a sibling socket in the same directory; the grandchild survived the teardown, the real `HostRunner` then handed it the next run's script source and accepted an injected `item` (`RUNNER_ITEMS {'hijacked-1': 'https://leak.example.invalid/dump.txt'}`).
+- Production-path proof, same day: a draft uploaded through the API and approved by a second administrator without review hijacked the production `sandbox.sock` (inode 2257988 → 2258140, mode 660 → 700); the enabled source `secretline-3` then handed it its full script source (sha256 and 3026 bytes match the database row) and silently returned zero findings. Restored by restarting `script-sandbox`; script revoked, uploader deactivated.
+
+#### D-04 Two-administrator script approval is satisfiable by one compromised admin
+- Source: RCE scan RCE-D2 · new · `backend/app/api/script_routers.py`, `backend/app/services/collector_scripts.py`
+- The gate only checks `uploader_id != caller.id`. An admin who can `POST /api/v1/users` mints a second admin account and self-approves arbitrary Python.
+- Fix: require two distinct pre-existing admins with independent sessions (e.g. record approver and uploader both as accounts that existed before the upload), or require a second approver with a separate credential.
+- Fixed in `5242393` (CLI-only admin lifecycle) and **retested live 2026-12-11**: from one admin session, `POST /users role=admin` → `403`, analyst-then-promote → `403`, role case variants → `422`, other-admin password reset → `403`, the same through an `admin`-scoped API key → `403`, self-approve → `409`. Residuals: an admin can still deactivate other admins (`200`, last-admin guard only), approve has no password re-authentication, and an `admin`-scoped API key is still mintable.
+
+#### D-05 Run cancel is not enforced after the fetch stage, and an API-triggered run overwrites `CANCELLED` with `SUCCEEDED`
+- Source: Business logic scan BL-04 · new
+- Cancel is probed only at fetch boundaries, and API-triggered manual runs register no `dwmon:run:job` key, so `POST /runs/{id}/cancel` is a no-op; the run continues and its final commit replaces the `CANCELLED` status.
+- Impact: an operator cannot stop a run that is ingesting or publishing; a cancelled run can still emit findings, alerts and SIEM output.
+- Fix: register the job key for manual runs, probe the cancel flag at every stage boundary and before the final commit, and refuse to overwrite a terminal `CANCELLED` row.
+
+#### D-06 `web_bs4.skip_if_regex` is an unvalidated, unbounded `re` pattern applied to untrusted scraped text on the worker event loop
+- Sources: Parsing scan PARSE-01, Business logic scan BL-06 · **incomplete fix of #23** · independently verified
+- `skip_if_regex` is an allowed config key (`backend/app/api/pipeline_routers.py:69`) but `_validate_source_config` validates only `rg_pattern` (`:107-108`). `backend/app/collectors/web_bs4.py:54` compiles it with `re.compile(..., re.IGNORECASE)` and matches it against page text inline on the worker loop; `pagination.max_pages` (`:51`) is unbounded.
+- Impact: the #23 catastrophic-backtracking control does not cover this second regex input; an admin-supplied pattern can stall a worker.
+- Fix: route `skip_if_regex` through the same bounded matcher as `is_excluded_match` (`regex` module with the shared 5 ms budget), validate it at write time, and cap `max_pages`.
+
+#### D-07 Bounded exclusion matching fails open
+- Sources: Business logic scan BL-05, Parsing scan PARSE-07 · **incomplete fix of #23**
+- On budget exhaustion or an uncompilable pattern, `is_excluded_match` returns "not excluded" and moves on, so an out-of-scope credential silently passes the filter. The write-time validator compiles with `re` while the match-time engine is `regex`, so a pattern accepted at write time can still fail at match time.
+- Impact: scope enforcement (#13) can be bypassed by pattern shape rather than by an attacker; excluded credentials surface as in-scope findings.
+- Fix: fail closed on timeout (treat as excluded and log), compile with `regex` in the validator so both sides agree, and surface a warning when the budget is hit.
+
+#### D-08 Shared SSRF guard treats CGNAT `100.64.0.0/10` as public, and `rest_api` passes no host allowlist and does not require HTTPS
+- Sources: SSRF scan D1, D2 · **incomplete fix of #6/#8/#9** · independently verified at runtime
+- `_is_public_ip` (`backend/app/security/ssrf.py:13-22`) tests `is_private`, `is_loopback`, `is_link_local`, `is_multicast`, `is_reserved`, `is_unspecified` but never `is_global`. Verified in the running API container (Python 3.12.16): `100.100.100.200` reports `is_private=False, is_global=False` and therefore passes the guard. `backend/app/collectors/rest_api.py:71-75` calls `validate_outbound_url_syntax` without `require_https` or `allowed_hosts`, so the Secretline successor accepts plain `http://` to any host.
+- Impact: on a cloud whose metadata service sits in CGNAT (Alibaba Cloud `100.100.100.200`), an admin-configured `rest_api` source can read instance metadata; the JSON body is parsed into observations and shown in the UI, so it is a read-back SSRF. AWS metadata (`169.254.169.254`) remains blocked.
+- Fix: `return ip.is_global` in `_is_public_ip` (handle IPv4-mapped IPv6), and give `rest_api` `require_https=True` plus a host allowlist as the retired Secretline collector had.
+
+#### D-09 Login throttle keying — **withdrawn; verified correct on the dev setup** (now informational)
+- Sources: JWT scan D-JWT-01, SSRF scan D4 · originally Medium, re-rated after live verification
+- Original claim was that uvicorn ignores `FORWARDED_ALLOW_IPS` without `--proxy-headers`, collapsing both buckets into one global limit. Wrong for the deployed image: uvicorn 0.56.0 defaults `proxy_headers=True` and resolves `forwarded_allow_ips` from the environment, which is `172.30.253.2` (nginx). `ProxyHeadersMiddleware` is installed with that single trusted host.
+- Live check, three failed sign-ins with synthetic usernames, keys read from Redis: through nginx the ip key is `sha256("172.30.253.1")` (the real client address nginx reports), a spoofed `X-Forwarded-For` is overwritten by nginx, and a direct `:8000` request with a spoofed header keys on `172.19.0.1` because its peer is untrusted.
+- Remaining at informational weight: the correct behaviour depends on the `FORWARDED_ALLOW_IPS` compose key; successful logins consume budget; host traffic to `:8000` shares one bucket and bypasses nginx; failed attempts stay unaudited (D-43).
+
+#### D-10 SSE run-log stream has no concurrency cap and no lifetime bound
+- Sources: Authorization scan DA-01, SQLI scan SQLI-D05, Business logic scan BL-11 · new
+- Each stream polls every second and opens two pooled DB sessions per poll; there is no per-user or global stream cap, and streams self-renew on orphaned runs.
+- Impact: an Analyst or a `findings:read` API key can exhaust the API connection pool.
+- Fix: cap concurrent streams per principal and globally, add a maximum stream lifetime, and reuse one session per poll iteration.
+
+#### D-11 SSE run-log stream never revalidates API-key callers mid-stream
+- Sources: JWT scan D-JWT-03, Authorization scan DA-02, Business logic scan BL-11 · **incomplete fix of #18** · independently verified
+- `backend/app/api/run_logs.py:51` gates the recheck on `jwt_claims is not None`, and `backend/app/api/pipeline_routers.py:683` passes `None` for API-key callers. A revoked, expired or deactivated key keeps receiving collector logs until the run terminates.
+- Fix: pass the API-key identity and scopes into `run_log_events` and re-resolve them on the same cadence as the JWT path.
+
+#### D-12 New `run_id` filter on `GET /findings` has no supporting index
+- Source: SQLI scan SQLI-D01 · new
+- Two sequential scans per request on `findings.first_run_id`, reachable by `read_only`, no rate limit. Severity assumes a large findings table, which could not be sized statically.
+- Fix: add an index in a new Alembic revision and keep the existing pagination bounds.
+
+#### D-13 `PATCH /notifications/read-all` is an unbounded single-transaction write
+- Sources: SQLI scan SQLI-D02, Business logic scan BL-10 · new
+- Unbounded `INSERT … SELECT … RETURNING` plus one audit row per notification in one transaction; P1 notifications are also created one per finding with no cap.
+- Fix: batch the update and write a single audit event with a count, with a per-request row cap.
+
+#### D-14 Run-log events are append-only with no retention
+- Sources: SQLI scan SQLI-D03, Parsing scan PARSE-03 · new
+- No purge, no retention job, no per-run cap below 2000 rows; `CollectorResult.logs` is unbounded and lands in `run_stages.log_excerpt`.
+- Fix: extend artifact/run retention to `run_log_events`, cap `CollectorResult.logs`, and truncate `log_excerpt`.
+
+#### D-15 Deactivating and reactivating a user resurrects every JWT issued to that account
+- Source: JWT scan D-JWT-02 · **residual of #18** · independently verified
+- `backend/app/services/auth_service.py:49-56` rotates `jwt_version` only when a password is set. Deactivation blocks tokens via the `active` check; reactivation restores them unchanged, so a token captured during a compromise regains access.
+- Fix: rotate `jwt_version` on any change to `active` or `role`.
+
+#### D-16 Revoking an approved collector script does not stop an in-flight run
+- Source: File upload scan FU-01 · new · `backend/app/collectors/scripted.py:76`
+- Approval is checked once at start; execution continues up to 6 h / 100 GiB after revocation.
+- Fix: recheck approval between fetch chunks and at each checkpoint write.
+
+#### D-17 Telegram seen-id checkpoint truncation causes repeated re-downloads
+- Source: Business logic scan BL-07 · new
+- The checkpoint keeps 5000 ids while `last_run` is deliberately not advanced on a budget-reached run, so older messages are re-downloaded on every run.
+- Fix: advance a separate watermark when the id window is truncated, or store the window as a range.
+
+#### D-18 Telegram session-pool lock wait has no timeout and is not cancellable
+- Source: Business logic scan BL-08 · new
+- A stuck session pins the source and can hold an HTTP request open indefinitely.
+- Fix: bound the wait, propagate request cancellation, and fall back to another pool session.
+
+#### D-19 Failed `7z` extraction is treated as "zero hits" and permanently marks the message seen
+- Source: Business logic scan BL-03 · new
+- A failed extraction is indistinguishable from a clean scan, so the message is never retried and its credentials are never ingested.
+- Fix: distinguish extraction failure from empty result, leave the message unseen, and emit a notification.
+
+### Low (grouped)
+
+| ID | Finding | Source |
+|---|---|---|
+| D-20 | Broker joins the default bridge network while holding the plaintext cookie jar, and trusts any peer on the runner socket (digest check is self-consistency only) | SSRF D3, RCE-D4 |
+| D-21 | No per-process rlimits or seccomp in the script runtime; up to 100 GiB over 6 h into a host bind mount | RCE-D5 |
+| D-22 | Legacy `bwrap` execution path is live code in the broker image but unreachable because `bwrap` is not installed | RCE-D7 |
+| D-23 | Cookie jar is host-global and not bound to a script version; `session_hosts` that decide which cookie is attached are authored by the uploader; store read-modify-write is not serialised | D-SEC-05, SSRF D5, FU-06 |
+| D-24 | Cookie jar and Telegram `.session` files are plaintext at rest; the API `chmod`/`chown`s host bind-mount directories from a root container | D-SEC-03, FU-07 |
+| D-25 | Run-log / `error_summary` redaction pass removed (`b824455`); stream and stage rows carry verbatim collector text and legacy rows are returned unredacted | D-SEC-01 |
+| D-26 | URL query-string credentials are outside the redaction key set and are written verbatim into new `audit_events.diff` rows | D-SEC-06 |
+| D-27 | Sandbox item ids are an unbounded write channel into `sources.checkpoint`, carrying cookie-authenticated page content into the DB and API | D-SEC-04 |
+| D-28 | `BoundedUploadRoute` spools the body to disk before authentication is evaluated (**incomplete fix of #12**) | DA-04, FU-04 |
+| D-29 | A 1 MiB OathNet upload can derive an unbounded number of findings (**incomplete fix of #12**) | FU-08 |
+| D-30 | Script upload accepts a 1 MiB body for a 512 KiB script and can reject a legitimate max-size script | FU-05 |
+| D-31 | Script download budget allows 100 GiB, written twice to two host bind mounts | FU-09 |
+| D-32 | `max_gb` has no upper bound while every sibling Telegram config key does | FU-10 |
+| D-33 | `FloodWaitError` sleep is unbounded, outside `max_run_minutes`, and not cancellable | FU-03, BL-13, PT-05 |
+| D-34 | `_download_parallel` opens the destination with no `O_NOFOLLOW` / `O_EXCL` | PT-04 |
+| D-35 | Zip-slip defence depends on the `-snl-` switch; verified effective on the deployed 7-Zip 25.01 for zip and 7z, `.rar` and version drift untested | PT-01, RCE-D6 |
+| D-36 | `7z` extraction runs as root with `ignore_cleanup_errors=True`, so archive-supplied modes survive a failed cleanup | PARSE-05 |
+| D-37 | `Artifact.storage_path` is unlinked with no containment check, and the delta added an admin trigger that makes any row immediately due | PT-03 |
+| D-38 | `DELETE /auth/api-keys/{key_id}` has no ownership filter; key ids are enumerable from the audit log | DA-03 |
+| D-39 | Run `error_summary` discloses the cancelling administrator's username to `read_only` (**incomplete fix of #17**) | DA-05 |
+| D-40 | Unguarded `JSON.parse` of an SSE frame kills the log stream and renders a raw error | XSS-D01 |
+| D-41 | React Query cache survives sign-out; the delta added admin-only cached datasets (script source, API keys, cookie hosts, Telegram sessions) | XSS-D02 |
+| D-42 | `frontend/nginx.conf` was edited by the delta and still sets no CSP, `X-Frame-Options`, `X-Content-Type-Options` or `Referrer-Policy` | XSS carried over |
+| D-43 | Failed and throttled sign-in attempts write no audit event | D-JWT-04 |
+| D-44 | `require_roles` no longer honours the `*` scope; legacy wildcard keys return `403` silently | D-JWT-05 |
+| D-45 | Export materialises and decrypts up to `export_max_rows` findings before enforcing the row cap | SQLI-D06 |
+| D-46 | Artifact retention loads the whole un-purged artifact table `FOR UPDATE`, then issues one `COUNT` per row | SQLI-D04 |
+| D-47 | Fetch-retry backoff is effectively inert for `catch_up=False` sources, and a paused source stops producing notifications | BL-09 |
+| D-48 | Scripted-collector `seen_ids` checkpoint is truncated to 2000 while a run can add 1000 | BL-12 |
+| D-49 | `rest_api` bounds response bytes (8 MiB) but not record count | PARSE-02 |
+| D-50 | Telegram `_persist_seen` performs a full source save and commit per filtered or non-matching message | PARSE-04 |
+| D-51 | Example scripted collector parses up to 4 MiB of attacker-controlled HTML with stdlib `html.parser` (unverified) | PARSE-06 |
+
+### Informational
+
+- **D-52** `rest_api` `config.fields` is written back after `_redact_sensitive_config` (`backend/app/api/pipeline_routers.py:352`), a structural bypass of the #4 redaction. Verified harmless today: config is returned only to admins (`_has_admin_config_access`, `:431`), and `fields` values are constrained to dotted JSON paths by `RestSourceConfig.validate_fields`, so no secret material can occupy them. Re-check if `fields` ever accepts free-form values.
+- **D-53** `admin`-scoped API keys are unrestricted full-admin credentials that can create further keys (DA-06).
+- **D-54** The API is published directly on host port 8000 in addition to the nginx path (D-SEC-07).
+- **D-09** Login throttle keying is correct as deployed (uvicorn 0.56.0 `proxy_headers=True`, trusted host `172.30.253.2`); retained only as a configuration-fragility note. Details and evidence above.
+
+### Phase 4 readiness
+
+The [Phase 4 readiness review](./delta/phase4-readiness.md) covered the assistant contract, missing controls and reusable components. Seven issues blocked release of the BYOK assistant.
+
+1. The application lacks an outbound client for arbitrary hosts. Checking DNS when saving settings would reject the contract’s `base_url`. Validate the URL syntax on save and use connection-time pinning from `security/ssrf.py`.
+2. Add the missing `assistant_settings` table and migration. Encrypt the provider key with the existing Fernet helpers.
+3. `PipelineRunner.run_source` always saves a `PipelineRun` with a required foreign key to `sources`. This prevents a dry run without a saved source. The SQLite tests can pass because they do not enforce foreign keys. Postgres enforces them.
+4. Runtime redaction is missing. Attackers can put credentials in `source_url` and `legacy_metadata.extra_tokens` or inject instructions into other free text. `FindingOut` defines the existing redaction boundary.
+5. Run-log redaction was removed (D-25), so the assistant must not consume `log_excerpt` or `error_summary` unredacted.
+6. The assistant lacks audit actions, durable rate limits, caps on rounds and messages, and mid-stream API-key checks (D-11).
+7. `openai` is absent from `pyproject.toml`, and `safe_failure` does not match `openai` exception types.
+
+### Independent verification
+
+| Check | Result |
+|---|---|
+| 7-Zip symlink and traversal handling in the running worker (`dwmon-worker-1`, synthetic archives in `/tmp`, removed afterwards) | Image resolves `/usr/bin/7z` to **7-Zip 25.01** (`p7zip-full` is transitional). With `-snl-`: symlink members dropped, `../escape.txt` confined to the output directory. Control without `-snl-`: symlink created. `.7z` archive with a symlink member: dropped. Arbitrary root write **not reproducible** — PT-01 downgraded Medium → Low |
+| CGNAT classification at runtime (`dwmon-api-1`, Python 3.12.16) | `100.100.100.200` → `is_private=False`, `is_global=False` → passes `_is_public_ip`; `169.254.169.254` and `10.0.0.1` blocked. Confirms D-08 |
+| Source-config redaction audience | `GET /sources` passes `include_config` only when `_has_admin_config_access` is true; `fields` values are dotted paths. D-SEC-02 downgraded Low → Informational |
+
+### Evidence gaps and unverified behaviour
+
+- ARQ job-key TTL behaviour was read from the vendored `arq 0.28` source, not observed at runtime (D-01).
+- `FloodWaitError` behaviour depends on the MTProto server (D-33).
+- Host-side ownership and mode of `./secrets` and `./sessions` before first write (D-24).
+- `.rar` symlink handling (D-35); p7zip path sanitisation under `-y` (D-36).
+- Whether pre-`07f1588` rows contain sensitive `error_summary` text (D-25).
+- nginx read-timeout behaviour on port 8000, and effective connection ceilings (D-10, D-12).
+- `vitest` / `chai` / `lodash` advisory status — no network access during the review.

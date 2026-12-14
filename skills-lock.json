@@ -1,125 +1,132 @@
 {
-  "version": 2,
   "skills": {
+    "humanizer": {
+      "commit": "a7d8ee075f06e624024beac0d4485b179a5e16ab",
+      "computedHash": "5b1f74c933f91161808a82179bbd2b93b2d352c7275ca04e74bd4d691651a6ab",
+      "skillPath": "SKILL.md",
+      "source": "blader/humanizer",
+      "sourceType": "github"
+    },
     "sast-analysis": {
-      "source": "utkusen/sast-skills",
       "commit": "3a5bf8f0efe31d1d4731c164ca86abd9a3bbd166",
-      "sourceType": "github",
+      "computedHash": "3d031f15110c0f89f638c4cd16981824b9632439fc8e42dd65d1ef5c7919a095",
       "skillPath": "sast-files/.agents/skills/sast-analysis/SKILL.md",
-      "computedHash": "3d031f15110c0f89f638c4cd16981824b9632439fc8e42dd65d1ef5c7919a095"
+      "source": "utkusen/sast-skills",
+      "sourceType": "github"
     },
     "sast-businesslogic": {
-      "source": "utkusen/sast-skills",
       "commit": "3a5bf8f0efe31d1d4731c164ca86abd9a3bbd166",
-      "sourceType": "github",
+      "computedHash": "c17c972758331ad7c1ffc2b7ce216b1edb43f337d5e6ca60d8616d4cee69f4be",
       "skillPath": "sast-files/.agents/skills/sast-businesslogic/SKILL.md",
-      "computedHash": "c17c972758331ad7c1ffc2b7ce216b1edb43f337d5e6ca60d8616d4cee69f4be"
+      "source": "utkusen/sast-skills",
+      "sourceType": "github"
     },
     "sast-fileupload": {
-      "source": "utkusen/sast-skills",
       "commit": "3a5bf8f0efe31d1d4731c164ca86abd9a3bbd166",
-      "sourceType": "github",
+      "computedHash": "5c820bb47ef163efc7f93b7fc4bbaa89946126b19f8ebec5c64b9c294024d588",
       "skillPath": "sast-files/.agents/skills/sast-fileupload/SKILL.md",
-      "computedHash": "5c820bb47ef163efc7f93b7fc4bbaa89946126b19f8ebec5c64b9c294024d588"
+      "source": "utkusen/sast-skills",
+      "sourceType": "github"
     },
     "sast-graphql": {
-      "source": "utkusen/sast-skills",
       "commit": "3a5bf8f0efe31d1d4731c164ca86abd9a3bbd166",
-      "sourceType": "github",
+      "computedHash": "8c27aad39e6fe12589e6fa0a16c953c1182059b49ce7b00363f45b7e70b66978",
       "skillPath": "sast-files/.agents/skills/sast-graphql/SKILL.md",
-      "computedHash": "8c27aad39e6fe12589e6fa0a16c953c1182059b49ce7b00363f45b7e70b66978"
+      "source": "utkusen/sast-skills",
+      "sourceType": "github"
     },
     "sast-hardcodedsecrets": {
-      "source": "utkusen/sast-skills",
       "commit": "3a5bf8f0efe31d1d4731c164ca86abd9a3bbd166",
-      "sourceType": "github",
+      "computedHash": "cb54645c3d4eec149b0b61a7f54125843741dc5b4d97d4923146bc5a35e4023c",
       "skillPath": "sast-files/.agents/skills/sast-hardcodedsecrets/SKILL.md",
-      "computedHash": "cb54645c3d4eec149b0b61a7f54125843741dc5b4d97d4923146bc5a35e4023c"
+      "source": "utkusen/sast-skills",
+      "sourceType": "github"
     },
     "sast-idor": {
-      "source": "utkusen/sast-skills",
       "commit": "3a5bf8f0efe31d1d4731c164ca86abd9a3bbd166",
-      "sourceType": "github",
+      "computedHash": "dbb074956556d8d288cab72287792986841f048e41f268121bd90e86731ccdf7",
       "skillPath": "sast-files/.agents/skills/sast-idor/SKILL.md",
-      "computedHash": "dbb074956556d8d288cab72287792986841f048e41f268121bd90e86731ccdf7"
+      "source": "utkusen/sast-skills",
+      "sourceType": "github"
     },
     "sast-jwt": {
-      "source": "utkusen/sast-skills",
       "commit": "3a5bf8f0efe31d1d4731c164ca86abd9a3bbd166",
-      "sourceType": "github",
+      "computedHash": "164098390a74a4e0b78b167268b04642235a2dd0c39d74ca01050f1f1f05f0a5",
       "skillPath": "sast-files/.agents/skills/sast-jwt/SKILL.md",
-      "computedHash": "164098390a74a4e0b78b167268b04642235a2dd0c39d74ca01050f1f1f05f0a5"
+      "source": "utkusen/sast-skills",
+      "sourceType": "github"
     },
     "sast-missingauth": {
-      "source": "utkusen/sast-skills",
       "commit": "3a5bf8f0efe31d1d4731c164ca86abd9a3bbd166",
-      "sourceType": "github",
+      "computedHash": "d48b48dd1b04b334a72f3baaeefb82442e91a04b89fdfbb42c6ea9759d7a6cac",
       "skillPath": "sast-files/.agents/skills/sast-missingauth/SKILL.md",
-      "computedHash": "d48b48dd1b04b334a72f3baaeefb82442e91a04b89fdfbb42c6ea9759d7a6cac"
+      "source": "utkusen/sast-skills",
+      "sourceType": "github"
     },
     "sast-pathtraversal": {
-      "source": "utkusen/sast-skills",
       "commit": "3a5bf8f0efe31d1d4731c164ca86abd9a3bbd166",
-      "sourceType": "github",
+      "computedHash": "621788d2b0b36084657ec52f9e0f88688b4bbb7277d737ef44a87b6f542e2d20",
       "skillPath": "sast-files/.agents/skills/sast-pathtraversal/SKILL.md",
-      "computedHash": "621788d2b0b36084657ec52f9e0f88688b4bbb7277d737ef44a87b6f542e2d20"
+      "source": "utkusen/sast-skills",
+      "sourceType": "github"
     },
     "sast-rce": {
-      "source": "utkusen/sast-skills",
       "commit": "3a5bf8f0efe31d1d4731c164ca86abd9a3bbd166",
-      "sourceType": "github",
+      "computedHash": "02abf6e7172532bfadd68176785389ad696450bea70c40eac4888ead730fb6a4",
       "skillPath": "sast-files/.agents/skills/sast-rce/SKILL.md",
-      "computedHash": "02abf6e7172532bfadd68176785389ad696450bea70c40eac4888ead730fb6a4"
+      "source": "utkusen/sast-skills",
+      "sourceType": "github"
     },
     "sast-report": {
-      "source": "utkusen/sast-skills",
       "commit": "3a5bf8f0efe31d1d4731c164ca86abd9a3bbd166",
-      "sourceType": "github",
+      "computedHash": "c036ce70123b3cf206104533b9fd13dd43d62548ce1cb526cbd4c787356a6d35",
       "skillPath": "sast-files/.agents/skills/sast-report/SKILL.md",
-      "computedHash": "c036ce70123b3cf206104533b9fd13dd43d62548ce1cb526cbd4c787356a6d35"
+      "source": "utkusen/sast-skills",
+      "sourceType": "github"
     },
     "sast-sqli": {
-      "source": "utkusen/sast-skills",
       "commit": "3a5bf8f0efe31d1d4731c164ca86abd9a3bbd166",
-      "sourceType": "github",
+      "computedHash": "775b2ee0910f4de699232502a67f91324e1ae1be5086434f50dfa7dec4479b78",
       "skillPath": "sast-files/.agents/skills/sast-sqli/SKILL.md",
-      "computedHash": "775b2ee0910f4de699232502a67f91324e1ae1be5086434f50dfa7dec4479b78"
+      "source": "utkusen/sast-skills",
+      "sourceType": "github"
     },
     "sast-ssrf": {
-      "source": "utkusen/sast-skills",
       "commit": "3a5bf8f0efe31d1d4731c164ca86abd9a3bbd166",
-      "sourceType": "github",
+      "computedHash": "0263c971fba20da6ddee20ad26dbbc6fd0fb780de4cf6a763cf1b516f731a816",
       "skillPath": "sast-files/.agents/skills/sast-ssrf/SKILL.md",
-      "computedHash": "0263c971fba20da6ddee20ad26dbbc6fd0fb780de4cf6a763cf1b516f731a816"
+      "source": "utkusen/sast-skills",
+      "sourceType": "github"
     },
     "sast-ssti": {
-      "source": "utkusen/sast-skills",
       "commit": "3a5bf8f0efe31d1d4731c164ca86abd9a3bbd166",
-      "sourceType": "github",
+      "computedHash": "1e007210b84dc67786cbcc2ad5a74ed6468cdfd3a91ebaec8246cd21868e9d46",
       "skillPath": "sast-files/.agents/skills/sast-ssti/SKILL.md",
-      "computedHash": "1e007210b84dc67786cbcc2ad5a74ed6468cdfd3a91ebaec8246cd21868e9d46"
+      "source": "utkusen/sast-skills",
+      "sourceType": "github"
     },
     "sast-xss": {
-      "source": "utkusen/sast-skills",
       "commit": "3a5bf8f0efe31d1d4731c164ca86abd9a3bbd166",
-      "sourceType": "github",
+      "computedHash": "333b7c565c3653f2860fab5822392d21573ad7c1225baa530131eb21e2845d42",
       "skillPath": "sast-files/.agents/skills/sast-xss/SKILL.md",
-      "computedHash": "333b7c565c3653f2860fab5822392d21573ad7c1225baa530131eb21e2845d42"
+      "source": "utkusen/sast-skills",
+      "sourceType": "github"
     },
     "sast-xxe": {
-      "source": "utkusen/sast-skills",
       "commit": "3a5bf8f0efe31d1d4731c164ca86abd9a3bbd166",
-      "sourceType": "github",
+      "computedHash": "22fe2417840bede23d5fb2d481bfb97d7561d150e069f0ed01f648bfac2bb19a",
       "skillPath": "sast-files/.agents/skills/sast-xxe/SKILL.md",
-      "computedHash": "22fe2417840bede23d5fb2d481bfb97d7561d150e069f0ed01f648bfac2bb19a"
+      "source": "utkusen/sast-skills",
+      "sourceType": "github"
     },
     "test-driven-development": {
-      "source": "obra/superpowers",
       "commit": "22f0b463e7a5e579904dd6211a520321035526f7",
-      "sourceType": "github",
-      "skillPath": "skills/test-driven-development/SKILL.md",
       "computedHash": "2782702b2cf69ace085ed30d067b6f8bfd2d777ad51770fc5bdae9cb5c1b5c04",
-      "installMode": "copy"
+      "installMode": "copy",
+      "skillPath": "skills/test-driven-development/SKILL.md",
+      "source": "obra/superpowers",
+      "sourceType": "github"
     }
-  }
+  },
+  "version": 2
 }
