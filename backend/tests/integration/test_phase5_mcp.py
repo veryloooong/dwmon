@@ -116,12 +116,26 @@ async def test_mcp_rejects_untrusted_browser_origin(mcp_client, reader_key):
     assert response.status_code == 403
 
 
+EXPECTED_TOOLS = {
+    "list_findings",
+    "list_accounts",
+    "get_system_summary",
+    "list_sources",
+    "get_findings_breakdown",
+    "get_source_runs",
+    "get_run_stages",
+    "get_quota_status",
+    "list_notifications",
+}
+
+
 async def test_mcp_discovery_exposes_a_read_only_tool_catalog(open_mcp_session):
     request, _ = await open_mcp_session()
     tools = (await request("tools/list", {}))["result"]["tools"]
-    assert {tool["name"] for tool in tools} == {"list_findings", "list_accounts"}
+    assert {tool["name"] for tool in tools} == EXPECTED_TOOLS
     for tool in tools:
         assert tool["inputSchema"]["type"] == "object"
+        assert tool["inputSchema"].get("additionalProperties") is False
         assert tool["annotations"]["readOnlyHint"] is True
 
 
@@ -175,3 +189,156 @@ async def test_mcp_followup_requires_authentication_even_with_session_id(mcp_cli
     headers = {key: value for key, value in headers.items() if key != "Authorization"}
     response = await post(mcp_client, headers, rpc_body("tools/list", {}, 2))
     assert response.status_code in {401, 403}
+
+
+async def test_mcp_rejects_browser_jwt_and_non_read_api_keys(mcp_client, api_client, login_as):
+    admin_jwt = await login_as("admin")
+    jwt_reply = await post(mcp_client, admin_jwt, rpc_body("initialize", INIT, 1))
+    assert jwt_reply.status_code in {401, 403}
+
+    exports_key = await api_client.post(
+        "/api/v1/auth/api-keys",
+        headers=admin_jwt,
+        json={"name": "exports-only", "scopes": ["exports:read"]},
+    )
+    assert exports_key.status_code == 201
+    denied = await post(
+        mcp_client,
+        {"Authorization": f"Bearer {exports_key.json()['api_key']}"},
+        rpc_body("initialize", INIT, 1),
+    )
+    assert denied.status_code == 403
+
+
+async def test_mcp_allows_same_host_origin_and_enforces_accounts_only_scope(
+    mcp_client, api_client, login_as,
+):
+    admin_jwt = await login_as("admin")
+    acc_key = await api_client.post(
+        "/api/v1/auth/api-keys",
+        headers=admin_jwt,
+        json={"name": "accounts-only-mcp", "scopes": ["accounts:read"]},
+    )
+    assert acc_key.status_code == 201
+    headers = {
+        "Authorization": f"Bearer {acc_key.json()['api_key']}",
+        "Origin": "http://localhost",
+    }
+
+    init_resp = await post(mcp_client, headers, rpc_body("initialize", INIT, 1))
+    init = rpc_response(init_resp, 1)["result"]
+    headers["MCP-Protocol-Version"] = init["protocolVersion"]
+    assert (await post(mcp_client, headers, rpc_body("notifications/initialized", {}))).status_code == 202
+
+    # accounts:read allows list_accounts
+    ok = tool_result(
+        rpc_response(
+            await post(mcp_client, headers, rpc_body("tools/call", {"name": "list_accounts", "arguments": {}}, 2)),
+            2,
+        )
+    )
+    assert ok["total"] >= 1
+
+    # accounts:read alone cannot call findings/ops tools
+    denied = rpc_response(
+        await post(mcp_client, headers, rpc_body("tools/call", {"name": "list_findings", "arguments": {}}, 3)),
+        3,
+    )
+    assert "error" in denied or denied["result"].get("isError") is True
+
+
+async def test_mcp_ops_tools_redaction_and_audit(
+    open_mcp_session, api_client, api_app, login_as,
+):
+    from app.db.models import Notification, PipelineRun, RunStage, Source
+
+    admin_jwt = await login_as("admin")
+    async with api_app.state.session_factory() as session:
+        src = Source(
+            name="mcp-tg-fixture",
+            kind="telegram_channel",
+            enabled=True,
+            config={"channel": "@example_channel_1", "api_hash": "TopSecretHash999"},
+            checkpoint={"seen": [10, 11], "last_run": "2026-12-14 02:00:00"},
+        )
+        session.add(src)
+        await session.flush()
+        run = PipelineRun(
+            source_id=src.id,
+            trigger="manual",
+            status="failed",
+            metrics={"fetched": 2, "sample": [{"password": PASSWORD}]},
+            error_summary="Raw secret error summary",
+        )
+        session.add(run)
+        await session.flush()
+        session.add(
+            RunStage(
+                run_id=run.id,
+                stage="fetch",
+                status="failed",
+                metrics={"artifacts": 1, "raw": "UNTRUSTED_RAW"},
+                log_excerpt="RAW_LOG_EXCERPT_LEAK",
+            )
+        )
+        session.add(
+            Notification(
+                level="critical",
+                title="New P1 candidate: alice@monitored.example",
+                body="RAW_BODY_SENTINEL",
+            )
+        )
+        await session.commit()
+        run_id = str(run.id)
+
+    request, _ = await open_mcp_session()
+
+    summary = tool_result(await request("tools/call", {"name": "get_system_summary", "arguments": {}}))
+    assert summary["findings_total"] >= 1
+
+    sources = tool_result(await request("tools/call", {"name": "list_sources", "arguments": {}}))
+    assert any(s["name"] == "mcp-tg-fixture" and s["seen_count"] == 2 for s in sources["sources"])
+    assert "TopSecretHash999" not in json.dumps(sources)
+
+    breakdown = tool_result(await request("tools/call", {"name": "get_findings_breakdown", "arguments": {}}))
+    assert breakdown["total"] >= 1
+
+    runs = tool_result(await request("tools/call", {"name": "get_source_runs", "arguments": {"status": "failed"}}))
+    assert runs["runs"][0]["source_name"] == "mcp-tg-fixture"
+    assert runs["runs"][0]["metrics"] == {"fetched": 2}
+    assert "Raw secret error summary" not in json.dumps(runs)
+
+    stages = tool_result(await request("tools/call", {"name": "get_run_stages", "arguments": {"run_id": run_id}}))
+    assert stages["stages"][0]["metrics"] == {"artifacts": 1}
+    assert "RAW_LOG_EXCERPT_LEAK" not in json.dumps(stages)
+
+    quotas = tool_result(await request("tools/call", {"name": "get_quota_status", "arguments": {}}))
+    assert any(q["source_name"] == "mcp-tg-fixture" for q in quotas["quotas"])
+
+    notifs = tool_result(await request("tools/call", {"name": "list_notifications", "arguments": {}}))
+    assert any("New P1 candidate" in n["title"] for n in notifs["notifications"])
+    assert "RAW_BODY_SENTINEL" not in json.dumps(notifs)
+
+    audit = (await api_client.get("/api/v1/audit", headers=admin_jwt)).json()["items"]
+    mcp_tools_audited = {e["diff"]["tool"] for e in audit if e["action"] == "mcp.tool"}
+    assert {
+        "get_system_summary",
+        "list_sources",
+        "get_findings_breakdown",
+        "get_source_runs",
+        "get_run_stages",
+        "get_quota_status",
+        "list_notifications",
+    }.issubset(mcp_tools_audited)
+
+
+async def test_mcp_enforces_per_key_rate_limit(mcp_client, api_app, reader_key):
+    from app.services.export_service import SlidingWindowRateLimiter
+
+    api_app.state.mcp_rate_limiter = SlidingWindowRateLimiter(max_requests=2, window_seconds=60)
+    r1 = await post(mcp_client, reader_key, rpc_body("initialize", INIT, 1))
+    r2 = await post(mcp_client, reader_key, rpc_body("initialize", INIT, 2))
+    r3 = await post(mcp_client, reader_key, rpc_body("initialize", INIT, 3))
+    assert r1.status_code == 200
+    assert r2.status_code == 200
+    assert r3.status_code == 429

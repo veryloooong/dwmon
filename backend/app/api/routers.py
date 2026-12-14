@@ -594,7 +594,9 @@ async def list_accounts(
     sort_dir: Literal["asc", "desc"] = "desc",
     limit: int = Query(default=50, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
-    _user: User = Depends(require_roles(Role.ADMIN, Role.ANALYST, Role.READ_ONLY, scope=("findings:read", "admin"))),
+    _user: User = Depends(
+        require_roles(Role.ADMIN, Role.ANALYST, Role.READ_ONLY, scope=("accounts:read", "findings:read", "admin"))
+    ),
     session: AsyncSession = Depends(get_session),
 ) -> PaginatedAccountsOut:
     items, total = await SqlAlchemyAccountRepository(session).list_accounts(
@@ -611,7 +613,9 @@ async def list_accounts(
 @router.get("/accounts/{account_id}", response_model=AccountDetailOut)
 async def get_account(
     account_id: UUID,
-    _user: User = Depends(require_roles(Role.ADMIN, Role.ANALYST, Role.READ_ONLY, scope=("findings:read", "admin"))),
+    _user: User = Depends(
+        require_roles(Role.ADMIN, Role.ANALYST, Role.READ_ONLY, scope=("accounts:read", "findings:read", "admin"))
+    ),
     session: AsyncSession = Depends(get_session),
 ) -> AccountDetailOut:
     acc = await SqlAlchemyAccountRepository(session).get_by_id(account_id)

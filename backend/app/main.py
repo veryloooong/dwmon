@@ -1,3 +1,4 @@
+import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -9,6 +10,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from starlette.routing import Route
 
 from app.api.assistant import router as assistant_router
 from app.api.pipeline_routers import pipeline_router
@@ -18,6 +20,7 @@ from app.api.script_routers import script_router
 from app.config import Settings, get_settings
 from app.db.session import create_engine_and_sessionmaker
 from app.db.source_runs import create_source_run_factory
+from app.mcp import create_mcp_endpoint
 from app.security.auth import JwtTokenProvider
 from app.security.crypto import FernetPasswordCipher
 from app.services.export_service import SlidingWindowRateLimiter
@@ -49,9 +52,21 @@ def create_app(
 
     @asynccontextmanager
     async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        started = asyncio.Event()
+        stop = asyncio.Event()
+
+        async def _run_mcp() -> None:
+            async with _app.state.mcp_server.session_manager.run():
+                started.set()
+                await stop.wait()
+
+        mcp_task = asyncio.create_task(_run_mcp())
+        await started.wait()
         try:
             yield
         finally:
+            stop.set()
+            await mcp_task
             await _app.state.telegram_session_manager.shutdown()
 
     app = FastAPI(title="dwmon API", version="0.2.0", lifespan=_lifespan)
@@ -76,6 +91,10 @@ def create_app(
         max_requests=cfg.export_rate_limit_per_minute,
         window_seconds=60,
     )
+    app.state.mcp_rate_limiter = SlidingWindowRateLimiter(
+        max_requests=60,
+        window_seconds=60,
+    )
     app.state.collector_registry = build_default_registry(cfg, session_factory)
     app.state.telegram_session_manager = tg_manager
     app.state.active_manual_runs = {}
@@ -83,6 +102,9 @@ def create_app(
     app.include_router(pipeline_router)
     app.include_router(script_router)
     app.include_router(assistant_router)
+    mcp_server, mcp_asgi = create_mcp_endpoint(app)
+    app.state.mcp_server = mcp_server
+    app.router.routes.append(Route("/mcp", endpoint=mcp_asgi, methods=["GET", "POST", "DELETE"]))
     return app
 
 

@@ -69,6 +69,6 @@
 
 ## Phase 5 — MCP Server
 
-- [ ] Implement `fastmcp` Streamable HTTP adapter (`/mcp`) wrapping the strictly redacted service layer with scoped API-key auth (`findings:read`, blocking `reveal_password`, `include_deleted`, and invalid limits)
-- [ ] Wire `mcp` mount/service cleanly in FastAPI / Docker Compose and regenerate OpenAPI if needed
-- [ ] Pass `pytest -m phase5` (`backend/tests/integration/test_phase5_mcp.py`) and MCP client smoke checks
+- [x] Implement `mcp.server.fastmcp.FastMCP` stateless Streamable HTTP adapter (`/mcp`) wrapping the strictly redacted service layer with API-key-only auth (`findings:read`, `accounts:read`, `admin`), per-key rate limiting, same-host `Origin` validation, `mcp.tool` auditing, and 9 read-only tools (blocking `reveal_password`, `include_deleted`, and invalid limits)
+- [x] Wire `/mcp` route and lifespan cleanly in FastAPI + Nginx proxy (`/mcp` with `proxy_buffering off`) and expose `accounts:read` in Settings API key scopes
+- [x] Pass `pytest -m phase5` (`backend/tests/integration/test_phase5_mcp.py`) and live `/mcp` smoke checks

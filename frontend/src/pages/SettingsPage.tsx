@@ -30,7 +30,7 @@ import type {
 import { useAuth } from "../auth/AuthContext"
 
 const ALL_KEY_SCOPES = [
-  "findings:read", "findings:reveal", "findings:write", "exports:read", "notifications:write", "admin",
+  "findings:read", "accounts:read", "findings:reveal", "findings:write", "exports:read", "notifications:write", "admin",
 ] as const
 
 export function SettingsPage() {
