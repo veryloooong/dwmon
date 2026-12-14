@@ -18,6 +18,9 @@ ALLOWED_API_KEY_SCOPES = frozenset(
     }
 )
 
+# Precomputed Argon2id digest evaluated for unknown/inactive accounts to suppress login timing side channels.
+_DUMMY_PASSWORD_HASH = PasswordHasher().hash("dwmon-dummy-timing-guard")
+
 
 async def resolve_active_api_key(key: ApiKey | None, users: UserRepository) -> tuple[User, ApiKey] | None:
     if key is None:
@@ -82,6 +85,7 @@ class AuthService:
     async def authenticate(self, username: str, password: str) -> str | None:
         user = await self._users.get_by_username(username)
         if user is None or not user.active:
+            self._hasher.verify(password, _DUMMY_PASSWORD_HASH)
             return None
         if not self._hasher.verify(password, user.password_hash):
             return None

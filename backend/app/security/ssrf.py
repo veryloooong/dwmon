@@ -1,4 +1,5 @@
 import ipaddress
+import re
 import socket
 from typing import Any
 from urllib.parse import urlsplit
@@ -8,6 +9,7 @@ import httpx
 
 _BLOCKED_HOSTNAMES = frozenset({"localhost", "metadata.google.internal", "metadata.goog"})
 _BLOCKED_SUFFIXES = (".localhost", ".local", ".internal")
+_ASCII_HOST_RE = re.compile(r"^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$")
 
 
 def _is_public_ip(raw: str) -> bool:
@@ -38,6 +40,39 @@ def _normalize_host(raw_host: str | bytes) -> str:
     return host_str.strip().lower().rstrip(".")
 
 
+def _validate_host_literal(host: str) -> str | None:
+    """Validate ASCII hostname/IP syntax and reject non-canonical or non-public IP literals.
+
+    Returns the canonical IP string if `host` is a valid public IP literal, else None for DNS names.
+    """
+    # Check IPv6 literal first.
+    if ":" in host:
+        try:
+            ip = ipaddress.IPv6Address(host)
+        except ValueError as exc:
+            raise ValueError(f"Invalid IPv6 outbound host {host!r}") from exc
+        if not _is_public_ip(str(ip)):
+            raise ValueError(f"Outbound URL IP {host!r} is not a public address")
+        return str(ip)
+
+    if not _ASCII_HOST_RE.fullmatch(host) or ".." in host:
+        raise ValueError(f"Invalid outbound URL host {host!r}")
+
+    # Reject legacy POSIX/BSD IPv4 forms (shortened 127.1, decimal 2130706433, hex 0x7f..., octal 0177...).
+    try:
+        packed = socket.inet_aton(host)
+    except OSError:
+        packed = None
+    if packed is not None:
+        canonical = socket.inet_ntoa(packed)
+        if host != canonical:
+            raise ValueError(f"Non-canonical IPv4 host {host!r} is not allowed")
+        if not _is_public_ip(canonical):
+            raise ValueError(f"Outbound URL IP {canonical!r} is not a public address")
+        return canonical
+    return None
+
+
 def validate_outbound_url_syntax(
     url: str,
     *,
@@ -54,6 +89,12 @@ def validate_outbound_url_syntax(
         raise ValueError(f"Outbound URL must use {expected}")
     if parsed.username or parsed.password:
         raise ValueError("Outbound URL must not contain embedded credentials")
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError("Outbound URL has an invalid port") from exc
+    if port == 0:
+        raise ValueError("Outbound URL port must be non-zero")
     host = _normalize_host(parsed.hostname or "")
     if not host:
         raise ValueError("Outbound URL must include a hostname")
@@ -61,12 +102,7 @@ def validate_outbound_url_syntax(
         raise ValueError(f"Outbound URL host {host!r} is blocked")
     if allowed_hosts is not None and host not in {h.lower() for h in allowed_hosts}:
         raise ValueError(f"Outbound URL host {host!r} is not in the allowlist")
-    try:
-        if not _is_public_ip(host):
-            raise ValueError(f"Outbound URL IP {host!r} is not a public address")
-    except ValueError as exc:
-        if "not a public address" in str(exc):
-            raise
+    _validate_host_literal(host)
     return url.strip()
 
 
@@ -84,13 +120,9 @@ def resolve_pinned_host(
         raise ValueError(f"Outbound URL host {host!r} is blocked")
     if allowed_hosts is not None and host not in {h.lower() for h in allowed_hosts}:
         raise ValueError(f"Outbound URL host {host!r} is not in the allowlist")
-    try:
-        if not _is_public_ip(host):
-            raise ValueError(f"Outbound URL IP {host!r} is not a public address")
-        return host
-    except ValueError as exc:
-        if "not a public address" in str(exc):
-            raise
+    literal_ip = _validate_host_literal(host)
+    if literal_ip is not None:
+        return literal_ip
     try:
         addresses = _resolve_ips(host, port)
     except OSError as exc:

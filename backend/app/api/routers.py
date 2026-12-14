@@ -722,13 +722,24 @@ def _build_export_service(request: Request, session: AsyncSession, cipher: Ferne
     )
 
 
+def _require_plaintext_export_scope(request: Request) -> None:
+    api_key_scopes = getattr(request.state, "api_key_scopes", None)
+    if api_key_scopes is not None and "admin" not in api_key_scopes:
+        if not {"exports:read", "findings:reveal"}.issubset(api_key_scopes):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Plaintext exports require both exports:read and findings:reveal scopes",
+            )
+
+
 @router.get("/exports/csv")
 async def export_csv(
     request: Request,
-    user: User = Depends(require_roles(Role.ADMIN, Role.ANALYST, scope="exports:read")),
+    user: User = Depends(require_roles(Role.ADMIN, Role.ANALYST, scope=("exports:read", "admin"))),
     session: AsyncSession = Depends(get_session),
     cipher: FernetPasswordCipher = Depends(get_cipher),
 ) -> Response:
+    _require_plaintext_export_scope(request)
     _enforce_export_rate_limit(request, user)
     svc = _build_export_service(request, session, cipher)
     try:
@@ -746,10 +757,11 @@ async def export_csv(
 @router.get("/exports/xlsx")
 async def export_xlsx_full(
     request: Request,
-    user: User = Depends(require_roles(Role.ADMIN, Role.ANALYST, scope="exports:read")),
+    user: User = Depends(require_roles(Role.ADMIN, Role.ANALYST, scope=("exports:read", "admin"))),
     session: AsyncSession = Depends(get_session),
     cipher: FernetPasswordCipher = Depends(get_cipher),
 ) -> Response:
+    _require_plaintext_export_scope(request)
     _enforce_export_rate_limit(request, user)
     svc = _build_export_service(request, session, cipher)
     try:

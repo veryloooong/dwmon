@@ -4,6 +4,8 @@ from urllib.parse import unquote, urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from app.security.ssrf import validate_outbound_url_syntax
+
 SCRIPT_LIMIT = 512 * 1024
 CONTROL_LIMIT = 6 * 1024 * 1024
 PAGE_LIMIT = 4 * 1024 * 1024
@@ -67,6 +69,7 @@ class FetchPolicy(BaseModel):
         for host, prefixes in routes.items():
             if not re.fullmatch(r"[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?", host) or "." not in host:
                 raise ValueError("Expected a lowercase host without a port")
+            validate_outbound_url_syntax(f"https://{host}/", require_https=True)
             if not 1 <= len(prefixes) <= 16:
                 raise ValueError("Expected one to sixteen paths per host")
             for prefix in prefixes:

@@ -865,3 +865,90 @@ async def test_admin_can_reset_source_checkpoint_seen_and_full_with_audit(api_ap
     diffs = [e["diff"] for e in reset_events]
     assert {"name": "reset-checkpoint-fixture", "clear_last_run": False, "cleared_seen_count": 3} in diffs
     assert {"name": "reset-checkpoint-fixture", "clear_last_run": True, "cleared_seen_count": 2} in diffs
+
+
+async def test_plaintext_exports_require_reveal_scope_while_redacted_allows_exports_read(
+    api_client, login_as,
+):
+    admin_h = await login_as("admin")
+
+    exports_only = await api_client.post(
+        "/api/v1/auth/api-keys",
+        headers=admin_h,
+        json={"name": "exports-only-key", "scopes": ["exports:read"]},
+    )
+    assert exports_only.status_code == 201
+    exports_h = {"Authorization": f"Bearer {exports_only.json()['api_key']}"}
+
+    # Redacted XLSX works with exports:read alone, but plaintext CSV/XLSX require findings:reveal too.
+    assert (await api_client.get("/api/v1/exports/xlsx-redacted", headers=exports_h)).status_code == 200
+    assert (await api_client.get("/api/v1/exports/csv", headers=exports_h)).status_code == 403
+    assert (await api_client.get("/api/v1/exports/xlsx", headers=exports_h)).status_code == 403
+
+    both_key = await api_client.post(
+        "/api/v1/auth/api-keys",
+        headers=admin_h,
+        json={"name": "exports-and-reveal-key", "scopes": ["exports:read", "findings:reveal"]},
+    )
+    assert both_key.status_code == 201
+    both_h = {"Authorization": f"Bearer {both_key.json()['api_key']}"}
+
+    assert (await api_client.get("/api/v1/exports/csv", headers=both_h)).status_code == 200
+    assert (await api_client.get("/api/v1/exports/xlsx", headers=both_h)).status_code == 200
+    assert (await api_client.get("/api/v1/exports/xlsx-redacted", headers=both_h)).status_code == 200
+
+
+async def test_login_runs_password_hash_verification_for_unknown_and_inactive_users(
+    api_app, api_client, monkeypatch,
+):
+    from app.security.auth import PasswordHasher
+
+    verify_calls: list[str] = []
+    real_verify = PasswordHasher.verify
+
+    def spy_verify(self, password: str, password_hash: str) -> bool:
+        verify_calls.append(password)
+        return real_verify(self, password, password_hash)
+
+    monkeypatch.setattr(PasswordHasher, "verify", spy_verify)
+
+    resp = await api_client.post(
+        "/api/v1/auth/login",
+        json={"username": "definitely-unknown-user", "password": "WrongPassword123!"},
+    )
+    assert resp.status_code == 401
+    assert len(verify_calls) == 1
+
+
+async def test_admin_sinks_reject_non_canonical_ips_and_api_sets_security_headers(
+    api_client, login_as,
+):
+    admin_h = await login_as("admin")
+
+    # Non-canonical IPv4 encodings must be rejected with 422 at save time.
+    bad_webhook = await api_client.patch(
+        "/api/v1/settings",
+        headers=admin_h,
+        json={"output_settings": {"webhook_url": "https://127.1:8000/api/v1/health", "webhook_enabled": True}},
+    )
+    assert bad_webhook.status_code == 422
+
+    bad_source = await api_client.post(
+        "/api/v1/sources",
+        headers=admin_h,
+        json={
+            "name": "bad-non-canonical-ip",
+            "kind": "web_bs4",
+            "config": {"base_url": "http://2130706433:8000/api/v1/health", "item_selector": ".row"},
+        },
+    )
+    assert bad_source.status_code == 422
+
+    # Security headers present on API responses.
+    health = await api_client.get("/api/v1/health")
+    assert health.status_code == 200
+    assert health.headers.get("x-content-type-options") == "nosniff"
+    assert health.headers.get("x-frame-options") == "DENY"
+    assert health.headers.get("referrer-policy") == "no-referrer"
+    assert "permissions-policy" in health.headers
+    assert "content-security-policy" in health.headers

@@ -11,6 +11,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from starlette.routing import Route
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.api.assistant import router as assistant_router
 from app.api.pipeline_routers import pipeline_router
@@ -27,6 +28,41 @@ from app.services.export_service import SlidingWindowRateLimiter
 from app.services.login_rate_limiter import LoginRateLimiter
 from app.services.telegram_sessions import TelegramSessionManager
 from app.workers.tasks import build_default_registry
+
+_API_SECURITY_HEADERS: tuple[tuple[bytes, bytes], ...] = (
+    (b"x-content-type-options", b"nosniff"),
+    (b"x-frame-options", b"DENY"),
+    (b"referrer-policy", b"no-referrer"),
+    (b"permissions-policy", b"camera=(), microphone=(), geolocation=(), payment=()"),
+)
+
+
+class _SecurityHeadersMiddleware:
+    def __init__(self, app: ASGIApp) -> None:
+        self._app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self._app(scope, receive, send)
+            return
+        path = scope.get("path", "")
+        csp = (
+            b"frame-ancestors 'none'"
+            if path in ("/docs", "/redoc")
+            else b"default-src 'none'; frame-ancestors 'none'"
+        )
+
+        async def _send_with_headers(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                headers = list(message.get("headers", []))
+                existing = {k.lower() for k, _ in headers}
+                for key, val in (*_API_SECURITY_HEADERS, (b"content-security-policy", csp)):
+                    if key not in existing:
+                        headers.append((key, val))
+                message = {**message, "headers": headers}
+            await send(message)
+
+        await self._app(scope, receive, _send_with_headers)
 
 
 def create_app(
@@ -70,6 +106,7 @@ def create_app(
             await _app.state.telegram_session_manager.shutdown()
 
     app = FastAPI(title="dwmon API", version="0.2.0", lifespan=_lifespan)
+    app.add_middleware(_SecurityHeadersMiddleware)
 
     @app.exception_handler(RequestValidationError)
     async def _validation_exception_handler(_request: Request, exc: RequestValidationError) -> JSONResponse:

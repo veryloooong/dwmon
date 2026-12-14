@@ -167,3 +167,33 @@ async def test_web_bs4_and_webhook_pin_validated_ip_preventing_dns_rebinding(
         await pub.publish("https://rebind.test:18443/ssrf3", {"event": "synthetic"})
     assert lookup_count == 1
     assert connected_targets == [("93.184.216.34", 18443)]
+
+
+@pytest.mark.parametrize(
+    "bad_url",
+    [
+        "https://127.1:8000/api/v1/health",
+        "https://2130706433:8000/api/v1/health",
+        "https://0x7f.0x0.0x0.1:8000/api/v1/health",
+        "https://172.017.0.1:8000/",
+        "https://172.17.0000.1:8000/",
+        "https://172\u300217\u30020\u30021:8000/",
+        "https://172.17.0.1%2e8000/",
+        "https://172.17.0.1%3a8000/",
+        "https://0177.0.0.1/",
+        "http://127.1/",
+    ],
+)
+def test_validate_outbound_url_syntax_rejects_non_canonical_and_malformed_ip_encodings(bad_url: str) -> None:
+    from app.security.ssrf import validate_outbound_url_syntax
+
+    with pytest.raises(ValueError):
+        validate_outbound_url_syntax(bad_url, require_https=False)
+
+
+@pytest.mark.parametrize("bad_host", ["127.0.0.1", "172.17.0.1", "127.1", "0x7f.0x0.0x0.1", "10.0.0.1"])
+def test_fetch_policy_rejects_non_public_and_non_canonical_hosts(bad_host: str) -> None:
+    from app.script_runtime.protocol import FetchPolicy
+
+    with pytest.raises(ValueError):
+        FetchPolicy(pages={bad_host: ["/"]}, downloads={})
