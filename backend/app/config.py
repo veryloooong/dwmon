@@ -16,6 +16,7 @@ class Settings(BaseSettings):
     jwt_expire_minutes: int = 480
     export_max_rows: int = 50_000
     export_rate_limit_per_minute: int = 10
+    assistant_daily_token_budget: int = 100_000
     artifact_dir: str = "/var/lib/dwmon/artifacts"
     scratch_dir: str = "/var/lib/dwmon/scratch"
     script_runner_socket: str = "/run/dwmon-script-runner/runner.sock"

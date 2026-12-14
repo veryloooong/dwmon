@@ -32,28 +32,42 @@ _STREAM_LIFETIME_SECONDS = 15 * 60
 
 
 class RunLogStreamLimiter:
-    def __init__(self) -> None:
+    def __init__(self, max_per_user: int | None = None, max_total: int | None = None) -> None:
+        self._max_per_user = max_per_user
+        self._max_total = max_total
         self._total = 0
         self._by_user: dict[UUID, int] = {}
 
-    @contextmanager
-    def slot(self, user_id: UUID) -> Iterator[bool]:
+    def acquire(self, user_id: UUID) -> bool:
+        max_per_user = _MAX_STREAMS_PER_USER if self._max_per_user is None else self._max_per_user
+        max_total = _MAX_STREAMS if self._max_total is None else self._max_total
         count = self._by_user.get(user_id, 0)
-        if count >= _MAX_STREAMS_PER_USER or self._total >= _MAX_STREAMS:
-            yield False
-            return
-
+        if count >= max_per_user or self._total >= max_total:
+            return False
         self._by_user[user_id] = count + 1
         self._total += 1
+        return True
+
+    def release(self, user_id: UUID) -> None:
+        count = self._by_user.get(user_id, 0)
+        if count <= 0:
+            return
+        self._total = max(0, self._total - 1)
+        remaining = count - 1
+        if remaining:
+            self._by_user[user_id] = remaining
+        else:
+            del self._by_user[user_id]
+
+    @contextmanager
+    def slot(self, user_id: UUID) -> Iterator[bool]:
+        if not self.acquire(user_id):
+            yield False
+            return
         try:
             yield True
         finally:
-            self._total -= 1
-            remaining = self._by_user[user_id] - 1
-            if remaining:
-                self._by_user[user_id] = remaining
-            else:
-                del self._by_user[user_id]
+            self.release(user_id)
 
 
 class RunLogResponse(StreamingResponse):

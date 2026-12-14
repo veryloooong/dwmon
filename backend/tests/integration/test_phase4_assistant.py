@@ -764,3 +764,43 @@ async def test_admin_can_delete_provider_settings_and_disable_chat(
     second = await api_client.delete(SETTINGS, headers=headers)
     assert second.status_code == 204
 
+
+async def test_chat_enforces_concurrent_stream_cap(api_client, api_app, configure_assistant, provider):
+    from uuid import UUID
+
+    from app.api.run_logs import RunLogStreamLimiter
+
+    headers = await configure_assistant()
+    uid = UUID((await api_client.get("/api/v1/auth/me", headers=headers)).json()["id"])
+    limiter = RunLogStreamLimiter(max_per_user=1, max_total=2)
+    api_app.state.assistant_stream_limiter = limiter
+
+    with limiter.slot(uid) as acquired:
+        assert acquired is True
+        blocked = await chat(api_client, headers, "Should be rejected while another stream is open.")
+        assert blocked.status_code == 429
+        assert not provider[0]
+
+    provider[1].append(completion({"content": "Allowed after release."}, "stop"))
+    ok = await chat(api_client, headers, "Now slot is free.")
+    assert read_events(ok) == [("delta", {"text": "Allowed after release."}), ("done", {})]
+
+
+async def test_chat_enforces_durable_daily_token_budget(api_client, api_app, configure_assistant, provider):
+    headers = await configure_assistant()
+    api_app.state.settings.assistant_daily_token_budget = 100
+
+    long_reply = "A" * 600
+    provider[1].append(completion({"content": long_reply}, "stop"))
+    first = await chat(api_client, headers, "Spend the synthetic daily token budget.")
+    assert read_events(first)[-1][0] == "done"
+
+    audit = (await api_client.get("/api/v1/audit", headers=headers)).json()["items"]
+    usage_event = next(e for e in audit if e["action"] == "assistant.usage")
+    assert usage_event["diff"]["tokens"] > 100
+
+    second = await chat(api_client, headers, "Over daily budget.")
+    assert second.status_code == 429
+    assert len(provider[0]) == 1
+
+

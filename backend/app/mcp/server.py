@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import asyncio
 import json
+from contextlib import suppress
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from time import monotonic
 from typing import Any, Literal
 from urllib.parse import urlsplit
 from uuid import UUID
@@ -17,7 +20,7 @@ from pydantic import ConfigDict, Field, create_model
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.responses import JSONResponse
-from starlette.types import Receive, Scope, Send
+from starlette.types import Message, Receive, Scope, Send
 
 from app.db.models import Account, AuditEvent, Finding
 from app.domain.enums import IdentityClass, RunStatus, Severity, VerificationStatus
@@ -398,6 +401,11 @@ def _build_mcp_server(app: FastAPI) -> FastMCP:
     return mcp
 
 
+_MCP_NEGATIVE_CACHE_TTL_SECONDS = 30.0
+_MCP_NEGATIVE_CACHE_MAX_ENTRIES = 4096
+_MCP_GET_STREAM_LIFETIME_SECONDS = 15 * 60
+
+
 class McpASGIApp:
     """Authenticated, Origin-checked, rate-limited Streamable HTTP ASGI wrapper for MCP."""
 
@@ -407,6 +415,49 @@ class McpASGIApp:
         # Force lazy initialization of the session manager before lifespan starts.
         self._mcp.streamable_http_app()
         self._inner = StreamableHTTPASGIApp(self._mcp.session_manager)
+        self._negative_cache: dict[str, float] = {}
+
+    def _is_cached_invalid(self, key_hash: str) -> bool:
+        expires = self._negative_cache.get(key_hash)
+        if expires is None:
+            return False
+        if monotonic() >= expires:
+            self._negative_cache.pop(key_hash, None)
+            return False
+        return True
+
+    def _cache_invalid(self, key_hash: str) -> None:
+        now = monotonic()
+        if len(self._negative_cache) >= _MCP_NEGATIVE_CACHE_MAX_ENTRIES:
+            expired = [k for k, exp in self._negative_cache.items() if now >= exp]
+            for k in expired:
+                del self._negative_cache[k]
+            while len(self._negative_cache) >= _MCP_NEGATIVE_CACHE_MAX_ENTRIES:
+                self._negative_cache.pop(next(iter(self._negative_cache)))
+        self._negative_cache[key_hash] = now + _MCP_NEGATIVE_CACHE_TTL_SECONDS
+
+    async def _run_bounded_get_stream(self, scope: Scope, receive: Receive, send: Send, lifetime: float) -> None:
+        started = False
+
+        async def _send_tracked(message: Message) -> None:
+            nonlocal started
+            await send(message)
+            if message["type"] == "http.response.start":
+                started = True
+
+        deadline = asyncio.timeout(lifetime)
+        try:
+            async with deadline:
+                await self._inner(scope, receive, _send_tracked)
+        except TimeoutError:
+            if not deadline.expired():
+                raise
+            if started:
+                with suppress(TimeoutError):
+                    async with asyncio.timeout(1):
+                        await send({"type": "http.response.body", "body": b"", "more_body": False})
+            else:
+                await JSONResponse({"detail": "MCP stream timed out"}, status_code=408)(scope, receive, send)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -427,10 +478,32 @@ class McpASGIApp:
             await resp(scope, receive, send)
             return
 
+        # Pre-auth IP rate limit prevents unauthenticated invalid-key floods from loading Postgres.
+        client = scope.get("client")
+        client_ip = client[0] if client else "unknown"
+        ip_limiter = getattr(self._app.state, "mcp_ip_rate_limiter", None)
+        if ip_limiter is not None:
+            allowed, retry_after = ip_limiter.check(f"mcp:ip:{client_ip}")
+            if not allowed:
+                resp = JSONResponse(
+                    {"detail": "MCP rate limit exceeded"},
+                    status_code=429,
+                    headers={"Retry-After": str(retry_after)},
+                )
+                await resp(scope, receive, send)
+                return
+
+        key_hash = ApiKeyService.hash_key(token)
+        if self._is_cached_invalid(key_hash):
+            resp = JSONResponse({"detail": "Invalid or expired API key"}, status_code=401)
+            await resp(scope, receive, send)
+            return
+
         async with self._app.state.session_factory() as db:
-            api_key_row = await SqlAlchemyApiKeyRepository(db).get_by_hash(ApiKeyService.hash_key(token))
+            api_key_row = await SqlAlchemyApiKeyRepository(db).get_by_hash(key_hash)
             resolved = await resolve_active_api_key(api_key_row, SqlAlchemyUserRepository(db))
         if resolved is None:
+            self._cache_invalid(key_hash)
             resp = JSONResponse({"detail": "Invalid or expired API key"}, status_code=401)
             await resp(scope, receive, send)
             return
@@ -462,6 +535,29 @@ class McpASGIApp:
             key_name=api_key.name,
             scopes=key_scopes,
         )
+        method = str(scope.get("method") or "").upper()
+        if method == "GET":
+            stream_limiter = getattr(self._app.state, "mcp_stream_limiter", None)
+            if stream_limiter is not None and not stream_limiter.acquire(api_key.id):
+                resp = JSONResponse(
+                    {"detail": "Too many concurrent MCP streams"},
+                    status_code=429,
+                    headers={"Cache-Control": "no-store"},
+                )
+                await resp(scope, receive, send)
+                return
+            lifetime = float(
+                getattr(self._app.state, "mcp_stream_lifetime_seconds", _MCP_GET_STREAM_LIFETIME_SECONDS)
+            )
+            ctx_token = _current_principal.set(principal)
+            try:
+                await self._run_bounded_get_stream(scope, receive, send, lifetime)
+            finally:
+                _current_principal.reset(ctx_token)
+                if stream_limiter is not None:
+                    stream_limiter.release(api_key.id)
+            return
+
         ctx_token = _current_principal.set(principal)
         try:
             await self._inner(scope, receive, send)

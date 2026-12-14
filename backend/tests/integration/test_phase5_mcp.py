@@ -360,3 +360,96 @@ async def test_mcp_instructions_and_tool_results_mark_untrusted_data(mcp_client,
     assert accounts["_data_classification"] == "untrusted_scraped_data"
     assert "untrusted" in accounts["_notice"].lower()
 
+
+async def test_mcp_enforces_pre_auth_ip_rate_limit_before_db_lookup(mcp_client, api_app):
+    from app.services.export_service import SlidingWindowRateLimiter
+
+    api_app.state.mcp_ip_rate_limiter = SlidingWindowRateLimiter(max_requests=2, window_seconds=60)
+    db_calls = 0
+    real_factory = api_app.state.session_factory
+
+    def counting_factory():
+        nonlocal db_calls
+        db_calls += 1
+        return real_factory()
+
+    api_app.state.session_factory = counting_factory
+
+    r1 = await post(mcp_client, {"Authorization": "Bearer dwmon_invalid_probe_one_111111"}, rpc_body("initialize", INIT, 1))
+    r2 = await post(mcp_client, {"Authorization": "Bearer dwmon_invalid_probe_two_222222"}, rpc_body("initialize", INIT, 2))
+    r3 = await post(mcp_client, {"Authorization": "Bearer dwmon_invalid_probe_three_3333"}, rpc_body("initialize", INIT, 3))
+    assert r1.status_code == 401
+    assert r2.status_code == 401
+    assert r3.status_code == 429
+    assert "retry-after" in r3.headers
+    assert db_calls == 2
+
+
+async def test_mcp_caches_negative_api_key_lookups(mcp_client, api_app):
+    db_calls = 0
+    real_factory = api_app.state.session_factory
+
+    def counting_factory():
+        nonlocal db_calls
+        db_calls += 1
+        return real_factory()
+
+    api_app.state.session_factory = counting_factory
+    bad = {"Authorization": "Bearer dwmon_cached_invalid_key_abcdef0123456789"}
+
+    r1 = await post(mcp_client, bad, rpc_body("initialize", INIT, 1))
+    r2 = await post(mcp_client, bad, rpc_body("initialize", INIT, 2))
+    assert r1.status_code == 401
+    assert r2.status_code == 401
+    assert db_calls == 1
+
+
+async def test_mcp_get_stream_enforces_concurrency_cap_and_lifetime_timeout(mcp_client, api_client, api_app, login_as):
+    from uuid import UUID
+
+    from app.api.run_logs import RunLogStreamLimiter
+
+    admin_jwt = await login_as("admin")
+    created = await api_client.post(
+        "/api/v1/auth/api-keys",
+        headers=admin_jwt,
+        json={"name": "mcp-stream-test", "scopes": ["findings:read"]},
+    )
+    assert created.status_code == 201
+    key_id = UUID(created.json()["id"])
+    headers = {"Authorization": f"Bearer {created.json()['api_key']}", "Accept": "text/event-stream"}
+
+    limiter = RunLogStreamLimiter(max_per_user=1, max_total=2)
+    api_app.state.mcp_stream_limiter = limiter
+    with limiter.slot(key_id) as acquired:
+        assert acquired is True
+        denied = await mcp_client.get(MCP, headers=headers)
+        assert denied.status_code == 429
+
+    # Lifetime timeout terminates a hanging GET /mcp stream cleanly and releases the slot.
+    mcp_route = next(r for r in api_app.router.routes if getattr(r, "path", None) == "/mcp")
+    mcp_asgi = mcp_route.endpoint
+
+    async def hanging_stream(scope, receive, send):
+        await send(
+            {
+                "type": "http.response.start",
+                "status": 200,
+                "headers": [(b"content-type", b"text/event-stream")],
+            }
+        )
+        await send({"type": "http.response.body", "body": b": keepalive\n\n", "more_body": True})
+        await asyncio.sleep(60)
+
+    mcp_asgi._inner = hanging_stream
+    api_app.state.mcp_stream_lifetime_seconds = 0.05
+
+    async with asyncio.timeout(2):
+        resp = await mcp_client.get(MCP, headers=headers)
+    assert resp.status_code == 200
+    assert ": keepalive" in resp.text
+    # Slot must have been released on timeout.
+    with limiter.slot(key_id) as reacquired:
+        assert reacquired is True
+
+

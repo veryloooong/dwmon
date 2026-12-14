@@ -128,6 +128,10 @@ def context(history: list[dict], revision: UUID, message: str) -> list[dict]:
     return [{"role": "system", "content": SYSTEM}, *previous[-5:], {"role": "user", "content": message}]
 
 
+def _estimate_tokens(chars: int) -> int:
+    return max(1, (chars + 3) // 4) if chars > 0 else 0
+
+
 async def complete(
     endpoint_url: str,
     model: str,
@@ -137,80 +141,114 @@ async def complete(
     invoke: Callable[[str, dict], Awaitable[dict]],
     *,
     max_tokens: int = 2048,
+    max_total_tokens: int = 4096,
+    usage_sink: dict[str, int] | None = None,
 ) -> AsyncIterator[tuple[str, dict]]:
     tools = [
         {"type": "function", "function": {"name": name, "parameters": schema.model_json_schema()}}
         for name, schema in TOOLS.items()
         if admin or schema is not AssistantDraft
     ]
-    async with make_pinned_async_client() as http:
-        client = AsyncOpenAI(api_key=key, base_url=endpoint_url, http_client=http, max_retries=0, timeout=25)
-        pending = ""
-        size = 0
-        for _ in range(5):
-            stream = await client.post(
-                endpoint_url,
-                body={"model": model, "messages": messages, "tools": tools, "stream": True, "max_tokens": max_tokens},
-                cast_to=ChatCompletion,
-                options={"security": {"bearer_auth": True}},
-                stream=True,
-                stream_cls=AsyncStream[ChatCompletionChunk],
-            )
-            calls = {}
-            finished = None
-            async with stream:
-                async for chunk in stream:
-                    if not chunk.choices:
-                        continue
-                    choice = chunk.choices[0]
-                    finished = choice.finish_reason or finished
-                    delta = choice.delta
-                    size += len(delta.model_dump_json(exclude_none=True))
-                    if size > 131072:
-                        raise ValueError("Response limit")
-                    if delta.content:
-                        pending += delta.content
-                        if key in pending:
-                            raise ValueError("Unsafe provider output")
-                        # Keep only a possible key prefix across SSE frames.
-                        keep = min(len(key) - 1, len(pending))
-                        while keep and not key.startswith(pending[-keep:]):
-                            keep -= 1
-                        if len(pending) > keep:
-                            yield "delta", {"text": pending[: len(pending) - keep]}
-                            pending = pending[len(pending) - keep :]
-                    for part in delta.tool_calls or ():
-                        if part.index not in range(4):
-                            raise ValueError("Tool limit")
-                        call = calls.setdefault(
-                            part.index,
-                            {"id": "", "type": "function", "function": {"name": "", "arguments": ""}},
-                        )
-                        call["id"] += part.id or ""
-                        if part.function:
-                            call["function"]["name"] += part.function.name or ""
-                            call["function"]["arguments"] += part.function.arguments or ""
-            if not calls:
-                if finished != "stop":
-                    raise ValueError("Incomplete answer")
-                if pending:
-                    yield "delta", {"text": pending}
-                return
-            messages.append({"role": "assistant", "tool_calls": list(calls.values())})
-            for call in calls.values():
-                fn = call["function"]
-                name = fn["name"]
-                if name == "list_findings":
-                    name = "query_findings"
-                if name not in TOOLS or (name == "draft_source_config" and not admin):
-                    raise ValueError("Tool unavailable")
-                if key in fn["arguments"] or len(fn["arguments"]) > 8192:
-                    raise ValueError("Invalid tool arguments")
-                args = TOOLS[name].model_validate_json(fn["arguments"]).model_dump()
-                result = await invoke(name, args)
-                if name == "draft_source_config":
-                    yield "source_draft", args
-                messages.append(
-                    {"role": "tool", "tool_call_id": call["id"], "content": json.dumps(result, default=str)}
+    reported_tokens = 0
+    estimated_tokens = 0
+    output_tokens_used = 0
+    try:
+        async with make_pinned_async_client() as http:
+            client = AsyncOpenAI(api_key=key, base_url=endpoint_url, http_client=http, max_retries=0, timeout=25)
+            pending = ""
+            size = 0
+            for _ in range(5):
+                remaining_output = max_total_tokens - output_tokens_used
+                if remaining_output <= 0:
+                    raise ValueError("Token budget exceeded")
+                round_max_tokens = min(max_tokens, remaining_output)
+                prompt_chars = sum(len(json.dumps(m, default=str)) for m in messages)
+                estimated_tokens += _estimate_tokens(prompt_chars)
+                round_out_chars = 0
+                stream = await client.post(
+                    endpoint_url,
+                    body={
+                        "model": model,
+                        "messages": messages,
+                        "tools": tools,
+                        "stream": True,
+                        "max_tokens": round_max_tokens,
+                    },
+                    cast_to=ChatCompletion,
+                    options={"security": {"bearer_auth": True}},
+                    stream=True,
+                    stream_cls=AsyncStream[ChatCompletionChunk],
                 )
-        raise ValueError("Round limit")
+                calls = {}
+                finished = None
+                round_reported = 0
+                async with stream:
+                    async for chunk in stream:
+                        usage = getattr(chunk, "usage", None)
+                        if usage is not None and isinstance(getattr(usage, "total_tokens", None), int):
+                            round_reported = max(round_reported, int(usage.total_tokens))
+                        if not chunk.choices:
+                            continue
+                        choice = chunk.choices[0]
+                        finished = choice.finish_reason or finished
+                        delta = choice.delta
+                        size += len(delta.model_dump_json(exclude_none=True))
+                        if size > 131072:
+                            raise ValueError("Response limit")
+                        if delta.content:
+                            round_out_chars += len(delta.content)
+                            pending += delta.content
+                            if key in pending:
+                                raise ValueError("Unsafe provider output")
+                            # Keep only a possible key prefix across SSE frames.
+                            keep = min(len(key) - 1, len(pending))
+                            while keep and not key.startswith(pending[-keep:]):
+                                keep -= 1
+                            if len(pending) > keep:
+                                yield "delta", {"text": pending[: len(pending) - keep]}
+                                pending = pending[len(pending) - keep :]
+                        for part in delta.tool_calls or ():
+                            if part.index not in range(4):
+                                raise ValueError("Tool limit")
+                            call = calls.setdefault(
+                                part.index,
+                                {"id": "", "type": "function", "function": {"name": "", "arguments": ""}},
+                            )
+                            call["id"] += part.id or ""
+                            if part.function:
+                                name_part = part.function.name or ""
+                                args_part = part.function.arguments or ""
+                                round_out_chars += len(name_part) + len(args_part)
+                                call["function"]["name"] += name_part
+                                call["function"]["arguments"] += args_part
+                round_out_est = _estimate_tokens(round_out_chars)
+                output_tokens_used += round_out_est
+                estimated_tokens += round_out_est
+                reported_tokens += round_reported
+                if not calls:
+                    if finished != "stop":
+                        raise ValueError("Incomplete answer")
+                    if pending:
+                        yield "delta", {"text": pending}
+                    return
+                messages.append({"role": "assistant", "tool_calls": list(calls.values())})
+                for call in calls.values():
+                    fn = call["function"]
+                    name = fn["name"]
+                    if name == "list_findings":
+                        name = "query_findings"
+                    if name not in TOOLS or (name == "draft_source_config" and not admin):
+                        raise ValueError("Tool unavailable")
+                    if key in fn["arguments"] or len(fn["arguments"]) > 8192:
+                        raise ValueError("Invalid tool arguments")
+                    args = TOOLS[name].model_validate_json(fn["arguments"]).model_dump()
+                    result = await invoke(name, args)
+                    if name == "draft_source_config":
+                        yield "source_draft", args
+                    messages.append(
+                        {"role": "tool", "tool_call_id": call["id"], "content": json.dumps(result, default=str)}
+                    )
+            raise ValueError("Round limit")
+    finally:
+        if usage_sink is not None:
+            usage_sink["tokens"] = max(reported_tokens, estimated_tokens)

@@ -122,16 +122,22 @@ def create_app(
     app.state.redis_client = redis_client
     app.state.login_rate_limiter = LoginRateLimiter(redis_client)
     app.state.run_log_stream_limiter = RunLogStreamLimiter()
+    app.state.assistant_stream_limiter = RunLogStreamLimiter(max_per_user=2, max_total=8)
     app.state.cipher = FernetPasswordCipher(cfg.resolved_encryption_key())
     app.state.jwt_provider = JwtTokenProvider(cfg.resolved_jwt_secret(), expire_minutes=cfg.jwt_expire_minutes)
     app.state.export_rate_limiter = SlidingWindowRateLimiter(
         max_requests=cfg.export_rate_limit_per_minute,
         window_seconds=60,
     )
+    app.state.mcp_ip_rate_limiter = SlidingWindowRateLimiter(
+        max_requests=120,
+        window_seconds=60,
+    )
     app.state.mcp_rate_limiter = SlidingWindowRateLimiter(
         max_requests=60,
         window_seconds=60,
     )
+    app.state.mcp_stream_limiter = RunLogStreamLimiter(max_per_user=2, max_total=8)
     app.state.collector_registry = build_default_registry(cfg, session_factory)
     app.state.telegram_session_manager = tg_manager
     app.state.active_manual_runs = {}

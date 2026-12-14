@@ -382,7 +382,23 @@ class Conversations:
     async def lock(self) -> None:
         await self.session.execute(select(User.id).where(User.id == self.user_id).with_for_update())
 
-    async def admit(self, action: str) -> bool:
+    async def tokens_used_24h(self) -> int:
+        rows = (
+            await self.session.execute(
+                select(AuditEvent.diff).where(
+                    AuditEvent.target_id == self.user_id,
+                    AuditEvent.action == "assistant.usage",
+                    AuditEvent.created_at >= datetime.now(UTC) - timedelta(hours=24),
+                )
+            )
+        ).scalars().all()
+        total = 0
+        for diff in rows:
+            if isinstance(diff, dict) and isinstance(diff.get("tokens"), int):
+                total += max(0, diff["tokens"])
+        return total
+
+    async def admit(self, action: str, *, daily_token_budget: int | None = None) -> bool:
         await self.lock()
         count = await self.session.scalar(
             select(func.count(AuditEvent.id)).where(
@@ -391,4 +407,8 @@ class Conversations:
                 AuditEvent.created_at >= datetime.now(UTC) - timedelta(minutes=1),
             )
         )
-        return (count or 0) < 10
+        if (count or 0) >= 10:
+            return False
+        if daily_token_budget is not None and await self.tokens_used_24h() >= daily_token_budget:
+            return False
+        return True

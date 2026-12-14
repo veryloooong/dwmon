@@ -1,6 +1,8 @@
 import asyncio
 import json
 import re
+from collections.abc import AsyncGenerator
+from contextlib import aclosing, suppress
 from enum import Enum
 from time import monotonic
 from typing import Annotated, Any, Literal
@@ -11,9 +13,11 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.types import Receive, Scope, Send
 
 from app.api.deps import get_active_jwt_user, get_session, require_roles
 from app.api.pipeline_routers import SourceCreateRequest, _validate_collector_config, _validate_collector_keys
+from app.api.run_logs import RunLogStreamLimiter
 from app.collectors.base import CollectionScope
 from app.db.models import AssistantSettings, AuditEvent, User
 from app.domain.enums import Role
@@ -213,10 +217,43 @@ def validate_draft(draft: AssistantDraft) -> None:
         raise HTTPException(422, "Invalid source draft") from None
 
 
-async def admit(request: Request, session: AsyncSession, user: User, action: str, **diff) -> Conversations:
+class _BoundedChatStreamResponse(StreamingResponse):
+    def __init__(
+        self,
+        events: AsyncGenerator[str, None],
+        limiter: RunLogStreamLimiter | None,
+        user_id: UUID,
+    ) -> None:
+        super().__init__(
+            events,
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+        )
+        self._events = events
+        self._limiter = limiter
+        self._user_id = user_id
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            async with aclosing(self._events):
+                await super().__call__(scope, receive, send)
+        finally:
+            if self._limiter is not None:
+                self._limiter.release(self._user_id)
+
+
+async def admit(
+    request: Request,
+    session: AsyncSession,
+    user: User,
+    action: str,
+    *,
+    daily_token_budget: int | None = None,
+    **diff,
+) -> Conversations:
     store = Conversations(session, request.app.state.cipher, user.id)
-    if not await store.admit(f"assistant.{action}"):
-        raise HTTPException(429, "Assistant rate limit reached")
+    if not await store.admit(f"assistant.{action}", daily_token_budget=daily_token_budget):
+        raise HTTPException(429, "Assistant rate limit or daily token budget reached")
     audit(session, user, action, **diff)
     await session.commit()
     return store
@@ -288,10 +325,30 @@ async def chat(body: Question, request: Request, session: Session, user: Member)
         body.message,
     ):
         raise HTTPException(422, "Remove credentials before sending a message")
-    provider_host = _provider_host(cfg.endpoint_url)
-    store = await admit(request, session, user, "chat", provider_host=provider_host, model=cfg.model)
-    messages = context(await store.load(), cfg.revision, body.message)
-    await session.commit()
+
+    stream_limiter: RunLogStreamLimiter | None = getattr(state, "assistant_stream_limiter", None)
+    if stream_limiter is not None and not stream_limiter.acquire(user.id):
+        raise HTTPException(429, "Too many concurrent assistant chats")
+
+    try:
+        provider_host = _provider_host(cfg.endpoint_url)
+        daily_budget = getattr(getattr(state, "settings", None), "assistant_daily_token_budget", 100_000)
+        store = await admit(
+            request,
+            session,
+            user,
+            "chat",
+            daily_token_budget=daily_budget,
+            provider_host=provider_host,
+            model=cfg.model,
+        )
+        messages = context(await store.load(), cfg.revision, body.message)
+        await session.commit()
+    except BaseException:
+        if stream_limiter is not None:
+            stream_limiter.release(user.id)
+        raise
+
     claims = request.state.jwt_claims
 
     async def authorize(db):
@@ -322,12 +379,19 @@ async def chat(body: Question, request: Request, session: Session, user: Member)
             return result
 
     async def events():
+        usage_sink: dict[str, int] = {"tokens": 0}
         try:
             async with asyncio.timeout(90):
                 reply = []
                 check_at = 0
                 async for event, data in complete(
-                    cfg.endpoint_url, cfg.model, key, messages, user.role == Role.ADMIN, invoke
+                    cfg.endpoint_url,
+                    cfg.model,
+                    key,
+                    messages,
+                    user.role == Role.ADMIN,
+                    invoke,
+                    usage_sink=usage_sink,
                 ):
                     if monotonic() >= check_at:
                         async with state.session_factory() as db:
@@ -345,9 +409,18 @@ async def chat(body: Question, request: Request, session: Session, user: Member)
             yield "event: done\ndata: {}\n\n"
         except Exception:
             yield 'event: error\ndata: {"message":"Assistant request failed"}\n\n'
+        finally:
+            if usage_sink["tokens"] > 0:
+                with suppress(Exception):
+                    async with state.session_factory() as db:
+                        audit(
+                            db,
+                            user,
+                            "usage",
+                            tokens=usage_sink["tokens"],
+                            provider_host=provider_host,
+                            model=cfg.model,
+                        )
+                        await db.commit()
 
-    return StreamingResponse(
-        events(),
-        media_type="text/event-stream",
-        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
-    )
+    return _BoundedChatStreamResponse(events(), limiter=stream_limiter, user_id=user.id)
