@@ -1,17 +1,17 @@
 # Installation Guide
 
-This guide covers deploying `dwmon` with Docker Compose, initializing PostgreSQL, bootstrapping the first admin account, and configuring optional integrations (Telegram, scripted collector cookies, SIEM outputs, BYOK AI assistant, and MCP clients).
+Follow these steps to bring up a working `dwmon` instance on Docker Compose with PostgreSQL, Redis, workers, and optional Telegram, SIEM, AI assistant, and MCP integrations.
 
 ## Prerequisites
 
 - Linux host with Docker Engine and Docker Compose v2 (`docker compose version`)
-- `openssl` and Python 3 (for generating secrets)
+- `openssl` and Python 3 for generating secrets
 - Disk-backed storage for `./data/` (archive extraction scratch space should never sit on RAM-backed `/tmp`)
-- Optional: Telegram API credentials (`TG_API_ID`, `TG_API_HASH` from `https://my.telegram.org`) if you plan to run `telegram_channel` collectors
+- Telegram API credentials (`TG_API_ID`, `TG_API_HASH` from `https://my.telegram.org`) if you want `telegram_channel` collectors
 
-## 1. Clone and prepare runtime directories
+## 1. Clone and create runtime directories
 
-Runtime data, secrets, database files, artifacts, and Telegram sessions live on the host outside Git (all ignored by `.gitignore`):
+Database files, artifacts, cookies, and Telegram sessions stay on the host outside Git (all ignored by `.gitignore`):
 
 ```bash
 git clone <repository-url> dwmon
@@ -21,18 +21,18 @@ mkdir -p data/postgres data/redis data/artifacts data/scratch data/script-broker
 chmod 700 data/artifacts secrets sessions
 ```
 
-If you plan to run the `script-broker` service with read-only cookies, `./secrets` is mounted into `api` (read-write) and `script-broker` (read-only).
+`docker-compose.yml` mounts `./secrets` read-write into `api` and read-only into `script-broker` for scripted collector cookies.
 
 ## 2. Configure `.env`
 
-Copy `.env.example` and lock down permissions before editing:
+Copy `.env.example` and restrict permissions before editing:
 
 ```bash
 cp .env.example .env
 chmod 600 .env
 ```
 
-Generate the required cryptographic secrets:
+Generate the required secrets:
 
 ```bash
 # 32-byte URL-safe base64 Fernet key (DWMON_ENCRYPTION_KEY)
@@ -45,7 +45,7 @@ openssl rand -hex 32
 openssl rand -hex 24
 ```
 
-Edit `.env` and fill in at minimum:
+Set at least these values in `.env`:
 
 ```ini
 POSTGRES_USER=dwmon
@@ -59,7 +59,7 @@ DWMON_ENCRYPTION_KEY=<generated-fernet-key>
 DWMON_JWT_SECRET=<generated-jwt-secret>
 ```
 
-Optional settings in `.env`:
+Optional `.env` settings:
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
@@ -79,17 +79,17 @@ docker compose up -d --build
 docker compose ps
 ```
 
-Verify that `postgres` and `redis` report `healthy` and `api`, `ui`, `scheduler`, `worker`, `script-broker`, and `script-sandbox` are `Up`.
+Check that `postgres` and `redis` are `healthy` and `api`, `ui`, `scheduler`, `worker`, `script-broker`, and `script-sandbox` are `Up`.
 
 ## 4. Run database migrations
 
-Apply all Alembic migrations before first login (and after any upgrade that adds a migration under `backend/alembic/versions/`):
+Run Alembic migrations before signing in (and after any pull that adds files under `backend/alembic/versions/`):
 
 ```bash
 docker compose exec api uv run alembic upgrade head
 ```
 
-Confirm the health endpoint responds:
+Check the health endpoint:
 
 ```bash
 curl -fsS http://127.0.0.1:8000/api/v1/health
@@ -98,56 +98,56 @@ curl -fsS http://127.0.0.1:8000/api/v1/health
 
 ## 5. Create the initial admin account
 
-Admin creation and admin password resets are restricted to the host CLI:
+Create admin accounts and reset admin passwords from the host CLI:
 
 ```bash
 docker compose exec -it api uv run dwmon create-admin --username admin --role admin
 ```
 
-Enter a password of at least 8 characters when prompted. To reset any user's password later (and revoke their active JWT sessions):
+Enter a password of at least 8 characters when prompted. To reset a user's password later and revoke their active JWT sessions:
 
 ```bash
 docker compose exec -it api uv run dwmon reset-password --username admin
 ```
 
-## 6. First-login configuration in the UI
+## 6. First-login setup in the UI
 
-Open `http://<host>:3000` (put a TLS-terminating reverse proxy in front of port `3000` for production use, and restrict port `8000` to localhost or internal networks):
+Open `http://<host>:3000`. In production, put a TLS-terminating reverse proxy in front of port `3000` and keep port `8000` restricted to localhost or internal networks.
 
-1. **Monitored scope (`Settings`):** Replace the default sample domains under **Company domains** with your authorized domains, add any false-positive regexes under **Exclusion patterns**, and adjust artifact retention (`max MB` and `days`).
-2. **SIEM outputs (`Settings`):** Toggle Redis Streams publishing or configure an HTTPS webhook endpoint (`dwmon`, `ECS`, or `OCSF` schema).
-3. **Additional users (`Users`):** Admins can create `analyst` and `read_only` users in the UI. Additional `admin` accounts must be created via `dwmon create-admin`.
+1. In **Settings**, replace the sample entries under **Company domains** with your authorized domains, add any false-positive regexes under **Exclusion patterns**, and set artifact retention (`max MB` and `days`).
+2. Still in **Settings**, toggle Redis Streams publishing or add an HTTPS SIEM webhook (`dwmon`, `ECS`, or `OCSF` schema).
+3. In **Users**, add `analyst` or `read_only` accounts for your team.
 
 ## 7. Optional integrations
 
 ### Telegram sessions (multi-account pool)
 
-1. Set `TG_API_ID` and `TG_API_HASH` in `.env` and recreate `api` and `worker`:
+1. Add `TG_API_ID` and `TG_API_HASH` to `.env`, then recreate `api` and `worker`:
    ```bash
    docker compose up -d api worker
    ```
-2. In the UI, go to **Settings -> Telegram Sessions -> Add session**.
-3. Enter a session slug (for example `tg` or `tg-sim2`), your E.164 phone number, the OTP code, and optional 2FA password. Sessions are written atomically with mode `0600` to `./sessions/` and shared across workers via `fcntl.flock`.
-4. Under **Sources -> New source -> Telegram channel**, leave **Telegram session** on `Auto (any free session)` to pool across all signed-in sessions, or pin a specific session slug.
+2. Open **Settings -> Telegram Sessions -> Add session**.
+3. Enter a session slug (such as `tg` or `tg-sim2`), your E.164 phone number, the OTP code, and your 2FA password if enabled. `dwmon` writes each session atomically with mode `0600` under `./sessions/` and serializes worker access with `fcntl.flock`.
+4. When creating a `Telegram channel` source under **Sources**, leave **Telegram session** on `Auto (any free session)` to pull from the pool, or pin a specific session slug.
 
 ### Scripted collector cookies
 
-For approved scripted collectors that require a read-only authenticated site cookie, admins can add or remove per-host cookies under **Settings -> Scripted Collector Cookies**. Cookie values are write-only in the UI and hot-reloaded by `script-broker` on each run.
+For approved scripted collectors that need a read-only site cookie, add or remove per-host cookies under **Settings -> Scripted Collector Cookies**. Values are write-only in the UI, and `script-broker` reloads them on each run.
 
 ### BYOK AI assistant
 
-1. Go to **Settings -> AI assistant provider**.
+1. Open **Settings -> AI assistant provider**.
 2. Enter the full public HTTPS Chat Completions URL (for example `https://api.openai.com/v1/chat/completions`), the model name, and your API key.
-3. Click **Test connection** to verify streaming works, then **Save provider**. Keys are stored Fernet-encrypted and never echoed back.
-4. Click the chat icon in the top bar to open the Assistant drawer (`Admin` and `Analyst` roles).
+3. Click **Test connection** to verify streaming works, then **Save provider**. `dwmon` encrypts the key with Fernet and never returns it in API responses.
+4. Use the chat icon in the top bar to open the Assistant drawer (`Admin` and `Analyst` roles).
 
 ### MCP server (`/mcp`)
 
-`dwmon` exposes a read-only stateless Streamable HTTP MCP server (`2025-11-25`) at both `http://<host>:3000/mcp` (via Nginx) and `http://<host>:8000/mcp`:
+`dwmon` serves a read-only stateless Streamable HTTP MCP endpoint (`2025-11-25`) at `http://<host>:3000/mcp` (through Nginx) and `http://<host>:8000/mcp`:
 
-1. Go to **Settings -> API Keys -> New API key**.
-2. Select `findings:read` (grants all 9 read-only MCP tools) and/or `accounts:read` (grants `list_accounts` only). Copy the `dwmon_...` token once.
-3. Configure your MCP client with the endpoint URL and bearer header:
+1. Open **Settings -> API Keys -> New API key**.
+2. Grant `findings:read` (all 9 read-only MCP tools) and/or `accounts:read` (`list_accounts` only), then copy the `dwmon_...` token once.
+3. Point your MCP client at `/mcp` with that bearer token:
 
 ```json
 {
@@ -163,33 +163,33 @@ For approved scripted collectors that require a read-only authenticated site coo
 }
 ```
 
-MCP connections require a `dwmon_` API key (browser JWTs are rejected), enforce same-host `Origin` checks for browser requests, rate-limit to 60 requests/minute per key, and log every tool call to **Audit log** (`mcp.tool`).
+Connections require a `dwmon_` API key; browser JWTs are rejected. Browser requests must match the request `Host` header, keys are limited to 60 requests per minute, and every tool call writes an `mcp.tool` entry to **Audit log**.
 
 ## 8. Legacy CSV migration (optional)
 
-To import a legacy 7-column CSV (`domain,username,password,date,source,validity,notes`), mount or copy the file into the `api` container and dry-run first:
+To import a legacy 7-column CSV (`domain,username,password,date,source,validity,notes`), mount or copy the file into `api` and dry-run it first:
 
 ```bash
 docker compose exec api uv run dwmon migrate-csv /path/to/leaked-credentials.csv --dry-run
 docker compose exec api uv run dwmon migrate-csv /path/to/leaked-credentials.csv
 ```
 
-## 9. Upgrades and zero-disruption worker rollouts
+## 9. Upgrades and worker rollouts
 
-After pulling new code:
+After pulling new commits:
 
 ```bash
 git pull
 docker compose exec api uv run alembic upgrade head
 ```
 
-Rebuild only the services affected by the update. When long-running Telegram jobs are active, update `api` and `ui` without restarting `worker`:
+Rebuild only the services that changed. If long-running Telegram jobs are active, update `api` and `ui` without touching `worker`:
 
 ```bash
 docker compose up -d --build --no-deps api ui
 ```
 
-Roll out `worker` and `scheduler` when no long-running jobs are in flight:
+Roll out `worker` and `scheduler` once active jobs finish:
 
 ```bash
 docker compose up -d --build --no-deps worker scheduler
@@ -197,21 +197,29 @@ docker compose up -d --build --no-deps worker scheduler
 
 ## 10. Backups
 
-Back up PostgreSQL and `.env` (specifically `DWMON_ENCRYPTION_KEY`, which is required to decrypt stored passwords, provider keys, chat history, and retained artifacts):
+Back up PostgreSQL alongside `.env`. `DWMON_ENCRYPTION_KEY` decrypts stored passwords, provider keys, chat history, and retained artifacts; if you lose it, you cannot recover encrypted fields.
 
 ```bash
 docker compose exec -T postgres pg_dump -U dwmon -Fc dwmon > dwmon-backup-$(date -u +%Y%m%d).dump
 chmod 600 dwmon-backup-*.dump
 ```
 
-If `DWMON_ENCRYPTION_KEY` is lost, encrypted fields cannot be recovered.
-
 ## Troubleshooting
 
-- **Subnet collision on startup:** If Docker reports an IP pool overlap for `172.30.253.0/29`, set `DWMON_UI_PROXY_SUBNET`, `DWMON_UI_PROXY_IP`, and `DWMON_API_PROXY_IP` in `.env` and run `docker compose up -d`.
-- **API exits immediately on startup:** Check `docker compose logs api`. Both `DWMON_ENCRYPTION_KEY` (valid Fernet key) and `DWMON_JWT_SECRET` (at least 32 bytes as hex) are validated fail-closed at startup.
-- **Re-scanning already-seen items for a source:** Open **Sources -> Edit** on the source and use the **Checkpoint -> Reset seen** button (optionally checking **Also reset last_run**). Active runs return `409 Conflict` until finished or cancelled.
-- **Inspecting service logs:**
-  ```bash
-  docker compose logs -f api worker scheduler
-  ```
+### Subnet collision on startup
+
+If Docker reports an IP pool overlap for `172.30.253.0/29`, set `DWMON_UI_PROXY_SUBNET`, `DWMON_UI_PROXY_IP`, and `DWMON_API_PROXY_IP` in `.env`, then run `docker compose up -d`.
+
+### API exits immediately on startup
+
+Run `docker compose logs api`. The API exits on startup if `DWMON_ENCRYPTION_KEY` is not a valid Fernet key or `DWMON_JWT_SECRET` is missing or shorter than 32 bytes as hex.
+
+### Re-scanning already-seen items for a source
+
+Open **Sources -> Edit** on the source and click **Checkpoint -> Reset seen** (check **Also reset last_run** to clear the catch-up window too). Active runs return `409 Conflict` until they finish or are cancelled.
+
+### Service logs
+
+```bash
+docker compose logs -f api worker scheduler
+```
