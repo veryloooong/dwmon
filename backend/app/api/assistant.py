@@ -250,7 +250,7 @@ async def chat(body: Question, request: Request, session: Session, user: Member)
                 validate_draft(AssistantDraft.model_validate(args))
                 result = {"preview": True}
             else:
-                result = await read_tool(SqlAlchemyAssistantReads(db), name, args)
+                result = await read_tool(SqlAlchemyAssistantReads(db, user.id), name, args)
             audit(db, user, "tool", tool=name)
             await db.commit()
             return result

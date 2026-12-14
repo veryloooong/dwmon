@@ -7,6 +7,7 @@ from openai import AsyncOpenAI, AsyncStream
 from openai.types.chat import ChatCompletion, ChatCompletionChunk
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.domain.enums import IdentityClass, RunStatus, Severity, VerificationStatus
 from app.repositories.assistant import AssistantReads
 from app.security.ssrf import make_pinned_async_client
 
@@ -22,15 +23,52 @@ class Arguments(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class SourceListQuery(Arguments):
+    enabled_only: bool = False
+    kind: str | None = Field(default=None, max_length=32)
+    limit: int = Field(default=25, strict=True, ge=1, le=50)
+
+
+class BreakdownQuery(Arguments):
+    since_hours: int | None = Field(default=None, strict=True, ge=1, le=24 * 365)
+
+
 class SourceQuery(Arguments):
     source_id: UUID | None = None
     limit: int = Field(default=10, strict=True, ge=1, le=25)
 
 
+class SourceRunsQuery(Arguments):
+    source_id: UUID | None = None
+    status: RunStatus | None = None
+    limit: int = Field(default=10, strict=True, ge=1, le=25)
+
+
+class RunStagesQuery(Arguments):
+    run_id: UUID
+
+
 class FindingQuery(Arguments):
     username: str | None = Field(None, max_length=320)
     domain: str | None = Field(None, max_length=255)
+    severity: Severity | None = None
+    verification_status: VerificationStatus | None = None
+    identity_class: IdentityClass | None = None
+    source_label: str | None = Field(None, max_length=128)
+    since_hours: int | None = Field(default=None, strict=True, ge=1, le=24 * 365)
     limit: int = Field(default=10, strict=True, ge=1, le=25)
+
+
+class AccountQuery(Arguments):
+    min_severity: Severity | None = None
+    identity_class: IdentityClass | None = None
+    limit: int = Field(default=10, strict=True, ge=1, le=25)
+
+
+class NotificationQuery(Arguments):
+    unread_only: bool = True
+    level: Literal["info", "warning", "error", "critical"] | None = None
+    limit: int = Field(default=15, strict=True, ge=1, le=25)
 
 
 class AssistantDraft(Arguments):
@@ -46,20 +84,35 @@ class AssistantDraft(Arguments):
 
 TOOLS = {
     "get_system_summary": Arguments,
+    "list_sources": SourceListQuery,
+    "get_findings_breakdown": BreakdownQuery,
     "query_findings": FindingQuery,
-    "get_source_runs": SourceQuery,
+    "get_top_accounts": AccountQuery,
+    "get_source_runs": SourceRunsQuery,
+    "get_run_stages": RunStagesQuery,
     "get_quota_status": SourceQuery,
+    "list_notifications": NotificationQuery,
     "draft_source_config": AssistantDraft,
 }
 
 
 async def read_tool(repo: AssistantReads, name: str, args: dict) -> dict:
+    if name == "list_sources":
+        return {"sources": await repo.sources(**args)}
+    if name == "get_findings_breakdown":
+        return await repo.findings_breakdown(**args)
     if name == "query_findings":
         return {"findings": await repo.findings(**args)}
+    if name == "get_top_accounts":
+        return {"accounts": await repo.top_accounts(**args)}
     if name == "get_source_runs":
         return {"runs": await repo.runs(**args)}
+    if name == "get_run_stages":
+        return {"stages": await repo.run_stages(**args)}
     if name == "get_quota_status":
         return {"quotas": await repo.quotas(**args)}
+    if name == "list_notifications":
+        return {"notifications": await repo.notifications(**args)}
     if name == "get_system_summary":
         return await repo.summary()
     raise ValueError("Unknown read tool")
