@@ -120,7 +120,7 @@ Reviewers found no SQL injection, XSS sink, XXE, SSTI, GraphQL issue or hardcode
 - [x] **D-16** — Revoking an approved collector script does not stop an in-flight run. Ignored at the owner's request.
 - [x] **D-17** — Telegram can re-download messages whose seen IDs fall out of the checkpoint. Ignored at the owner's request.
 - [x] **D-18** — Fixed. Telegram runs wait up to five minutes for a session lock. Source validation and dry runs retain the two-second limit. Run cancellation interrupts the wait.
-- [x] **D-19** — Fixed. Failed/timed-out `7z` extraction is isolated per message (emitting `WARN` `SKIP_EXTRACT_FAILED` without aborting the run), keeps the message retryable once (`extract_failures` cap = 2 attempts before marking seen to prevent channel poison-pilling), tolerates non-fatal `7z` `rc=1` warnings, and tries candidate passwords from captions, UTF-16 code/spoiler entities, adjacent/reply/album messages, pinned/bio text, and `config.archive_passwords`.
+- [x] **D-19** — Fixed. Failed/timed-out `7z` extraction is isolated per message (emitting `WARN` `SKIP_EXTRACT_FAILED` without aborting the run), keeps the message retryable once (`extract_failures` cap = 2 attempts before marking seen to prevent channel poison-pilling), tolerates non-fatal `7z` `rc=1` warnings, and tries candidate passwords from captions, UTF-16 code/spoiler entities, adjacent/reply/album messages, pinned/bio text, and `config.archive_passwords`. **Partially verified 2026-12-14 (E-13):** the isolation catches only `TelegramArchiveExtractionError` and `TimeoutError`; a ripgrep `RuntimeError` or the 300 s `subprocess.TimeoutExpired` still aborts the whole run.
 
 ### Low and informational
 
@@ -135,3 +135,46 @@ The [Phase 4 review](./delta/phase4-readiness.md) identified these prerequisites
 - Redact `source_url` and `legacy_metadata.extra_tokens` at runtime. Run-log redaction was removed (D-25).
 - Audit assistant actions, enforce durable limits on request rates, rounds and messages, and reuse D-11's API-key revalidation for assistant streams.
 - Add `openai` to `pyproject.toml` and update `safe_failure` to handle `openai` exceptions.
+
+## December 14 follow-up — Phase 4, Phase 5 and delta fix verification
+
+The [follow-up review](./final-report.md#december-14-follow-up--phase-4-phase-5-and-the-delta-fixes) covers `180e3fc..HEAD` (29 commits, 118 files, ~11.1k insertions). The December 11 baseline commit was rewritten and is now `180e3fc`.
+
+| Severity | New | Incomplete fix | Total |
+|---|---:|---:|---:|
+| Critical | 0 | 0 | 0 |
+| High | 0 | 0 | 0 |
+| Medium | 11 | 2 | 13 |
+| Low | 18 | 0 | 18 |
+| Informational | 6 | 0 | 6 |
+| **Total** | **35** | **2** | **37** |
+
+Reviewers found no plaintext, ciphertext, password hash, cookie, session value or key leaving through the assistant or the MCP server, and `reveal_password` is absent from both tool sets.
+
+### Fix verification
+
+D-10, D-11, D-12, D-13, D-14, D-15 and D-18 are complete, with the caveats listed in the [report](./final-report.md#verification-of-the-december-11-fixes). D-19 is partial (E-13). D-01 to D-09 showed no regression.
+
+### Medium
+
+- [ ] **E-01** — Assistant audit records capture neither the egress destination nor the disclosed data.
+- [ ] **E-02** — The chat credential filter is a label detector, and its `dwmon_` pattern cannot match a real key; an unlabelled password pasted into chat reaches the provider.
+- [ ] **E-03** — `/assistant/chat` has no token, cost or concurrency budget.
+- [ ] **E-04** — The provider key cannot be deleted and the assistant cannot be disabled.
+- [ ] **E-05** — `/mcp` resolves API keys before any rate limit applies.
+- [ ] **E-06** — `GET /mcp` opens unbounded streams with no cap and no server-side timeout.
+- [ ] **E-07** — Attacker-controlled strings reach the external model through MCP with no untrusted-data marking.
+- [ ] **E-08** — The Telegram multi-password loop multiplies per-archive work about sixteen times with no default run budget.
+- [ ] **E-09** — Retained failed archives have no per-run or per-source cap.
+- [ ] **E-10** — Plaintext credential exports are served without `Cache-Control: no-store`.
+- [ ] **E-11** — An unguarded `JSON.parse` of an assistant SSE frame kills the chat stream.
+- [ ] **E-12** — The React Query cache still survives sign-out, and the new admin-only provider dataset joins it — **incomplete fix of D-41**.
+- [ ] **E-13** — Telegram per-message isolation does not cover ripgrep failures — **incomplete fix of D-19**.
+
+### Low and informational
+
+18 Low items (E-14 … E-31) and 6 informational (E-32 … E-37) are listed in the [report](./final-report.md#low-grouped-1).
+
+### Deployment state
+
+The API and UI images match HEAD. The worker image is one file behind (`app/security/ssrf.py`, missing the `a6ee5fa` IP-literal hardening). The scheduler image is stale on four files. The D-03 sandbox fix is live. The database is at Alembic `0011_assistant_endpoint`.

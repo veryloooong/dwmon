@@ -2939,3 +2939,171 @@ The [Phase 4 readiness review](./delta/phase4-readiness.md) covered the assistan
 - Whether pre-`07f1588` rows contain sensitive `error_summary` text (D-25).
 - nginx read-timeout behaviour on port 8000, and effective connection ceilings (D-10, D-12).
 - `vitest` / `chai` / `lodash` advisory status — no network access during the review.
+
+## December 14 follow-up — Phase 4, Phase 5 and the delta fixes
+
+The review covered `git diff 180e3fc..HEAD` (29 commits, 118 files, ~11.1k insertions, ~4.8k deletions). History was rewritten after the December 11 review, so the delta baseline `7bef1b7` is now `180e3fc`; both commits carry the same message.
+
+Reviewers ran five passes in parallel: the Phase 4 assistant, the Phase 5 MCP server, verification of the December 11 fixes, the remaining new endpoints and hardening, and the frontend. They reviewed source code without changing it. The deployment state of the running containers was checked separately.
+
+The follow-up excludes duplicates of the 35 baseline findings and the 54 December 11 items. Entries marked `incomplete fix of D-NN` identify a December 11 fix that the new code or the verification pass found incomplete.
+
+### Findings by severity
+
+| Severity | New | Incomplete fix | Total |
+|---|---:|---:|---:|
+| Critical | 0 | 0 | 0 |
+| High | 0 | 0 | 0 |
+| Medium | 11 | 2 | 13 |
+| Low | 18 | 0 | 18 |
+| Informational | 6 | 0 | 6 |
+| **Total** | **35** | **2** | **37** |
+
+Reviewers found no plaintext, ciphertext, password hash, cookie, Telegram session value or encryption key leaving through the assistant or the MCP server. `reveal_password` is structurally absent from both tool sets. Soft-deleted findings, `error_summary`, `log_excerpt`, `Source.config`, notification bodies and audit events are unreachable from either surface. The Markdown renderer is hand-written, renders no raw HTML, and its tests cover `<script>`, `<img onerror>`, `javascript:` and `data:` input.
+
+### Verification of the December 11 fixes
+
+| Item | Verdict | Note |
+|---|---|---|
+| D-10 stream bounds | complete | Two streams per account, eight per API process, 15-minute lifetime, one session per poll, bounded `429` retry. The caps are in-memory per process. `/assistant/chat` has no equivalent cap (E-03) |
+| D-11 API-key revalidation | complete | Key and JWT paths revalidate before every read; the assistant SSE stream reuses the pattern |
+| D-12 `run_id` index | complete | Revision `0008` matches the model and the only `first_run_id` query. `create_index` has no `if_not_exists` |
+| D-13 read-all batching | complete | 500 per request, one audit event per batch. The UI loop is unbounded (E-30) |
+| D-14 run-log retention | complete | 30-day prune in bounded batches, 1,000 events per run, excerpts capped at 50 entries and 8,192 characters. The 1,000 cap is a per-process closure |
+| D-15 JWT rotation | complete | `update_user` is the only writer of role and activation; the CLI reset routes through it |
+| D-18 session lock timeout | complete | One `lock_deadline` across the pool, 2 s and 300 s at every call site, cancellation escapes cleanly |
+| D-19 extraction isolation | **partial** | See E-13 |
+
+D-01 to D-09 showed no regression where a later commit touched the same code.
+
+### Medium
+
+#### E-01 Assistant audit records do not capture the egress destination or the disclosed data
+- Source: Phase 4 scan P4-01 · Severity Medium · Confidence High · new
+- Location: `backend/app/api/assistant.py:92-101`, `:124`, `:254`
+- Path: the `assistant.settings` audit entry has an empty `diff`, and `assistant.tool` records only the tool name. After an incident, an operator cannot reconstruct which provider received leaked-credential metadata, or which findings were disclosed to it.
+- Fix: record the provider host, model, tool name, argument summary and result counts in the audit diff.
+
+#### E-02 The chat credential filter is a label detector, and its `dwmon_` pattern cannot match a real key
+- Source: Phase 4 scan P4-02 · Severity Medium · Confidence High · new
+- Location: `backend/app/api/assistant.py:230-234`, `backend/app/security/auth.py:107`
+- Path: the filter runs only on the user's message. It matches labelled secrets (`password:`, `api_key=`, `bearer …`) and the literal provider key. Its `dwmon_[a-z0-9]{16}` branch cannot match a real `token_urlsafe(32)` key, which is mixed case and about 43 characters. A password pasted without a label passes and is sent to the external provider.
+- Fix: reject any message that matches a credential shape (high-entropy token, `user:pass@`, ULP `host:user:pass` line) in addition to the label patterns, and extend the test suite with a real generated key.
+
+#### E-03 The chat endpoint has no token, cost or concurrency budget
+- Source: Phase 4 scan P4-03 · Severity Medium · Confidence High · new
+- Location: `backend/app/api/assistant.py:167-173`, `:266-269`, `backend/app/services/assistant.py:139`, `:150`, `backend/app/main.py:126`
+- Path: the limit is 10 requests per minute per user, with five rounds and 2,048 tokens each. There is no token or cost ceiling, no concurrency cap, and `RunLogStreamLimiter` is not applied to the chat stream. An analyst can hold many streams open and spend provider quota.
+- Fix: apply the existing stream limiter to `/assistant/chat`, add a durable per-user token budget, and cap concurrent chats.
+
+#### E-04 The provider key cannot be deleted and the assistant cannot be disabled
+- Source: Phase 4 scan P4-04 · Severity Medium · Confidence High · new
+- Location: `backend/app/api/assistant.py:104-126`, `backend/app/db/models.py:304-311`
+- Path: `PUT /assistant/settings` overwrites the key, but there is no delete or disable operation. Rotating away from a compromised provider key, or switching the assistant off during an incident, requires direct database access.
+- Fix: add `DELETE /assistant/settings` and a disabled flag that makes `/assistant/chat` return `409` without contacting the provider.
+
+#### E-05 `/mcp` resolves API keys before any rate limit applies
+- Source: MCP scan MCP-01 · Severity Medium · Confidence High · new
+- Location: `backend/app/mcp/server.py:412-444`
+- Path: every unauthenticated request carrying a `Bearer dwmon_…` token costs two database round-trips before the limiter runs. A loop of invalid tokens loads the database without authenticating.
+- Fix: apply the login-style IP limiter before key resolution, and cache negative lookups briefly.
+
+#### E-06 `GET /mcp` opens unbounded streams
+- Source: MCP scan MCP-02 · Severity Medium · Confidence High · new
+- Location: `backend/app/mcp/server.py:400-458`, `backend/app/main.py:144`
+- Path: no concurrency cap and no server-side timeout. The SDK pins a server task per stream in the lifespan task group, so a handful of clients can exhaust the process.
+- Fix: cap concurrent MCP streams per principal and globally, and close each stream after a fixed lifetime.
+
+#### E-07 Attacker-controlled strings reach the external model with no untrusted-data marking
+- Source: MCP scan MCP-04 · Severity Medium · Confidence High · new
+- Location: `backend/app/mcp/server.py:158-161`, `:203-224`, `:260-275`
+- Path: scraped usernames, domains, source labels, notification titles and checkpoint values are returned as tool results. The Phase 4 system prompt marks untrusted data (`backend/app/services/assistant.py:16`); the MCP instructions do not. An external harness can be steered by text stored in the findings database.
+- Fix: add the same untrusted-data instruction to the MCP server instructions and delimit tool results.
+
+#### E-08 The Telegram multi-password loop multiplies per-archive work
+- Source: New-surface scan NS-01 · Severity Medium · Confidence High · new
+- Location: `backend/app/collectors/telegram_channel.py:52`, `:596-646`, `:912-915`, `backend/app/collectors/base.py:133-141`
+- Path: commit `e50b091` tries up to 16 candidate passwords per archive, each with a 60 s `7z l` and an 1,800 s `7z x`. A hostile monitored channel can pin a worker for hours. `max_run_minutes` defaults to 0 and the ARQ job timeout is 30 days.
+- Fix: bound the password attempts per archive and per run, enforce a default run budget, and check the run deadline inside the loop.
+
+#### E-09 Retained failed archives have no per-run or per-source cap
+- Source: New-surface scan NS-02 · Severity Medium · Confidence High · new
+- Location: `backend/app/services/retention_service.py:80-123`, `backend/app/collectors/telegram_channel.py:949-977`
+- Path: commit `48b9c50` keeps failed archives with only a per-file size gate. Path handling is safe; volume growth is not.
+- Fix: cap retained archives per run and per source, and include them in the retention byte budget.
+
+#### E-10 Plaintext credential exports are served without `Cache-Control: no-store`
+- Source: New-surface scan NS-03 · Severity Medium · Confidence Medium · new (incomplete hardening in `a6ee5fa`)
+- Location: `backend/app/api/routers.py:750-754`, `:772-776`, `:793-797`, `backend/app/main.py:32-37`
+- Path: the CSV and XLSX export responses carry no `Cache-Control: no-store`, the one header `a6ee5fa` omitted. The run-log stream sets it (`backend/app/api/run_logs.py:64`).
+- Fix: add `Cache-Control: no-store` to both export responses.
+
+#### E-11 An unguarded `JSON.parse` of an assistant SSE frame kills the chat stream
+- Source: Frontend scan F-01 · Severity Medium · Confidence High · new (same defect class as D-40)
+- Location: `frontend/src/api/assistant.ts:33`, `frontend/src/components/Assistant.tsx:145`, `:192`
+- Path: a malformed frame throws inside the stream reader, ends the stream, and renders the raw parser message in the alert.
+- Fix: wrap the parse, drop the frame, and surface a fixed message.
+
+#### E-12 The React Query cache still survives sign-out
+- Source: Frontend scan F-02 · Severity Medium · Confidence High · incomplete fix of D-41
+- Location: `frontend/src/main.tsx:24`, `frontend/src/auth/AuthContext.tsx:57-70`, `frontend/src/components/Assistant.tsx:18-21`
+- Path: there is no `queryClient.clear()` anywhere. `logout` drops the token only, and the new admin-only `["assistant","settings"]` query joins the cache that survives sign-out.
+- Fix: clear the query client in `logout`.
+
+#### E-13 Telegram per-message isolation does not cover ripgrep failures
+- Source: Fix verification · Severity Medium · Confidence High · incomplete fix of D-19
+- Location: `backend/app/collectors/telegram_channel.py:966`, `backend/app/collectors/base.py:191-193`
+- Path: the handler catches only `TelegramArchiveExtractionError` and `TimeoutError`. `scan_scope_lines` raises `RuntimeError` when ripgrep exits with a status other than 0 or 1, and `subprocess.TimeoutExpired` after 300 s. Neither is caught, so one message aborts the whole run, never records `extract_failures`, and skips archive retention.
+- Fix: catch `RuntimeError` and `subprocess.TimeoutExpired` in the same handler and treat them as a per-message extraction failure.
+
+### Low (grouped)
+
+| ID | Finding | Source |
+|---|---|---|
+| E-14 | Untrusted scraped strings enter the model context undelimited, and replies can render model-chosen link labels pointing at attacker hosts | P4-05, F-05 |
+| E-15 | Markdown blockquote rendering recurses without a depth cap, and the app has no error boundary | P4-06, F-04 |
+| E-16 | The stored assistant endpoint URL is never re-validated at connect time | P4-07 |
+| E-17 | Connection-layer SSRF pinning on the assistant path has no test coverage | P4-08 |
+| E-18 | The assistant dry run writes a `scope_rules` row and reports an unscoped record count | P4-09 |
+| E-19 | `McpPrincipal.role` is captured and never read, so MCP tools enforce no per-tool role | MCP-03 |
+| E-20 | MCP tool exceptions are returned verbatim to the client | MCP-05 |
+| E-21 | The MCP audit trail records no arguments, no denied or failed calls and no connection events | MCP-06 |
+| E-22 | `password_masked` discloses the first three plaintext characters and the exact password length to an external harness | MCP-07 |
+| E-23 | DNS-rebinding protection is disabled on `/mcp` and replaced by a check that trusts the attacker-supplied `Host` header | MCP-08 |
+| E-24 | MCP tools accept an unbounded `offset`, have no per-call timeout, and run `COUNT(*)` on every call | MCP-09 |
+| E-25 | `/mcp` is reachable on the published host port 8000, bypassing every nginx control | MCP-10 |
+| E-26 | The dependency is `mcp>=1.9.0,<2` rather than `fastmcp`, and strict-argument enforcement relies on private SDK internals | MCP-11 |
+| E-27 | `config.archive_passwords` is stored unencrypted in `sources.config` | NS-04 |
+| E-28 | `reset-checkpoint` requires no reason and silently destroys the extraction-failure record | NS-05 |
+| E-29 | `config.channel` is unvalidated and silently falls back to a fixed third-party channel | NS-06 |
+| E-30 | The "Mark all as read" button loops on `has_more` with no iteration cap, delay or abort | F-03, D-13 caveat |
+| E-31 | The BYOK provider key stays in component state and in the DOM input after "Test connection" | F-06 |
+
+### Informational
+
+- **E-32** `chat` assumes a JWT caller; the API-key path is blocked only by the role guard (P4-10).
+- **E-33** There are no audit events for `GET /assistant/settings` or `GET /assistant/history` (P4-11).
+- **E-34** `assistant_settings` has no timestamps (P4-12).
+- **E-35** `quotas()` passes `quota_state["limit"]` to the provider without a type check (P4-13).
+- **E-36** Every streamed delta re-parses the whole chat history, with no reply-length cap (F-07).
+- **E-37** The nginx security headers landed and closed D-42, but transport and caching gaps remain (F-08).
+
+### Deployment state
+
+Checked against HEAD `a6ee5fa` (2026-12-14 09:51) by comparing file hashes between the repository and the running containers.
+
+| Service | Image built | State |
+|---|---|---|
+| api, ui | 12-14 09:52 | current |
+| worker (2 replicas) | 12-14 06:24 | one file behind: `app/security/ssrf.py` lacks the `a6ee5fa` IP-literal hardening. `telegram_channel.py`, `runner.py`, `tasks.py`, `classifiers.py` and `web_bs4.py` match |
+| scheduler | 12-11 10:24 | stale: `ssrf.py`, `telegram_channel.py`, `runner.py` and `classifiers.py` differ from HEAD. `tasks.py` matches |
+| script-sandbox | 12-11 05:02 | the D-03 fix is live: `--child-uid 10002 --child-gid 10002 --socket-gid 10001`, `docker-init` as PID 1, `killpg` plus a uid process sweep, and a socket identity check |
+
+The database is at Alembic `0011_assistant_endpoint (head)`. `GET /api/v1/assistant/settings` and `GET /mcp` both return `401` without credentials.
+
+### Evidence gaps and unverified behaviour
+
+- Runtime ContextVar propagation in the MCP server, the deployed SDK version against the `<2` range, host exposure of port 8000, the effective nginx `client_max_body_size`, and the absence of a REST quota route.
+- Connect-layer pinning on the assistant path is bypassed by the Phase 4 test fixture; the type of `quota_state["limit"]` in live rows; the presence of `OPENAI_ORG_ID` and `OPENAI_PROJECT_ID`; real token cost per chat; nginx SSE handling.
+- CSP compatibility with the production bundle, `nginx -t` semantics, a reachable no-progress state for the read-all loop, stack depth in the Markdown renderer, and TLS termination.
+- Migration application, `EXPLAIN` index usage, live timeout and abort behaviour, and the API container's uvicorn worker count.
