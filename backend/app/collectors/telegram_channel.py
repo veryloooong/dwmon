@@ -5,7 +5,7 @@ import os
 import re
 import subprocess
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
@@ -49,6 +49,22 @@ _MAX_ARCHIVE_EXTRACTED_BYTES = 20 * 1024**3
 _MAX_ARCHIVE_MEMBERS = 50_000
 _ARCHIVE_WATCHDOG_POLL_SECONDS = 0.5
 _ARCHIVE_EXTRACT_TIMEOUT_SECONDS = 1800
+_MAX_ARCHIVE_PASSWORDS = 16
+_MAX_CONFIG_ARCHIVE_PASSWORDS = 32
+_MAX_EXTRACT_ATTEMPTS = 2
+_MAX_TRACKED_EXTRACT_FAILURES = 200
+_ADJACENT_PW_MAX_ID_DELTA = 2
+_ADJACENT_PW_MAX_SECONDS = 120.0
+_PW_ENTITY_TYPE_NAMES = frozenset({"MessageEntityCode", "MessageEntitySpoiler", "MessageEntityPre"})
+_PW_LABEL_RE = re.compile(
+    r"(?:password|pass|pwd|pw|пароль|ключ)[^\n:=—\-]{0,16}(?:[:=—\-]\s*|\s*\n+\s*)[`*|\"']?([^\s`*|\"']+)",
+    re.IGNORECASE,
+)
+_PW_EMOJI_RE = re.compile(
+    r"[🔑🔐🗝]\ufe0f?\s*(?:(?:password|pass|pwd|pw|пароль)\s*[:=—\-]?\s*)?[`*|\"']?([^\s`*|\"']+)",
+    re.IGNORECASE,
+)
+_PW_BACKTICK_RE = re.compile(r"`([^`\n]{2,128})`")
 _CHANNEL_LOOKUP_TIMEOUT = 15.0
 _VALIDATION_LOCK_TIMEOUT = 2.0
 _RUN_LOCK_TIMEOUT = 300.0
@@ -103,15 +119,112 @@ def channel_cutoff(
     return max(earliest, min(default_cutoff, buffered))
 
 
-def caption_password(text: str) -> str:
-    """Extract archive password from Telegram post caption."""
-    if not text:
+def _clean_pw_token(raw: str) -> str:
+    token = raw.strip().strip("`*|\"'.,;()[]{}")
+    if not token or len(token) > 128 or "\n" in token or "\r" in token:
         return ""
-    m = re.search(r"Password[^\n]*\n+\s*`([^`\n]+)`", text, re.IGNORECASE)
-    if m:
-        return m.group(1).strip()
-    m = re.search(r"(?:pass|password)\s*[:=]\s*([^\s`]+)", text, re.IGNORECASE)
-    return m.group(1).strip() if m else ""
+    low = token.lower()
+    if low.startswith(("http://", "https://", "t.me/", "www.")):
+        return ""
+    if low.endswith((*_ARCHIVE_SUFFIXES, ".txt", ".csv", ".log")):
+        return ""
+    return token
+
+
+def _slice_utf16_entity(text: str, offset: int, length: int) -> str:
+    if offset < 0 or length <= 0:
+        return ""
+    encoded = text.encode("utf-16-le")
+    start = offset * 2
+    end = (offset + length) * 2
+    if start >= len(encoded):
+        return ""
+    return encoded[start:end].decode("utf-16-le", errors="ignore")
+
+
+def extract_passwords_from_text(text: str) -> list[str]:
+    """Extract ordered candidate archive passwords from Telegram caption/message text."""
+    if not text:
+        return []
+    candidates: list[str] = []
+    seen: set[str] = set()
+
+    def _add(val: str) -> None:
+        cleaned = _clean_pw_token(val)
+        if cleaned and cleaned not in seen:
+            seen.add(cleaned)
+            candidates.append(cleaned)
+
+    for rx in (_PW_LABEL_RE, _PW_EMOJI_RE):
+        for match in rx.finditer(text):
+            _add(match.group(1))
+    for match in _PW_BACKTICK_RE.finditer(text):
+        _add(match.group(1))
+    return candidates
+
+
+def caption_password(text: str) -> str:
+    """Extract primary archive password from Telegram post caption."""
+    found = extract_passwords_from_text(text)
+    return found[0] if found else ""
+
+
+def extract_message_passwords(msg: Any) -> list[str]:
+    """Extract archive passwords from raw_text, markdown text, and code/spoiler Telegram entities."""
+    raw = str(getattr(msg, "raw_text", "") or "")
+    rendered = str(getattr(msg, "text", "") or "")
+    candidates: list[str] = []
+    seen: set[str] = set()
+
+    def _add(val: str) -> None:
+        cleaned = _clean_pw_token(val)
+        if cleaned and cleaned not in seen:
+            seen.add(cleaned)
+            candidates.append(cleaned)
+
+    for text in (raw, rendered):
+        if text:
+            for token in extract_passwords_from_text(text):
+                _add(token)
+
+    entities = getattr(msg, "entities", None) or []
+    if raw and entities:
+        for ent in entities:
+            if type(ent).__name__ not in _PW_ENTITY_TYPE_NAMES:
+                continue
+            offset = int(getattr(ent, "offset", -1))
+            length = int(getattr(ent, "length", 0))
+            snippet = _slice_utf16_entity(raw, offset, length)
+            for line in snippet.splitlines():
+                _add(line)
+    return candidates
+
+
+def parse_archive_passwords(raw: Any) -> list[str]:
+    """Validate optional config.archive_passwords as a list of strings."""
+    if raw is None:
+        return []
+    if not isinstance(raw, list) or not all(isinstance(p, str) for p in raw):
+        raise ValueError("archive_passwords must be a list of strings")
+    cleaned = [p.strip() for p in raw if p.strip()]
+    if len(cleaned) > _MAX_CONFIG_ARCHIVE_PASSWORDS:
+        raise ValueError(f"archive_passwords exceeds {_MAX_CONFIG_ARCHIVE_PASSWORDS} entries")
+    if any(len(p) > 128 for p in cleaned):
+        raise ValueError("archive_passwords entry exceeds 128 characters")
+    return list(dict.fromkeys(cleaned))
+
+
+def _dedupe_passwords(groups: Sequence[Sequence[str]], *, limit: int = _MAX_ARCHIVE_PASSWORDS) -> list[str]:
+    out: list[str] = []
+    seen: set[str] = set()
+    for group in groups:
+        for pw in group:
+            if pw not in seen:
+                seen.add(pw)
+                out.append(pw)
+                if len(out) >= limit:
+                    return out
+    return out
 
 
 def parse_exclude_keywords(raw: Any) -> list[str]:
@@ -134,13 +247,26 @@ def should_skip_filename(fname: str, exclude_keywords: list[str]) -> str | None:
 
 
 @dataclass(slots=True)
+class _ScannedMessage:
+    msg_id: int
+    msg_dt: datetime | None
+    grouped_id: Any
+    reply_to_msg_id: int | None
+    has_document: bool
+    passwords: list[str]
+
+
+@dataclass(slots=True)
 class _PendingDownload:
     msg_id: int
     doc_size: int
     fname: str
-    password: str
+    passwords: list[str]
     msg_date: date | None
     msg: Any
+    msg_dt: datetime | None = None
+    grouped_id: Any = None
+    reply_to_msg_id: int | None = None
 
 
 def _should_yield_lock(fname: str, doc_size: int) -> bool:
@@ -438,7 +564,9 @@ class TelegramChannelCollector:
                     proc.kill()
                     proc.wait()
                 raise
-        if returncode:
+        if returncode == 1:
+            logging.getLogger(__name__).warning("7z reported non-fatal warning (rc=1); scanning extracted files")
+        elif returncode:
             raise TelegramArchiveExtractionError("Telegram archive extraction failed")
         return True
 
@@ -446,7 +574,7 @@ class TelegramChannelCollector:
     def extract_and_scan(
         cls,
         archive: Path,
-        password: str,
+        password: str | Sequence[str],
         channel_label: str,
         msg_date: date | None,
         msg_id: int,
@@ -456,54 +584,66 @@ class TelegramChannelCollector:
         max_extracted_bytes: int = _MAX_ARCHIVE_EXTRACTED_BYTES,
         max_members: int = _MAX_ARCHIVE_MEMBERS,
     ) -> list[RawObservation]:
-        """Extract archive if compressed (with zip-bomb guards), batch rg-scan, and delete temp files."""
+        """Extract archive if compressed (with zip-bomb guards & password fallback), batch rg-scan, and clean up."""
         hit_lines: list[str] = []
         low = archive.name.lower()
         logger = logging.getLogger(__name__)
+        if isinstance(password, str):
+            pw_candidates = [password]
+        else:
+            pw_candidates = list(dict.fromkeys(str(p) for p in password)) or [""]
         try:
             if low.endswith(_ARCHIVE_SUFFIXES):
-                meta = inspect_archive_limits(archive, password)
-                if meta is not None:
-                    declared_members, declared_bytes = meta
-                    if declared_members > max_members or declared_bytes > max_extracted_bytes:
-                        logger.warning(
-                            "Skipping Telegram archive msg=%s: declared members=%d bytes=%d exceed caps (%d / %d)",
-                            msg_id,
-                            declared_members,
-                            declared_bytes,
-                            max_members,
-                            max_extracted_bytes,
+                last_error: TelegramArchiveExtractionError | None = None
+                for pw in pw_candidates:
+                    meta = inspect_archive_limits(archive, pw)
+                    if meta is not None:
+                        declared_members, declared_bytes = meta
+                        if declared_members > max_members or declared_bytes > max_extracted_bytes:
+                            logger.warning(
+                                "Skipping Telegram archive msg=%s: declared members=%d bytes=%d exceed caps (%d / %d)",
+                                msg_id,
+                                declared_members,
+                                declared_bytes,
+                                max_members,
+                                max_extracted_bytes,
+                            )
+                            return []
+                    with TemporaryDirectory(
+                        prefix="tg-extract-", dir=archive.parent, ignore_cleanup_errors=True,
+                    ) as directory:
+                        ext_dir = Path(directory).resolve()
+                        cmd = ["7z", "x", "-y", "-snl-", f"-p{pw}", f"-o{ext_dir}", "--", str(archive)]
+                        try:
+                            completed = cls._run_7z_extract_bounded(
+                                cmd, ext_dir, max_bytes=max_extracted_bytes, max_members=max_members
+                            )
+                        except TelegramArchiveExtractionError as exc:
+                            last_error = exc
+                            continue
+                        if not completed:
+                            logger.warning(
+                                "Aborted Telegram archive msg=%s extraction: exceeded size or member limit",
+                                msg_id,
+                            )
+                            return []
+                        file_count, total_bytes, exceeded = cls._scan_extracted_tree(
+                            ext_dir, max_bytes=max_extracted_bytes, max_members=max_members, scrub=True
                         )
-                        return []
-                with TemporaryDirectory(
-                    prefix="tg-extract-", dir=archive.parent, ignore_cleanup_errors=True,
-                ) as directory:
-                    ext_dir = Path(directory).resolve()
-                    cmd = ["7z", "x", "-y", "-snl-", f"-o{ext_dir}", "--", str(archive)]
-                    if password:
-                        cmd.insert(2, f"-p{password}")
-                    completed = cls._run_7z_extract_bounded(
-                        cmd, ext_dir, max_bytes=max_extracted_bytes, max_members=max_members
-                    )
-                    if not completed:
-                        logger.warning(
-                            "Aborted Telegram archive msg=%s extraction: exceeded size or member limit",
-                            msg_id,
-                        )
-                        return []
-                    file_count, total_bytes, exceeded = cls._scan_extracted_tree(
-                        ext_dir, max_bytes=max_extracted_bytes, max_members=max_members, scrub=True
-                    )
-                    if exceeded:
-                        logger.warning(
-                            "Skipping Telegram archive msg=%s scan: extracted files=%d bytes=%d exceed caps",
-                            msg_id,
-                            file_count,
-                            total_bytes,
-                        )
-                        return []
-                    if file_count > 0:
-                        hit_lines.extend(scan_scope_lines(ext_dir, scope, rg_pattern))
+                        if exceeded:
+                            logger.warning(
+                                "Skipping Telegram archive msg=%s scan: extracted files=%d bytes=%d exceed caps",
+                                msg_id,
+                                file_count,
+                                total_bytes,
+                            )
+                            return []
+                        if file_count > 0:
+                            hit_lines.extend(scan_scope_lines(ext_dir, scope, rg_pattern))
+                        last_error = None
+                        break
+                if last_error is not None:
+                    raise last_error
             else:
                 hit_lines.extend(scan_scope_lines(archive, scope, rg_pattern))
         finally:
@@ -534,6 +674,56 @@ class TelegramChannelCollector:
             )
         return observations
 
+    @staticmethod
+    async def _fetch_channel_passwords(client: Any, entity: Any, label: str) -> list[str]:
+        found: list[str] = []
+        if hasattr(client, "get_messages"):
+            try:
+                from telethon.tl.types import InputMessagesFilterPinned
+
+                pinned = await client.get_messages(entity, filter=InputMessagesFilterPinned(), limit=5)
+                if pinned:
+                    for pmsg in pinned if isinstance(pinned, list) else [pinned]:
+                        found.extend(extract_message_passwords(pmsg))
+            except Exception:
+                pass
+        if callable(client):
+            try:
+                from telethon.tl.functions.channels import GetFullChannelRequest
+
+                full = await client(GetFullChannelRequest(entity))
+                about = str(getattr(getattr(full, "full_chat", None), "about", "") or "")
+                if about:
+                    found.extend(extract_passwords_from_text(about))
+            except Exception:
+                pass
+        if label and not label.lstrip("-").isdigit():
+            found.extend([label, f"@{label}", f"t.me/{label}"])
+        return _dedupe_passwords([found], limit=8)
+
+    @staticmethod
+    def _neighbor_passwords(item: _PendingDownload, scanned: Sequence[_ScannedMessage]) -> list[str]:
+        related: list[str] = []
+        for other in scanned:
+            if other.msg_id == item.msg_id or not other.passwords:
+                continue
+            same_group = item.grouped_id is not None and other.grouped_id == item.grouped_id
+            is_reply = other.reply_to_msg_id == item.msg_id or (
+                item.reply_to_msg_id is not None and other.msg_id == item.reply_to_msg_id
+            )
+            near_text = (
+                not other.has_document
+                and abs(other.msg_id - item.msg_id) <= _ADJACENT_PW_MAX_ID_DELTA
+                and (
+                    item.msg_dt is None
+                    or other.msg_dt is None
+                    or abs((other.msg_dt - item.msg_dt).total_seconds()) <= _ADJACENT_PW_MAX_SECONDS
+                )
+            )
+            if same_group or is_reply or near_text:
+                related.extend(other.passwords)
+        return related
+
     async def collect(
         self,
         config: dict[str, Any],
@@ -552,6 +742,7 @@ class TelegramChannelCollector:
         raw_conns = config.get("download_connections", 4)
         download_connections = max(1, min(4, int(raw_conns))) if raw_conns is not None else 4
         exclude_keywords = parse_exclude_keywords(config.get("exclude_filename_keywords"))
+        config_passwords = parse_archive_passwords(config.get("archive_passwords"))
         rg_pattern = str(config.get("rg_pattern") or "")
         scratch_dir = Path(settings.scratch_dir)
 
@@ -560,12 +751,42 @@ class TelegramChannelCollector:
         seen_list: list[int] = [int(x) for x in (checkpoint.get("seen") or [])]
         persisted_seen: list[int] = list(seen_list)
         done_ids = set(seen_list)
+        raw_failures = checkpoint.get("extract_failures")
+        extract_failures: dict[str, int] = (
+            {str(k): int(v) for k, v in raw_failures.items() if str(k).isdigit() and int(v) > 0}
+            if isinstance(raw_failures, dict)
+            else {}
+        )
+
+        def _checkpoint_payload(seen_values: Sequence[int], *, last_run: str | None = None) -> dict[str, Any]:
+            payload: dict[str, Any] = {
+                **checkpoint,
+                "seen": sorted(set(seen_values))[-5_000:],
+            }
+            if extract_failures:
+                recent_keys = list(extract_failures.keys())[-_MAX_TRACKED_EXTRACT_FAILURES:]
+                payload["extract_failures"] = {k: extract_failures[k] for k in recent_keys}
+            else:
+                payload.pop("extract_failures", None)
+            if last_run is not None:
+                payload["last_run"] = last_run
+            return payload
 
         async def _persist_seen(msg_id: int) -> None:
             done_ids.add(msg_id)
             seen_list.append(msg_id)
             persisted_seen.append(msg_id)
-            await scope.save_checkpoint({**checkpoint, "seen": sorted(set(persisted_seen))[-5_000:]})
+            extract_failures.pop(str(msg_id), None)
+            await scope.save_checkpoint(_checkpoint_payload(persisted_seen))
+
+        async def _persist_extract_failure(msg_id: int) -> None:
+            key = str(msg_id)
+            attempts = extract_failures.get(key, 0) + 1
+            if attempts >= _MAX_EXTRACT_ATTEMPTS:
+                await _persist_seen(msg_id)
+            else:
+                extract_failures[key] = attempts
+                await scope.save_checkpoint(_checkpoint_payload(persisted_seen))
 
         observations: list[RawObservation] = []
         preview_logs: list[str] = []
@@ -573,8 +794,11 @@ class TelegramChannelCollector:
         filtered = 0
         oversized = 0
         downloaded = 0
+        failed_extractions = 0
         budget_reached = False
         pending_downloads: list[_PendingDownload] = []
+        scanned_msgs: list[_ScannedMessage] = []
+        channel_passwords: list[str] = []
         ch_id = ""
         label = ""
         scan_started = 0.0
@@ -613,16 +837,36 @@ class TelegramChannelCollector:
             label = str(getattr(entity, "username", None) or ch_id)
             await scope.report(ProgressCode.SCAN_TELEGRAM)
             scan_started = time.monotonic()
+            if not dry_run:
+                channel_passwords = await self._fetch_channel_passwords(client, entity, label)
 
             async for msg in client.iter_messages(entity, offset_date=now):
                 msg_dt = getattr(msg, "date", None)
+                aware_dt = None
                 if msg_dt is not None:
                     aware_dt = msg_dt.replace(tzinfo=UTC) if msg_dt.tzinfo is None else msg_dt
                     if aware_dt < cutoff:
                         break
+                doc = getattr(msg, "document", None)
+                msg_passwords = extract_message_passwords(msg)
+                grouped_id = getattr(msg, "grouped_id", None)
+                reply_to = getattr(msg, "reply_to", None)
+                reply_to_msg_id = (
+                    getattr(msg, "reply_to_msg_id", None)
+                    or getattr(reply_to, "reply_to_msg_id", None)
+                )
+                scanned_msgs.append(
+                    _ScannedMessage(
+                        msg_id=int(msg.id),
+                        msg_dt=aware_dt,
+                        grouped_id=grouped_id,
+                        reply_to_msg_id=int(reply_to_msg_id) if reply_to_msg_id is not None else None,
+                        has_document=(doc is not None),
+                        passwords=msg_passwords,
+                    )
+                )
                 if msg.id in done_ids:
                     continue
-                doc = getattr(msg, "document", None)
                 if doc is None:
                     continue
 
@@ -635,7 +879,6 @@ class TelegramChannelCollector:
                         await _persist_seen(int(msg.id))
                     continue
 
-                pw = caption_password(getattr(msg, "raw_text", "") or "")
                 doc_size = int(getattr(doc, "size", 0) or 0)
 
                 if doc_size > max_bytes:
@@ -657,11 +900,19 @@ class TelegramChannelCollector:
                         msg_id=int(msg.id),
                         doc_size=doc_size,
                         fname=fname,
-                        password=pw,
+                        passwords=msg_passwords,
                         msg_date=msg_dt.date() if msg_dt is not None else None,
                         msg=msg,
+                        msg_dt=aware_dt,
+                        grouped_id=grouped_id,
+                        reply_to_msg_id=int(reply_to_msg_id) if reply_to_msg_id is not None else None,
                     )
                 )
+
+            for item in pending_downloads:
+                neighbor_pws = self._neighbor_passwords(item, scanned_msgs)
+                explicit = _dedupe_passwords([item.passwords, neighbor_pws, config_passwords, channel_passwords])
+                item.passwords = _dedupe_passwords([explicit, [""]] if explicit else [[""]])
 
             if dry_run or not pending_downloads:
                 await _release_session()
@@ -695,17 +946,27 @@ class TelegramChannelCollector:
                         await _release_session()
 
                     await scope.report(ProgressCode.SCAN_MESSAGE, item=item.msg_id)
-                    msg_obs = await asyncio.to_thread(
-                        self.extract_and_scan,
-                        dest,
-                        item.password,
-                        label,
-                        item.msg_date,
-                        item.msg_id,
-                        rg_pattern,
-                        scope=scope,
+                    pw_arg: str | tuple[str, ...] = (
+                        tuple(item.passwords) if len(item.passwords) > 1 else (item.passwords[0] if item.passwords else "")
                     )
+                    try:
+                        msg_obs = await asyncio.to_thread(
+                            self.extract_and_scan,
+                            dest,
+                            pw_arg,
+                            label,
+                            item.msg_date,
+                            item.msg_id,
+                            rg_pattern,
+                            scope=scope,
+                        )
+                    except (TelegramArchiveExtractionError, TimeoutError):
+                        failed_extractions += 1
+                        await scope.report(ProgressCode.SKIP_EXTRACT_FAILED, item=item.msg_id)
+                        await _persist_extract_failure(item.msg_id)
+                        continue
                     observations.extend(msg_obs)
+                    extract_failures.pop(str(item.msg_id), None)
                     if msg_obs:
                         done_ids.add(item.msg_id)
                         seen_list.append(item.msg_id)
@@ -722,10 +983,12 @@ class TelegramChannelCollector:
             updated_cp = None
         elif budget_reached:
             # Preserve last_run so the next run resumes remaining older messages, while keeping all scanned seen IDs.
-            updated_cp = {**checkpoint, "seen": sorted(set(seen_list))[-5_000:]}
+            updated_cp = _checkpoint_payload(seen_list)
         else:
-            updated_cp = {**checkpoint, "seen": sorted(set(seen_list))[-5_000:], "last_run": now_str}
+            updated_cp = _checkpoint_payload(seen_list, last_run=now_str)
         summary_line = f"Telegram downloaded={downloaded} filtered={filtered} oversized={oversized}"
+        if failed_extractions:
+            summary_line += f" failed_extractions={failed_extractions}"
         if budget_reached:
             summary_line += f" stopped=time_budget({int(round(max_run_minutes))}m)"
         return CollectorResult(
@@ -737,6 +1000,7 @@ class TelegramChannelCollector:
                 "downloaded": downloaded,
                 "filtered": filtered,
                 "oversized": oversized,
+                "failed_extractions": failed_extractions,
                 "observations": len(observations),
                 "budget_reached": budget_reached,
             },

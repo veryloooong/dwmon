@@ -12,7 +12,7 @@ from zipfile import ZipFile, ZipInfo
 import httpx
 import pytest
 
-from app.collectors.base import CollectionScope, CollectorRuntimeError, CollectorSessionError, parse_ulp_line
+from app.collectors.base import CollectionScope, CollectorSessionError, parse_ulp_line
 from app.collectors.manual_upload import ManualUploadCollector
 from app.collectors.scripted import _scan
 from app.collectors.telegram_channel import (
@@ -140,7 +140,37 @@ def test_telegram_catchup_and_caption_password() -> None:
         2026, 11, 30, 3, 0, tzinfo=UTC
     )
     assert caption_password("Archive\nPassword:\n`pass123`") == "pass123"
+    assert caption_password("Archive\nPassword:\nplainNextLine") == "plainNextLine"
+    assert caption_password("Pass: my_secret_99") == "my_secret_99"
+    assert caption_password("Пароль - ruPass42") == "ruPass42"
+    assert caption_password("🔑 keyPass77") == "keyPass77"
+    assert caption_password("no password here") == ""
     assert isinstance(TelegramChannelCollector(), object)
+
+
+def test_telegram_extract_message_passwords_reads_utf16_code_and_spoiler_entities() -> None:
+    from telethon.tl.types import MessageEntityCode, MessageEntitySpoiler
+
+    from app.collectors.telegram_channel import extract_message_passwords
+
+    # Leading emoji uses 2 UTF-16 code units; Telethon entity offsets are UTF-16 code units.
+    raw = "🔐 Archive pass:\nmyCodePass99\nspoilerToken!"
+    code_offset = len("🔐 Archive pass:\n".encode("utf-16-le")) // 2
+    code_len = len("myCodePass99".encode("utf-16-le")) // 2
+    spoiler_offset = len("🔐 Archive pass:\nmyCodePass99\n".encode("utf-16-le")) // 2
+    spoiler_len = len("spoilerToken!".encode("utf-16-le")) // 2
+
+    msg = SimpleNamespace(
+        raw_text=raw,
+        text=raw,
+        entities=[
+            MessageEntityCode(offset=code_offset, length=code_len),
+            MessageEntitySpoiler(offset=spoiler_offset, length=spoiler_len),
+        ],
+    )
+    found = extract_message_passwords(msg)
+    assert "myCodePass99" in found
+    assert "spoilerToken!" in found
 
 
 def test_scripted_scan_preserves_ulp_scope_and_metadata() -> None:
@@ -920,37 +950,160 @@ async def test_telegram_run_times_out_when_pinned_session_is_busy(tmp_path, monk
             ), timeout=0.3)
 
 
-async def test_telegram_failed_archive_extraction_keeps_message_retryable(tmp_path, monkeypatch):
+async def test_telegram_failed_archive_extraction_isolates_message_and_caps_retries(tmp_path, monkeypatch):
     (tmp_path / "tg.session").touch()
-    msg = SimpleNamespace(
-        id=10, date=datetime.now(UTC), raw_text="",
-        document=SimpleNamespace(size=20, attributes=[SimpleNamespace(file_name="fixture.zip")]),
+    now = datetime.now(UTC)
+    bad_msg = SimpleNamespace(
+        id=10, date=now - timedelta(minutes=1), raw_text="",
+        document=SimpleNamespace(size=20, attributes=[SimpleNamespace(file_name="broken.zip")]),
+    )
+    good_msg = SimpleNamespace(
+        id=9, date=now - timedelta(minutes=2), raw_text="",
+        document=SimpleNamespace(size=50, attributes=[SimpleNamespace(file_name="valid.txt")]),
     )
 
     class ArchiveClient(_FakeTelethonClient):
-        async def download_media(self, msg, file):
-            Path(file).write_bytes(b"synthetic archive")
+        async def download_media(self, msg, file, progress_callback=None):
+            if msg.id == 10:
+                Path(file).write_bytes(b"corrupt archive")
+            else:
+                Path(file).write_text(
+                    "https://portal.monitored.example:alice@monitored.example:StrongPass123\n",
+                    encoding="utf-8",
+                )
             return await super().download_media(msg, file)
 
+    real_popen = subprocess.Popen
+
+    def _fail_7z_popen(cmd, **kwargs):
+        if cmd and cmd[0] == "7z":
+            return SimpleNamespace(poll=lambda: 2, returncode=2, kill=lambda: None, wait=lambda: 2)
+        return real_popen(cmd, **kwargs)
+
     monkeypatch.setattr("app.collectors.telegram_channel.inspect_archive_limits", lambda *_: None)
-    monkeypatch.setattr(
-        "app.collectors.telegram_channel.subprocess.Popen",
-        lambda *_, **_kwargs: SimpleNamespace(poll=lambda: 2, returncode=2),
-    )
+    monkeypatch.setattr("app.collectors.telegram_channel.subprocess.Popen", _fail_7z_popen)
     checkpoint = {"seen": [5]}
     updates = []
+    progress = []
 
     async def save(updated):
         updates.append(updated)
 
-    collector = TelegramChannelCollector(lambda *_: ArchiveClient([msg]), _deployment_settings(tmp_path))
-    with pytest.raises(CollectorRuntimeError, match="archive extraction failed"):
-        await collector.collect(
-            {"api_id": 123, "api_hash": "fixture"}, checkpoint,
-            scope=CollectionScope(DEFAULT_SCOPE.company_domains, (), on_checkpoint=save),
-        )
-    assert updates == []
+    async def report(level, text):
+        progress.append((level, text))
+
+    collector = TelegramChannelCollector(lambda *_: ArchiveClient([bad_msg, good_msg]), _deployment_settings(tmp_path))
+    res1 = await collector.collect(
+        {"api_id": 123, "api_hash": "fixture"},
+        checkpoint,
+        scope=CollectionScope(DEFAULT_SCOPE.company_domains, (), on_progress=report, on_checkpoint=save),
+    )
+    # Bad message must not abort the run: good_msg still yields its observation.
+    assert [o.username for o in res1.observations] == ["alice@monitored.example"]
+    assert res1.metrics["failed_extractions"] == 1
+    assert any(lvl == "WARN" and "10" in txt for lvl, txt in progress)
+    # Attempt 1 leaves msg 10 retryable (not in seen) with failure count recorded.
+    assert res1.updated_checkpoint is not None
+    assert 10 not in res1.updated_checkpoint["seen"]
+    assert 9 in res1.updated_checkpoint["seen"]
+    assert res1.updated_checkpoint["extract_failures"]["10"] == 1
     assert not list((tmp_path / "tg_dl").glob("*.zip"))
+
+    # Attempt 2: permanently failing archive is marked seen so it cannot poison-pill the channel.
+    res2 = await collector.collect(
+        {"api_id": 123, "api_hash": "fixture"},
+        res1.updated_checkpoint,
+        scope=CollectionScope(DEFAULT_SCOPE.company_domains, (), on_progress=report, on_checkpoint=save),
+    )
+    assert res2.metrics["failed_extractions"] == 1
+    assert res2.updated_checkpoint is not None
+    assert 10 in res2.updated_checkpoint["seen"]
+    assert "10" not in res2.updated_checkpoint.get("extract_failures", {})
+
+
+@pytest.mark.skipif(shutil.which("7z") is None, reason="7z is required for archive extraction")
+async def test_telegram_collect_resolves_password_from_adjacent_message_and_config_fallback(tmp_path: Path) -> None:
+    (tmp_path / "tg.session").touch()
+    src_txt = tmp_path / "payload.txt"
+    src_txt.write_text("https://portal.monitored.example:bob@monitored.example:StrongPass999\n", encoding="utf-8")
+    enc_archive = tmp_path / "locked.7z"
+    subprocess.run(
+        ["7z", "a", "-y", "-pNeighborSecret42", "-mhe=on", str(enc_archive), str(src_txt)],
+        check=True,
+        capture_output=True,
+    )
+    enc_bytes = enc_archive.read_bytes()
+
+    now = datetime.now(UTC)
+    pw_msg = SimpleNamespace(
+        id=201,
+        date=now - timedelta(seconds=30),
+        raw_text="Password:\nNeighborSecret42",
+        document=None,
+        entities=[],
+    )
+    file_msg = SimpleNamespace(
+        id=200,
+        date=now - timedelta(seconds=45),
+        raw_text="Fresh dump attached",
+        document=SimpleNamespace(size=len(enc_bytes), attributes=[SimpleNamespace(file_name="locked.7z")]),
+        entities=[],
+    )
+
+    class _EncClient(_FakeTelethonClient):
+        async def download_media(self, msg, file: str) -> str:
+            Path(file).write_bytes(enc_bytes)
+            return await super().download_media(msg, file)
+
+    collector = TelegramChannelCollector(
+        lambda *_: _EncClient([pw_msg, file_msg]),
+        _deployment_settings(tmp_path),
+    )
+    res = await collector.collect(
+        {"api_id": 123, "api_hash": "fixture", "archive_passwords": ["wrong1"]},
+        {},
+        scope=DEFAULT_SCOPE,
+    )
+    assert [o.username for o in res.observations] == ["bob@monitored.example"]
+    assert res.metrics["failed_extractions"] == 0
+
+
+def test_telegram_7z_warning_rc1_still_scans_extracted_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    archive = tmp_path / "warn.zip"
+    archive.write_bytes(b"fake")
+
+    class _WarnPopen:
+        def __init__(self, cmd, **_kwargs) -> None:
+            ext_dir = Path(next(arg[2:] for arg in cmd if arg.startswith("-o")))
+            (ext_dir / "drop.txt").write_text(
+                "https://portal.monitored.example:carol@monitored.example:StrongPass123\n",
+                encoding="utf-8",
+            )
+            self.returncode = 1
+
+        def poll(self):
+            return 1
+
+        def kill(self) -> None:
+            pass
+
+        def wait(self) -> int:
+            return 1
+
+    real_popen = subprocess.Popen
+
+    def _warn_7z_popen(cmd, **kwargs):
+        if cmd and cmd[0] == "7z":
+            return _WarnPopen(cmd, **kwargs)
+        return real_popen(cmd, **kwargs)
+
+    monkeypatch.setattr("app.collectors.telegram_channel.inspect_archive_limits", lambda *_a, **_kw: None)
+    monkeypatch.setattr("app.collectors.telegram_channel.subprocess.Popen", _warn_7z_popen)
+
+    obs = TelegramChannelCollector.extract_and_scan(
+        archive, "", "fixture", date(2026, 12, 14), 300, scope=DEFAULT_SCOPE
+    )
+    assert [o.username for o in obs] == ["carol@monitored.example"]
 
 
 async def test_telegram_yields_session_lock_during_archive_extract_and_scan(tmp_path: Path, monkeypatch) -> None:

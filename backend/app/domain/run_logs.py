@@ -13,6 +13,7 @@ class ProgressCode(StrEnum):
     TELEGRAM_TIMEOUT = "Telegram download timed out again"
     SCAN_MESSAGE = "Scanning message {item}"
     SCANNED_MESSAGE = "Scanned message {item} (matches={count})"
+    SKIP_EXTRACT_FAILED = "Skipped message {item}: archive extraction failed"
     FETCH_PAGE = "Fetching page {item}"
     PARSED_PAGE = "Parsed page {item} (items={count})"
     FETCH_REST = "Fetching REST records"

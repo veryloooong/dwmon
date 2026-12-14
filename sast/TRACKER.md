@@ -120,7 +120,7 @@ No SQL injection, no XSS sink, no XXE/SSTI/GraphQL, no hardcoded secret, no miss
 - [x] **D-16** — Revoking an approved collector script does not stop an in-flight run. Ignored at the owner's request.
 - [x] **D-17** — Telegram can re-download messages whose seen IDs fall out of the checkpoint. Ignored at the owner's request.
 - [x] **D-18** — Fixed. Telegram runs wait up to five minutes for a session lock. Source validation and dry runs retain the two-second limit. Run cancellation interrupts the wait.
-- [x] **D-19** — Fixed. A failed or timed-out `7z` extraction fails Fetch and leaves the message eligible for retry. Archive size and member limits still skip capped files.
+- [x] **D-19** — Fixed. Failed/timed-out `7z` extraction is isolated per message (emitting `WARN` `SKIP_EXTRACT_FAILED` without aborting the run), keeps the message retryable once (`extract_failures` cap = 2 attempts before marking seen to prevent channel poison-pilling), tolerates non-fatal `7z` `rc=1` warnings, and tries candidate passwords from captions, UTF-16 code/spoiler entities, adjacent/reply/album messages, pinned/bio text, and `config.archive_passwords`.
 
 ### Low and informational
 

@@ -103,6 +103,7 @@ const SCHEMA_REFERENCE_BY_KIND: Record<string, Array<{ key: string; type: string
     { key: "max_run_minutes", type: "number", def: "0 (unlimited)", desc: "Soft fetch time budget in minutes; stops cleanly to ingest findings and resumes next run" },
     { key: "download_connections", type: "number", def: "4", desc: "Parallel MTProto download connections per file >= 2 MB (1–4)" },
     { key: "exclude_filename_keywords", type: "string[]", def: "[]", desc: "Case-insensitive filename substrings to skip before download" },
+    { key: "archive_passwords", type: "string[]", def: "[]", desc: "Optional fallback passwords tried alongside caption/entity/pinned/neighbor passwords (stored redacted)" },
     { key: "rg_pattern", type: "string", def: "example.com|...", desc: "ripgrep regex applied inside extracted archives" },
   ],
   web_bs4: [

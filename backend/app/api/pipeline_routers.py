@@ -71,7 +71,7 @@ _NOTIFICATION_READ_BATCH_SIZE = 500
 _TELEGRAM_BINDING_KEYS = ("channel", "session_name", "api_id", "api_hash")
 _SOURCE_CONFIG_KEYS: dict[str, frozenset[str]] = {
     SourceKind.TELEGRAM_CHANNEL: frozenset({
-        "api_hash", "api_id", "catch_up", "channel", "download_connections",
+        "api_hash", "api_id", "archive_passwords", "catch_up", "channel", "download_connections",
         "exclude_filename_keywords", "hours", "max_catchup_days", "max_gb",
         "max_run_minutes", "rg_pattern", "session_name",
     }),
@@ -99,6 +99,13 @@ def _validate_source_config(v: dict[str, Any] | None) -> dict[str, Any] | None:
         val = v["exclude_filename_keywords"]
         if not isinstance(val, list) or not all(isinstance(x, str) for x in val):
             raise ValueError("config.exclude_filename_keywords must be a list of strings")
+    if "archive_passwords" in v and v["archive_passwords"] is not None:
+        pws = v["archive_passwords"]
+        if pws != _REDACTED_CONFIG_VALUE:
+            if not isinstance(pws, list) or not all(isinstance(x, str) for x in pws):
+                raise ValueError("config.archive_passwords must be a list of strings")
+            if len(pws) > 32 or any(len(x.strip()) > 128 for x in pws):
+                raise ValueError("config.archive_passwords accepts at most 32 entries of up to 128 characters")
     if "max_run_minutes" in v and v["max_run_minutes"] is not None:
         budget = v["max_run_minutes"]
         if isinstance(budget, bool) or not isinstance(budget, (int, float)) or budget < 0:
