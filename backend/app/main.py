@@ -10,6 +10,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.api.assistant import router as assistant_router
 from app.api.pipeline_routers import pipeline_router
 from app.api.routers import router
 from app.api.run_logs import RunLogStreamLimiter
@@ -81,6 +82,7 @@ def create_app(
     app.include_router(router)
     app.include_router(pipeline_router)
     app.include_router(script_router)
+    app.include_router(assistant_router)
     return app
 
 

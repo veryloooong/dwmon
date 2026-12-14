@@ -299,3 +299,20 @@ class AuditEvent(Base):
     target_id: Mapped[UUID | None] = mapped_column(Uuid, nullable=True, index=True)
     diff: Mapped[dict] = mapped_column(JSONType, nullable=False, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow, index=True)
+
+
+class AssistantSettings(Base):
+    __tablename__ = "assistant_settings"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    base_url: Mapped[str] = mapped_column(String(512))
+    model: Mapped[str] = mapped_column(String(128))
+    key_encrypted: Mapped[bytes] = mapped_column(LargeBinary)
+    revision: Mapped[UUID] = mapped_column(Uuid)
+
+
+class AssistantHistory(Base):
+    __tablename__ = "assistant_history"
+
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    exchanges: Mapped[bytes] = mapped_column(LargeBinary)

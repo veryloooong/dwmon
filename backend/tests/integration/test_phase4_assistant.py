@@ -245,3 +245,125 @@ async def test_viewer_cannot_dry_run_assistant_draft(api_client, login_as, draft
     })
     assert result.status_code == 403
     assert not draft_collector
+
+
+@pytest.mark.parametrize("url", ["http://example.org", "https://127.0.0.1", "https://example.org/?secret=x"])
+async def test_provider_requires_public_https(api_client, login_as, url):
+    result = await api_client.put(SETTINGS, headers=await login_as("admin"), json={
+        "base_url": url, "model": MODEL, "api_key": PROVIDER_KEY,
+    })
+    assert result.status_code == 422
+    assert PROVIDER_KEY not in result.text
+
+
+async def test_history_is_private_encrypted_and_clearable(api_client, api_app, configure_assistant, login_as, provider):
+    admin = await configure_assistant()
+    analyst = await login_as("analyst")
+    viewer = await login_as("viewer")
+    path = "/api/v1/assistant/history"
+    assert (await chat(api_client, viewer, "Hello")).status_code == 403
+    assert (await api_client.get(path, headers=viewer)).status_code == 403
+    provider[1].append(completion({"content": "Synthetic answer"}, "stop"))
+    assert read_events(await chat(api_client, analyst, "Synthetic question"))[-1][0] == "done"
+    assert (await api_client.get(path, headers=admin)).json() == []
+    assert (await api_client.get(path, headers=analyst)).json() == [
+        {"message": "Synthetic question", "reply": "Synthetic answer"}
+    ]
+    async with api_app.state.session_factory() as session:
+        connection = await (await session.connection()).get_raw_connection()
+        assert not any("Synthetic question" in line or "Synthetic answer" in line
+                       for line in [entry async for entry in connection.driver_connection.iterdump()])
+    assert (await api_client.delete(path, headers=analyst)).status_code == 204
+    assert (await api_client.get(path, headers=analyst)).json() == []
+
+
+@pytest.mark.parametrize("tool,field", [
+    ("get_system_summary", "findings_total"), ("query_findings", FINDING_USERNAME),
+    ("get_quota_status", "quotas"), ("get_source_runs", "runs"),
+])
+async def test_read_tools_are_audited(api_client, configure_assistant, provider, tool, field):
+    headers = await configure_assistant()
+    provider[1].extend([tool_call(tool, {}), completion({"content": "OK"}, "stop")])
+    assert read_events(await chat(api_client, headers, "Inspect data"))[-1][0] == "done"
+    result = provider[0][1]["messages"][-1]["content"]
+    assert field in result
+    assert not any(k in result for k in ("log_excerpt", "source_url", "legacy_metadata", FINDING_PASSWORD))
+    audit = (await api_client.get("/api/v1/audit", headers=headers)).json()["items"]
+    assert any(row["action"] == "assistant.tool" and row["diff"]["tool"] == tool for row in audit)
+
+
+async def test_draft_rejects_privileged_config(api_client, configure_assistant, draft_collector):
+    result = await api_client.post(DRY_RUN, headers=await configure_assistant(), json={
+        "name": "unsafe", "kind": "telegram_channel", "config": {"channel": "@fixture", "api_hash": "x"},
+    })
+    assert result.status_code == 422
+    assert not draft_collector
+
+
+async def test_provider_cannot_echo_key_in_split_chunks(api_client, configure_assistant, provider):
+    headers = await configure_assistant()
+    first = completion({"content": PROVIDER_KEY[:5]}, None)
+    second = completion({"content": PROVIDER_KEY[5:]}, "stop")
+    provider[1].append(httpx.Response(200, headers=first.headers,
+                                      text=first.text.split("data: [DONE]")[0] + second.text))
+    events = read_events(await chat(api_client, headers, "Hello"))
+    assert PROVIDER_KEY not in "".join(data["text"] for event, data in events if event == "delta")
+
+
+async def test_context_has_system_prompt_and_five_previous_messages(api_client, configure_assistant, provider):
+    headers = await configure_assistant()
+    for i in range(4):
+        provider[1].append(completion({"content": f"Answer {i}"}, "stop"))
+        assert read_events(await chat(api_client, headers, f"Ask {i}"))[-1][0] == "done"
+    sent = provider[0][-1]["messages"]
+    assert sent[0]["role"] == "system"
+    assert [m["content"] for m in sent[1:]] == [
+        "Answer 0", "Ask 1", "Answer 1", "Ask 2", "Answer 2", "Ask 3",
+    ]
+    await configure_assistant()
+    provider[1].append(completion({"content": "New context"}, "stop"))
+    await chat(api_client, headers, "New question")
+    assert len(provider[0][-1]["messages"]) == 2
+
+
+async def test_chat_rejects_pasted_credentials(api_client, configure_assistant, provider):
+    headers = await configure_assistant()
+    for message in (f"password={FINDING_PASSWORD}", f"check {PROVIDER_KEY}"):
+        response = await chat(api_client, headers, message)
+        assert response.status_code == 422
+        assert FINDING_PASSWORD not in response.text and PROVIDER_KEY not in response.text
+    assert not provider[0]
+
+
+async def test_analyst_cannot_use_admin_drafts(api_client, login_as, configure_assistant, provider):
+    await configure_assistant()
+    headers = await login_as("analyst")
+    draft = {"name": "test", "kind": "telegram_channel", "config": {"channel": "@fixture"}}
+    provider[1].append(tool_call("draft_source_config", draft))
+    events = read_events(await chat(api_client, headers, "Draft a source"))
+    assert [kind for kind, _ in events] == ["error"]
+    assert "draft_source_config" not in json.dumps(provider[0][0]["tools"])
+    assert (await api_client.post(DRY_RUN, headers=headers, json=draft)).status_code == 403
+
+
+async def test_history_keeps_last_fifty_and_rate_limit_survives_requests(
+    api_client, api_app, configure_assistant, provider,
+):
+    from uuid import UUID, uuid4
+
+    from app.repositories.assistant import Conversations
+
+    headers = await configure_assistant()
+    uid = UUID((await api_client.get("/api/v1/auth/me", headers=headers)).json()["id"])
+    async with api_app.state.session_factory() as session:
+        store = Conversations(session, api_app.state.cipher, uid)
+        for i in range(51):
+            await store.append(uuid4(), str(i), "reply")
+        await session.commit()
+    rows = (await api_client.get("/api/v1/assistant/history", headers=headers)).json()
+    assert [row["message"] for row in rows] == [str(i) for i in range(1, 51)]
+    for _ in range(10):
+        provider[1].append(completion({"content": "Ok"}, "stop"))
+        assert read_events(await chat(api_client, headers, "Read"))[-1][0] == "done"
+    assert (await chat(api_client, headers, "One more")).status_code == 429
+    assert len(provider[0]) == 10

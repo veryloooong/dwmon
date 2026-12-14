@@ -1,3 +1,4 @@
+import { Assistant } from "./Assistant"
 import { useState, type ReactNode } from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import {
@@ -208,6 +209,7 @@ export function AppShellLayout({ children }: { children: ReactNode }) {
                 Quick jump (Ctrl+K)
               </Button>
 
+              {canTriage && <Assistant key={user?.id} admin={isAdmin} />}
               <Popover opened={bellOpen} onChange={setBellOpen} width={340} position="bottom-end" shadow="md">
                 <Popover.Target>
                   <Tooltip label="Notification bell">

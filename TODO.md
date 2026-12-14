@@ -60,11 +60,12 @@
 
 ## Phase 4 — BYOK AI Assistant
 
-- [ ] Backend DB/settings & encryption support for OpenAI-compatible BYOK provider (`base_url`, `model`, encrypted `api_key`)
-- [ ] Backend `AsyncOpenAI` assistant service & redacted read-only tools (`get_system_summary`, `query_findings`, `get_source_runs`, `get_quota_status`, `draft_source_config` — never returning plaintext passwords)
-- [ ] Backend `/api/v1/assistant/settings`, `/api/v1/assistant/chat` (SSE streaming `delta` / `source_draft` / `done`), and `/api/v1/assistant/drafts/dry-run` endpoints
-- [ ] Frontend top-bar AI assistant trigger + SSE chat drawer and `Open in source editor` / draft dry-run workflow
-- [ ] Pass `pytest -m phase4` (`backend/tests/integration/test_phase4_assistant.py`) and `npx playwright test tests/e2e/assistant.spec.ts`
+- [x] Admin settings for a public HTTPS OpenAI-compatible BYOK provider (`base_url`, `model`, encrypted `api_key`)
+- [x] Backend `AsyncOpenAI` assistant service & redacted read-only tools (`get_system_summary`, `query_findings`, `get_source_runs`, `get_quota_status`, `draft_source_config` — never returning plaintext passwords)
+- [x] Backend `/api/v1/assistant/settings`, `/api/v1/assistant/chat` (SSE streaming `delta` / `source_draft` / `done`), and `/api/v1/assistant/drafts/dry-run` endpoints
+- [x] Frontend top-bar AI assistant trigger + SSE chat drawer and `Open in source editor` / draft dry-run workflow
+- [x] Encrypt each user’s last 50 exchanges, support Clear chat, and send a system prompt plus up to five previous messages with each new question.
+- [x] Pass `pytest -m phase4` (`backend/tests/integration/test_phase4_assistant.py`) and `npx playwright test tests/e2e/assistant.spec.ts`
 
 ## Phase 5 — MCP Server
 

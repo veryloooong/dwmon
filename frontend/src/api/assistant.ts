@@ -1,0 +1,41 @@
+import { getStoredToken } from "./client"
+import type { components } from "./schema.generated"
+
+export type AssistantDraft = components["schemas"]["AssistantDraft"]
+export type Exchange = components["schemas"]["Exchange"]
+
+export async function streamChat(
+  message: string, signal: AbortSignal, append: (text: string) => void, preview: (draft: AssistantDraft) => void,
+) {
+  const response = await fetch("/api/v1/assistant/chat", {
+    method: "POST", signal,
+    headers: {
+      Authorization: `Bearer ${getStoredToken()}`, "Content-Type": "application/json", Accept: "text/event-stream",
+    },
+    body: JSON.stringify({ message }),
+  })
+  if (response.status === 409) throw new Error("An administrator must configure the assistant in Settings.")
+  if (response.status === 429) throw new Error("Too many requests. Try again in a minute.")
+  if (!response.ok || !response.body) throw new Error("Could not start chat.")
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
+  let buffer = ""
+  try {
+    while (true) {
+      const { value, done } = await reader.read()
+      if (done) throw new Error("The assistant disconnected before finishing.")
+      const frames = (buffer + value).split(/\r?\n\r?\n/)
+      buffer = frames.pop() ?? ""
+      for (const frame of frames) {
+        const [event, data] = frame.split(/\r?\n/)
+        if (event === "event: done") return
+        if (event === "event: error") throw new Error("Assistant request failed. Check provider settings.")
+        if (!data?.startsWith("data: ")) continue
+        const payload = JSON.parse(data.slice(6))
+        if (event === "event: delta") append(payload.text)
+        if (event === "event: source_draft") preview(payload)
+      }
+    }
+  } finally {
+    await reader.cancel()
+  }
+}

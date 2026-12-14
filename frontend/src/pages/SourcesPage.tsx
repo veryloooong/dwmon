@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   Box,
@@ -20,8 +20,9 @@ import {
 } from "@mantine/core"
 import { createColumnHelper, getCoreRowModel, getSortedRowModel, useReactTable } from "@tanstack/react-table"
 import { ChevronDown, ChevronsUpDown, ChevronUp, Play, Plus, Upload } from "lucide-react"
-import { useNavigate, useSearchParams } from "react-router-dom"
+import { useLocation, useNavigate, useSearchParams } from "react-router-dom"
 
+import type { AssistantDraft } from "../api/assistant"
 import { apiFetch } from "../api/client"
 import { SOURCE_KINDS } from "../api/enums.generated"
 import type { PipelineRunOut, RunStageOut, SourceOut, TelegramSessionOut } from "../api/types"
@@ -202,6 +203,26 @@ export function SourcesPage() {
   const [newCollectionSchema, setNewCollectionSchema] = useState(() => formatCollectionSchema({}))
   const [createError, setCreateError] = useState<string | null>(null)
   const [creating, setCreating] = useState(false)
+
+  const location = useLocation()
+  useEffect(() => {
+    const proposal: AssistantDraft | undefined = location.state?.assistantDraft
+    if (!proposal || !isAdmin) return
+    const { config, name, kind } = proposal
+    setNewName(name)
+    setNewKind(kind)
+    setNewChannel(String(config.channel ?? ""))
+    setNewSessionName("")
+    setNewBaseUrl(String(config.base_url ?? config.url ?? ""))
+    setNewItemSelector(String(config.item_selector ?? ""))
+    setNewLinesSelector(String(objectValue(config.fields)?.lines ?? ""))
+    setNewCollectionSchema(formatCollectionSchema(config))
+    setNewCron("0 5 * * *")
+    setNewHibpLimit(null)
+    setCreateError(null)
+    setCreateOpen(true)
+    navigate(location.pathname + location.search, { replace: true, state: null })
+  }, [isAdmin, location, navigate])
 
   // Edit modal state
   const [editing, setEditing] = useState<SourceOut | null>(null)

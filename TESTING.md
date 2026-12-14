@@ -60,12 +60,14 @@ uv run --locked pytest -m phase4 -q
 uv run --locked pytest -m phase5 -q
 ```
 
-Run these suites separately as you implement each phase. They currently fail because the assistant and MCP endpoints are still pending. The roadmap defines the capabilities, and the tests propose the API and tool contracts below.
+The default backend test run skips both suites. Phase 4 uses a simulated provider and a synthetic collector. No provider account is needed. Phase 5 remains pending.
 
-| Surface | Proposed contract |
+| Surface | Contract |
 | --- | --- |
-| Assistant settings | Admin-only `GET` and `PUT /api/v1/assistant/settings`. Writes accept `base_url`, `model`, and `api_key`. Responses report `key_configured` and omit the key. |
-| Chat | Authenticated `POST /api/v1/assistant/chat` accepts a `message` and returns JSON payloads in SSE events named `delta`, `source_draft`, `error`, and `done`. Tests intercept the provider's OpenAI-compatible Chat Completions stream at the HTTP transport. |
+| Assistant settings | Admin-only `GET` and `PUT /api/v1/assistant/settings`. Writes accept `base_url`, `model`, and `api_key`. Use a public HTTPS endpoint. Responses report `key_configured` and omit the key. Saving settings starts a new provider context. |
+| Chat | Admin and analyst sessions only. `POST /api/v1/assistant/chat` accepts a `message` and returns JSON payloads in SSE events named `delta`, `source_draft`, `error`, and `done`. Tests intercept the provider's OpenAI-compatible Chat Completions stream at the HTTP transport. |
+| History | `GET /api/v1/assistant/history` returns the signed-in user's last 50 exchanges. `DELETE` clears them. The provider receives a system prompt, up to five prior messages from the current provider configuration and the new message. |
+| Limits | Each user can send 10 chat requests and 10 draft previews per minute. Chat accepts up to 4,000 characters and allows five provider rounds within 90 seconds. |
 | Source drafts | `draft_source_config` returns a preview with `name`, `kind`, and `config`. An admin explicitly runs the preview with `POST /api/v1/assistant/drafts/dry-run`, without creating a source or findings. |
 | MCP | Authenticated Streamable HTTP at `/mcp`. Tests use the [2025-11-25 transport revision](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports). The proposed first tools, `list_findings` and `list_accounts`, return paginated redacted records. |
 

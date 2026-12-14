@@ -68,7 +68,7 @@ export const notification = {
 export const draft = {
   name: "synthetic-preview",
   kind: "web_bs4",
-  config: { url: "https://synthetic.example.invalid" },
+  config: { base_url: "https://synthetic.example.invalid", item_selector: ".record", fields: { lines: ".line" } },
 }
 
 export function paginated<T>(items: T[], params: URLSearchParams, defaultLimit = 50) {
@@ -80,6 +80,7 @@ export function paginated<T>(items: T[], params: URLSearchParams, defaultLimit =
 type Role = "admin" | "analyst" | "read_only"
 type RecordedRequest = { method: string; path: string; params: URLSearchParams; body: unknown }
 type StubResponse =
+  | { status: 204; body: "" }
   | { json: unknown; status?: number }
   | { body: string; contentType: string; status?: number }
 type Stub = (request: RecordedRequest) => StubResponse
@@ -216,6 +217,7 @@ export const test = base.extend<{
       if (method === "GET" && path === "/auth/api-keys") return respond([])
       if (method === "GET" && path === "/script-cookies") return respond([])
       if (method === "GET" && path === "/telegram-sessions") return respond([])
+      if (method === "GET" && path === "/assistant/history") return respond([])
       if (method === "GET" && path === "/assistant/settings") {
         return respond({ base_url: "https://provider.example.invalid/v1", model: "fixture-model", key_configured: true })
       }

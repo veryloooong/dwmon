@@ -1,3 +1,4 @@
+import { ProviderSettings } from "../components/Assistant"
 import { useEffect, useState } from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import {
@@ -453,6 +454,7 @@ export function SettingsPage() {
         </Stack>
       </Box>
 
+      {isAdmin && <ProviderSettings />}
       {isAdmin && (
         <Box className="dw-table-wrap">
           <Group px="sm" py="xs" justify="space-between" style={{ borderBottom: "1px solid var(--dw-border)" }}>

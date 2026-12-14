@@ -1,0 +1,238 @@
+import asyncio
+import json
+import re
+from time import monotonic
+from typing import Annotated
+from urllib.parse import urlsplit
+from uuid import uuid4
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api.deps import get_active_jwt_user, get_session, require_roles
+from app.api.pipeline_routers import SourceCreateRequest, _validate_collector_config, _validate_collector_keys
+from app.collectors.base import CollectionScope
+from app.db.models import AssistantSettings, AuditEvent, User
+from app.domain.enums import Role
+from app.repositories.assistant import Conversations, SqlAlchemyAssistantReads
+from app.repositories.sqlalchemy import SqlAlchemyScopeRepository
+from app.security.ssrf import validate_outbound_url_syntax
+from app.services.assistant import AssistantDraft, complete, context, read_tool
+
+router = APIRouter(prefix="/api/v1/assistant", tags=["assistant"])
+Admin = Annotated[User, Depends(require_roles(Role.ADMIN))]
+Member = Annotated[User, Depends(require_roles(Role.ADMIN, Role.ANALYST))]
+Session = Annotated[AsyncSession, Depends(get_session)]
+
+
+class ProviderInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    base_url: str = Field(max_length=512)
+    model: str = Field(min_length=1, max_length=128)
+    api_key: SecretStr = Field(min_length=1, max_length=1024)
+
+    @field_validator("base_url")
+    @classmethod
+    def check_url(cls, value: str) -> str:
+        try:
+            parsed = urlsplit(validate_outbound_url_syntax(value, require_https=True))
+            if parsed.query or parsed.fragment or "@" in parsed.netloc or "\\" in value or parsed.port == 0:
+                raise ValueError
+        except ValueError:
+            raise ValueError("Expected a public HTTPS provider URL without credentials or query") from None
+        return value.rstrip("/")
+
+
+class ProviderView(BaseModel):
+    base_url: str = ""
+    model: str = ""
+    key_configured: bool = False
+
+
+class Question(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    message: str = Field(min_length=1, max_length=4000)
+
+
+class Exchange(BaseModel):
+    message: str
+    reply: str
+
+
+class Preview(BaseModel):
+    status: str
+    metrics: dict[str, int]
+
+
+def audit(session: AsyncSession, user: User, action: str, **diff) -> None:
+    session.add(
+        AuditEvent(
+            actor=user.username,
+            action=f"assistant.{action}",
+            target_type="assistant",
+            target_id=user.id,
+            diff=diff,
+        )
+    )
+
+
+@router.get("/settings")
+async def settings(session: Session, user: Admin) -> ProviderView:
+    row = await session.get(AssistantSettings, 1)
+    if not row:
+        return ProviderView()
+    return ProviderView(base_url=row.base_url, model=row.model, key_configured=True)
+
+
+@router.put("/settings")
+async def configure(body: ProviderInput, request: Request, session: Session, user: Admin) -> ProviderView:
+    key = body.api_key.get_secret_value().strip()
+    if not key or not key.isascii() or not key.isprintable():
+        raise HTTPException(422, "Invalid provider key")
+    await session.merge(
+        AssistantSettings(
+            id=1,
+            base_url=body.base_url,
+            model=body.model,
+            key_encrypted=request.app.state.cipher.encrypt_bytes(key.encode()),
+            revision=uuid4(),
+        )
+    )
+    audit(session, user, "settings")
+    await session.commit()
+    return ProviderView(base_url=body.base_url, model=body.model, key_configured=True)
+
+
+@router.get("/history")
+async def history(request: Request, session: Session, user: Member) -> list[Exchange]:
+    rows = await Conversations(session, request.app.state.cipher, user.id).load()
+    return [Exchange.model_validate(row) for row in rows]
+
+
+@router.delete("/history", status_code=204)
+async def clear_history(request: Request, session: Session, user: Member) -> None:
+    await Conversations(session, request.app.state.cipher, user.id).clear()
+    audit(session, user, "clear")
+    await session.commit()
+
+
+def validate_draft(draft: AssistantDraft) -> None:
+    cfg = draft.config
+    try:
+        SourceCreateRequest.model_validate(draft.model_dump())
+        _validate_collector_keys(draft.kind, cfg)
+        _validate_collector_config(draft.kind, cfg)
+        if draft.kind == "telegram_channel":
+            if set(cfg) != {"channel"} or not isinstance(cfg["channel"], str) or not cfg["channel"].strip():
+                raise ValueError
+        if draft.kind == "web_bs4":
+            if set(cfg) != {"base_url", "item_selector", "fields"} or set(cfg["fields"]) != {"lines"}:
+                raise ValueError
+            if not all(
+                isinstance(s, str) and s.strip()
+                for s in (
+                    cfg["base_url"],
+                    cfg["item_selector"],
+                    cfg["fields"]["lines"],
+                )
+            ):
+                raise ValueError
+    except (ValueError, TypeError, HTTPException):
+        raise HTTPException(422, "Invalid source draft") from None
+
+
+async def admit(request: Request, session: AsyncSession, user: User, action: str) -> Conversations:
+    store = Conversations(session, request.app.state.cipher, user.id)
+    if not await store.admit(f"assistant.{action}"):
+        raise HTTPException(429, "Assistant rate limit reached")
+    audit(session, user, action)
+    await session.commit()
+    return store
+
+
+@router.post("/drafts/dry-run")
+async def preview(body: AssistantDraft, request: Request, session: Session, user: Admin) -> Preview:
+    validate_draft(body)
+    await admit(request, session, user, "dry_run")
+    rule = await SqlAlchemyScopeRepository(session).get_or_create_default()
+    scope = CollectionScope(tuple(rule.company_domains), tuple(rule.exclusion_patterns))
+    await session.commit()
+    try:
+        collector = request.app.state.collector_registry.get(body.kind)
+        async with asyncio.timeout(60):
+            result = await collector.collect(body.config, {}, dry_run=True, scope=scope)
+    except Exception:
+        raise HTTPException(502, "Draft preview failed") from None
+    metrics = {"fetched": len(result.observations), "new_rows": 0}
+    if isinstance(result.metrics.get("candidates"), int):
+        metrics["candidates"] = result.metrics["candidates"]
+    return Preview(status="succeeded", metrics=metrics)
+
+
+@router.post("/chat", response_class=StreamingResponse)
+async def chat(body: Question, request: Request, session: Session, user: Member):
+    state = request.app.state
+    cfg = await session.get(AssistantSettings, 1)
+    if not cfg:
+        raise HTTPException(409, "An administrator must configure the assistant in Settings")
+    key = state.cipher.decrypt_bytes(cfg.key_encrypted).decode()
+    if key in body.message or re.search(
+        r"""(?i)\b(?:(?:password|passwd|api[_ -]?key|authorization|cookie)\b["']?\s*[:=]|bearer\s+\S|dwmon_[a-z0-9]{16})""",
+        body.message,
+    ):
+        raise HTTPException(422, "Remove credentials before sending a message")
+    store = await admit(request, session, user, "chat")
+    messages = context(await store.load(), cfg.revision, body.message)
+    await session.commit()
+    claims = request.state.jwt_claims
+
+    async def authorize(db):
+        current = await get_active_jwt_user(db, user.id, claims)
+        provider = await db.get(AssistantSettings, 1)
+        if not current or current.role != user.role or not provider or provider.revision != cfg.revision:
+            raise PermissionError
+
+    async def invoke(name, args):
+        async with state.session_factory() as db:
+            await authorize(db)
+            if name == "draft_source_config":
+                validate_draft(AssistantDraft.model_validate(args))
+                result = {"preview": True}
+            else:
+                result = await read_tool(SqlAlchemyAssistantReads(db), name, args)
+            audit(db, user, "tool", tool=name)
+            await db.commit()
+            return result
+
+    async def events():
+        try:
+            async with asyncio.timeout(90):
+                reply = []
+                check_at = 0
+                async for event, data in complete(
+                    cfg.base_url, cfg.model, key, messages, user.role == Role.ADMIN, invoke
+                ):
+                    if monotonic() >= check_at:
+                        async with state.session_factory() as db:
+                            await authorize(db)
+                        check_at = monotonic() + 1
+                    if event == "delta":
+                        reply.append(data["text"])
+                    yield f"event: {event}\ndata: {json.dumps(data)}\n\n"
+                async with state.session_factory() as db:
+                    await authorize(db)
+                    await Conversations(db, state.cipher, user.id).append(
+                        cfg.revision, body.message, "".join(reply)
+                    )
+                    await db.commit()
+            yield "event: done\ndata: {}\n\n"
+        except Exception:
+            yield 'event: error\ndata: {"message":"Assistant request failed"}\n\n'
+
+    return StreamingResponse(
+        events(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+    )
