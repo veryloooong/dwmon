@@ -9,6 +9,16 @@ Follow these steps to bring up a working `dwmon` instance on Docker Compose with
 - Disk-backed storage for `./data/` (archive extraction scratch space should never sit on RAM-backed `/tmp`)
 - Telegram API credentials (`TG_API_ID`, `TG_API_HASH` from `https://my.telegram.org`) if you want `telegram_channel` collectors
 
+## Quick install
+
+To automate steps 1 through 4 (checking Docker and Python, generating or validating `.env`, creating runtime directories, starting Docker Compose, and running migrations):
+
+```bash
+./install.sh --init-env
+```
+
+Pass `--dry-run` to check prerequisites and `.env` without starting containers, or `--no-build` to reuse existing images. Then continue at [step 5](#5-create-the-initial-admin-account) to create the initial admin user.
+
 ## 1. Clone and create runtime directories
 
 Database files, artifacts, cookies, and Telegram sessions stay on the host outside Git (all ignored by `.gitignore`):

@@ -51,6 +51,15 @@ External AI clients can connect over stateless Streamable HTTP (`2025-11-25`) at
 
 ## Quick start
 
+Run the install script to check Docker and Python, generate `.env` with fresh secrets, create runtime directories, build and start the stack, and apply migrations:
+
+```bash
+./install.sh --init-env
+docker compose exec -it api uv run dwmon create-admin --username admin --role admin
+```
+
+If you prefer manual setup:
+
 ```bash
 cp .env.example .env
 chmod 600 .env
