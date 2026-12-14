@@ -342,3 +342,21 @@ async def test_mcp_enforces_per_key_rate_limit(mcp_client, api_app, reader_key):
     assert r1.status_code == 200
     assert r2.status_code == 200
     assert r3.status_code == 429
+
+
+async def test_mcp_instructions_and_tool_results_mark_untrusted_data(mcp_client, reader_key, open_mcp_session):
+    init_reply = rpc_response(await post(mcp_client, reader_key, rpc_body("initialize", INIT, 1)), 1)["result"]
+    instructions = init_reply.get("instructions", "").lower()
+    assert "untrusted" in instructions
+    assert "never" in instructions and "instruction" in instructions
+
+    request, _ = await open_mcp_session()
+    findings = tool_result(await request("tools/call", {"name": "list_findings", "arguments": {"limit": 1}}))
+    assert findings["_data_classification"] == "untrusted_scraped_data"
+    assert "untrusted" in findings["_notice"].lower()
+    assert findings["total"] >= 1
+
+    accounts = tool_result(await request("tools/call", {"name": "list_accounts", "arguments": {"limit": 1}}))
+    assert accounts["_data_classification"] == "untrusted_scraped_data"
+    assert "untrusted" in accounts["_notice"].lower()
+

@@ -30,9 +30,28 @@ export async function streamChat(
         if (event === "event: done") return
         if (event === "event: error") throw new Error("Assistant request failed. Check provider settings.")
         if (!data?.startsWith("data: ")) continue
-        const payload = JSON.parse(data.slice(6))
-        if (event === "event: delta") append(payload.text)
-        if (event === "event: source_draft") preview(payload)
+        let payload: unknown
+        try {
+          payload = JSON.parse(data.slice(6))
+        } catch {
+          continue
+        }
+        if (!payload || typeof payload !== "object") continue
+        if (event === "event: delta") {
+          const text = (payload as { text?: unknown }).text
+          if (typeof text === "string") append(text)
+        }
+        if (event === "event: source_draft") {
+          const candidate = payload as { name?: unknown; kind?: unknown; config?: unknown }
+          if (
+            typeof candidate.name === "string"
+            && typeof candidate.kind === "string"
+            && candidate.config !== null
+            && typeof candidate.config === "object"
+          ) {
+            preview(payload as AssistantDraft)
+          }
+        }
       }
     }
   } finally {

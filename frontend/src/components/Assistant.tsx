@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react"
-import { useQuery } from "@tanstack/react-query"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   ActionIcon, Alert, Box, Button, Code, Drawer, Group, PasswordInput, Stack, Text, Textarea, TextInput, Tooltip,
 } from "@mantine/core"
@@ -15,14 +15,32 @@ type ProviderInput = components["schemas"]["ProviderInput"]
 type Preview = components["schemas"]["Preview"]
 
 export function ProviderSettings() {
+  const queryClient = useQueryClient()
   const { data, isError } = useQuery({
     queryKey: ["assistant", "settings"],
     queryFn: () => apiFetch<Provider>("/assistant/settings"),
   })
   const [key, setKey] = useState("")
-  const [operation, setOperation] = useState<"save" | "test" | null>(null)
+  const [operation, setOperation] = useState<"save" | "test" | "remove" | null>(null)
   const [saved, setSaved] = useState(false)
   const [feedback, setFeedback] = useState<{ text: string; error?: boolean }>()
+
+  async function removeProvider() {
+    if (operation) return
+    setOperation("remove")
+    setFeedback(undefined)
+    try {
+      await apiFetch("/assistant/settings", { method: "DELETE" })
+      setKey("")
+      setSaved(false)
+      await queryClient.invalidateQueries({ queryKey: ["assistant", "settings"] })
+      setFeedback({ text: "Provider removed" })
+    } catch {
+      setFeedback({ text: "Could not remove provider.", error: true })
+    } finally {
+      setOperation(null)
+    }
+  }
 
   return (
     <Box className="dw-panel" p="md">
@@ -34,7 +52,7 @@ export function ProviderSettings() {
         </Text>
         {isError && <Alert color="red">Could not load provider settings.</Alert>}
         {data && (
-          <form onSubmit={async event => {
+          <form key={`${data.endpoint_url}|${data.model}|${data.key_configured}`} onSubmit={async event => {
             event.preventDefault()
             if (operation) return
             const submitter = (event.nativeEvent as SubmitEvent).submitter as HTMLButtonElement | null
@@ -52,7 +70,8 @@ export function ProviderSettings() {
                 await apiFetch("/assistant/settings/test", { method: "POST", body: JSON.stringify(body) })
                 setFeedback({ text: "Test request succeeded" })
               } else {
-                await apiFetch<Provider>("/assistant/settings", { method: "PUT", body: JSON.stringify(body) })
+                const next = await apiFetch<Provider>("/assistant/settings", { method: "PUT", body: JSON.stringify(body) })
+                queryClient.setQueryData(["assistant", "settings"], next)
                 setSaved(true)
                 setFeedback({ text: "Provider saved" })
               }
@@ -78,11 +97,17 @@ export function ProviderSettings() {
                 placeholder={data.key_configured || saved ? "Key configured" : "Enter provider key"}
                 value={key} onChange={e => setKey(e.currentTarget.value)} />
               <Group>
-                <Button type="submit" loading={operation === "save"} disabled={operation === "test"} size="xs">
+                <Button type="submit" loading={operation === "save"} disabled={operation !== null && operation !== "save"} size="xs">
                   Save provider
                 </Button>
                 <Button type="submit" value="test" variant="default" loading={operation === "test"}
-                  disabled={operation === "save"} size="xs">Test connection</Button>
+                  disabled={operation !== null && operation !== "test"} size="xs">Test connection</Button>
+                {(data.key_configured || saved) && (
+                  <Button type="button" variant="subtle" color="red" loading={operation === "remove"}
+                    disabled={operation !== null && operation !== "remove"} size="xs" onClick={() => void removeProvider()}>
+                    Remove provider
+                  </Button>
+                )}
                 {feedback && <Text size="sm" c={feedback.error ? "red" : "cyan"}
                   role={feedback.error ? "alert" : "status"}>{feedback.text}</Text>}
               </Group>

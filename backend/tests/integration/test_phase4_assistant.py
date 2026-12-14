@@ -694,3 +694,73 @@ async def test_list_notifications_respects_per_user_read_state_and_omits_body(
     assert read_events(await chat(api_client, analyst, "Critical unread alerts?"))[-1][0] == "done"
     analyst_items = json.loads(calls[-1]["messages"][-1]["content"])["notifications"]
     assert [n["title"] for n in analyst_items] == ["New P1 candidate: alice@monitored.example"]
+
+
+async def test_assistant_audit_captures_provider_host_model_args_and_counts(
+    api_client, configure_assistant, provider,
+):
+    headers = await configure_assistant()
+    calls, responses = provider
+    responses.extend([
+        tool_call("query_findings", {"username": FINDING_USERNAME, "limit": 5}),
+        completion({"content": "Found one."}, "stop"),
+    ])
+    assert read_events(await chat(api_client, headers, "Find alice"))[-1][0] == "done"
+
+    audit = (await api_client.get("/api/v1/audit", headers=headers)).json()["items"]
+    settings_event = next(e for e in audit if e["action"] == "assistant.settings")
+    assert settings_event["diff"]["provider_host"] == "provider.example.invalid"
+    assert settings_event["diff"]["model"] == MODEL
+    assert PROVIDER_KEY not in json.dumps(settings_event)
+
+    chat_event = next(e for e in audit if e["action"] == "assistant.chat")
+    assert chat_event["diff"]["provider_host"] == "provider.example.invalid"
+    assert chat_event["diff"]["model"] == MODEL
+
+    tool_event = next(e for e in audit if e["action"] == "assistant.tool")
+    assert tool_event["diff"]["tool"] == "query_findings"
+    assert tool_event["diff"]["provider_host"] == "provider.example.invalid"
+    assert tool_event["diff"]["model"] == MODEL
+    assert tool_event["diff"]["args"] == {"username": FINDING_USERNAME, "limit": 5}
+    assert tool_event["diff"]["result_count"] == 1
+    assert PROVIDER_KEY not in json.dumps(tool_event)
+    assert FINDING_PASSWORD not in json.dumps(tool_event)
+
+
+@pytest.mark.parametrize("role, status", [(None, 401), ("viewer", 403), ("analyst", 403)])
+async def test_only_admin_can_delete_provider_settings(api_client, login_as, role, status):
+    headers = {} if role is None else await login_as(role)
+    resp = await api_client.delete(SETTINGS, headers=headers)
+    assert resp.status_code == status
+
+
+async def test_admin_can_delete_provider_settings_and_disable_chat(
+    api_client, configure_assistant, provider,
+):
+    headers = await configure_assistant()
+    assert (await api_client.get(SETTINGS, headers=headers)).json()["key_configured"] is True
+
+    deleted = await api_client.delete(SETTINGS, headers=headers)
+    assert deleted.status_code == 204
+
+    after = await api_client.get(SETTINGS, headers=headers)
+    assert after.status_code == 200
+    assert after.json() == {"endpoint_url": "", "model": "", "key_configured": False}
+
+    blocked = await chat(api_client, headers, "Summarize findings.")
+    assert blocked.status_code == 409
+    assert not provider[0]
+
+    audit = (await api_client.get("/api/v1/audit", headers=headers)).json()["items"]
+    del_event = next(e for e in audit if e["action"] == "assistant.settings_delete")
+    assert del_event["diff"] == {
+        "provider_host": "provider.example.invalid",
+        "model": MODEL,
+        "removed": True,
+    }
+    assert PROVIDER_KEY not in json.dumps(del_event)
+
+    # Idempotent delete when already unconfigured
+    second = await api_client.delete(SETTINGS, headers=headers)
+    assert second.status_code == 204
+

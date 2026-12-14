@@ -1,10 +1,11 @@
 import asyncio
 import json
 import re
+from enum import Enum
 from time import monotonic
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
@@ -89,6 +90,38 @@ class Preview(BaseModel):
     metrics: dict[str, int]
 
 
+def _provider_host(endpoint_url: str) -> str:
+    return (urlsplit(endpoint_url).hostname or "").lower()
+
+
+def _summarize_tool_args(args: dict[str, Any]) -> dict[str, Any]:
+    summary: dict[str, Any] = {}
+    for k, v in args.items():
+        if v is None or k == "config":
+            continue
+        if isinstance(v, Enum):
+            summary[k] = v.value
+        elif isinstance(v, UUID):
+            summary[k] = str(v)
+        elif isinstance(v, (bool, int)):
+            summary[k] = v
+        elif isinstance(v, str):
+            summary[k] = v[:128]
+    return summary
+
+
+def _result_count(result: dict[str, Any]) -> int | None:
+    for key in ("findings", "accounts", "sources", "runs", "stages", "quotas", "notifications"):
+        val = result.get(key)
+        if isinstance(val, list):
+            return len(val)
+    for key in ("total", "findings_total"):
+        val = result.get(key)
+        if isinstance(val, int):
+            return val
+    return None
+
+
 def audit(session: AsyncSession, user: User, action: str, **diff) -> None:
     session.add(
         AuditEvent(
@@ -121,9 +154,25 @@ async def configure(body: ProviderInput, request: Request, session: Session, use
             revision=uuid4(),
         )
     )
-    audit(session, user, "settings")
+    audit(session, user, "settings", provider_host=_provider_host(body.endpoint_url), model=body.model)
     await session.commit()
     return ProviderView(endpoint_url=body.endpoint_url, model=body.model, key_configured=True)
+
+
+@router.delete("/settings", status_code=204)
+async def remove_settings(session: Session, user: Admin) -> None:
+    row = await session.get(AssistantSettings, 1)
+    if row is not None:
+        diff: dict[str, Any] = {
+            "provider_host": _provider_host(row.endpoint_url),
+            "model": row.model,
+            "removed": True,
+        }
+        await session.delete(row)
+    else:
+        diff = {"removed": False}
+    audit(session, user, "settings_delete", **diff)
+    await session.commit()
 
 
 @router.get("/history")
@@ -164,18 +213,25 @@ def validate_draft(draft: AssistantDraft) -> None:
         raise HTTPException(422, "Invalid source draft") from None
 
 
-async def admit(request: Request, session: AsyncSession, user: User, action: str) -> Conversations:
+async def admit(request: Request, session: AsyncSession, user: User, action: str, **diff) -> Conversations:
     store = Conversations(session, request.app.state.cipher, user.id)
     if not await store.admit(f"assistant.{action}"):
         raise HTTPException(429, "Assistant rate limit reached")
-    audit(session, user, action)
+    audit(session, user, action, **diff)
     await session.commit()
     return store
 
 
 @router.post("/settings/test")
 async def test_provider(body: ProviderInput, request: Request, session: Session, user: Admin) -> ProviderTestResult:
-    await admit(request, session, user, "test_provider")
+    await admit(
+        request,
+        session,
+        user,
+        "test_provider",
+        provider_host=_provider_host(body.endpoint_url),
+        model=body.model,
+    )
 
     async def reject_tool_call(_name: str, _args: dict) -> dict:
         raise ValueError("Unexpected tool call in provider test")
@@ -204,7 +260,7 @@ async def test_provider(body: ProviderInput, request: Request, session: Session,
 @router.post("/drafts/dry-run")
 async def preview(body: AssistantDraft, request: Request, session: Session, user: Admin) -> Preview:
     validate_draft(body)
-    await admit(request, session, user, "dry_run")
+    await admit(request, session, user, "dry_run", kind=body.kind, name=body.name)
     rule = await SqlAlchemyScopeRepository(session).get_or_create_default()
     scope = CollectionScope(tuple(rule.company_domains), tuple(rule.exclusion_patterns))
     await session.commit()
@@ -232,7 +288,8 @@ async def chat(body: Question, request: Request, session: Session, user: Member)
         body.message,
     ):
         raise HTTPException(422, "Remove credentials before sending a message")
-    store = await admit(request, session, user, "chat")
+    provider_host = _provider_host(cfg.endpoint_url)
+    store = await admit(request, session, user, "chat", provider_host=provider_host, model=cfg.model)
     messages = context(await store.load(), cfg.revision, body.message)
     await session.commit()
     claims = request.state.jwt_claims
@@ -251,7 +308,16 @@ async def chat(body: Question, request: Request, session: Session, user: Member)
                 result = {"preview": True}
             else:
                 result = await read_tool(SqlAlchemyAssistantReads(db, user.id), name, args)
-            audit(db, user, "tool", tool=name)
+            tool_diff: dict[str, Any] = {
+                "tool": name,
+                "provider_host": provider_host,
+                "model": cfg.model,
+                "args": _summarize_tool_args(args),
+            }
+            count = _result_count(result)
+            if count is not None:
+                tool_diff["result_count"] = count
+            audit(db, user, "tool", **tool_diff)
             await db.commit()
             return result
 

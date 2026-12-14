@@ -963,7 +963,7 @@ class TelegramChannelCollector:
                                 rg_pattern,
                                 scope=scope,
                             )
-                        except (TelegramArchiveExtractionError, TimeoutError):
+                        except (TelegramArchiveExtractionError, TimeoutError, subprocess.TimeoutExpired, RuntimeError):
                             failed_extractions += 1
                             await scope.report(ProgressCode.SKIP_EXTRACT_FAILED, item=item.msg_id)
                             if retain and original is not None:

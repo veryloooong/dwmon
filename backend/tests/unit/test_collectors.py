@@ -1390,3 +1390,67 @@ async def test_failed_archive_available_to_retention_after_scratch_cleanup(tmp_p
     expected = "Could not store" if storage_error else "Retained"
     assert any(expected in line and "81" in line for line in progress)
     assert all("private.zip" not in line for line in progress)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "rg_error",
+    [
+        RuntimeError("ripgrep failed with exit code 2"),
+        subprocess.TimeoutExpired(cmd=["rg"], timeout=300),
+    ],
+)
+async def test_telegram_ripgrep_failures_are_isolated_per_message(tmp_path, monkeypatch, rg_error):
+    (tmp_path / "tg.session").touch()
+    archive_payload = b"synthetic archive triggering rg failure"
+    text_payload = b"https://portal.monitored.example:alice@monitored.example:ValidPass123!\n"
+    now = datetime.now(UTC)
+    bad_msg = SimpleNamespace(
+        id=101,
+        date=now - timedelta(minutes=2),
+        raw_text="",
+        document=SimpleNamespace(size=len(archive_payload), attributes=[SimpleNamespace(file_name="bad.zip")]),
+    )
+    good_msg = SimpleNamespace(
+        id=102,
+        date=now - timedelta(minutes=1),
+        raw_text="",
+        document=SimpleNamespace(size=len(text_payload), attributes=[SimpleNamespace(file_name="good.txt")]),
+    )
+
+    class MixedClient(_FakeTelethonClient):
+        async def download_media(self, msg, file, progress_callback=None):
+            Path(file).write_bytes(archive_payload if msg.id == 101 else text_payload)
+            return file
+
+    def fake_extract(cmd, ext_dir, *, max_bytes, max_members):
+        (ext_dir / "extracted.txt").write_text("portal.monitored.example:u:p\n", encoding="utf-8")
+        return True
+
+    def fake_scan(target, scope, rg_pattern):
+        if Path(target).is_dir():
+            raise rg_error
+        return [text_payload.decode("utf-8").strip()]
+
+    monkeypatch.setattr("app.collectors.telegram_channel.inspect_archive_limits", lambda *_: None)
+    monkeypatch.setattr(TelegramChannelCollector, "_run_7z_extract_bounded", classmethod(lambda cls, *a, **kw: fake_extract(*a, **kw)))
+    monkeypatch.setattr("app.collectors.telegram_channel.scan_scope_lines", fake_scan)
+
+    retained = []
+
+    async def retain(stream, message_id, suffix):
+        retained.append((message_id, suffix, stream.read()))
+        return True
+
+    collector = TelegramChannelCollector(lambda *_: MixedClient([bad_msg, good_msg]), _deployment_settings(tmp_path))
+    scope = CollectionScope(DEFAULT_SCOPE.company_domains, (), on_failed_archive=retain)
+    result = await collector.collect({"api_id": 123, "api_hash": "fixture"}, {}, scope=scope)
+
+    assert result.metrics["failed_extractions"] == 1
+    assert result.updated_checkpoint["extract_failures"] == {"101": 1}
+    assert retained == [(101, ".zip", archive_payload)]
+    assert len(result.observations) == 1
+    assert result.observations[0].username == "alice@monitored.example"
+    assert 102 in result.updated_checkpoint["seen"]
+    assert 101 not in result.updated_checkpoint["seen"]
+

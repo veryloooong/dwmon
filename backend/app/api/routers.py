@@ -750,7 +750,10 @@ async def export_csv(
     return Response(
         content=data,
         media_type="text/csv",
-        headers={"Content-Disposition": 'attachment; filename="leaked-credentials.csv"'},
+        headers={
+            "Content-Disposition": 'attachment; filename="leaked-credentials.csv"',
+            "Cache-Control": "no-store",
+        },
     )
 
 
@@ -772,7 +775,10 @@ async def export_xlsx_full(
     return Response(
         content=data,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition": 'attachment; filename="leaked-credentials.xlsx"'},
+        headers={
+            "Content-Disposition": 'attachment; filename="leaked-credentials.xlsx"',
+            "Cache-Control": "no-store",
+        },
     )
 
 
@@ -793,5 +799,8 @@ async def export_xlsx_redacted(
     return Response(
         content=data,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition": 'attachment; filename="leaked-credentials-redacted.xlsx"'},
+        headers={
+            "Content-Disposition": 'attachment; filename="leaked-credentials-redacted.xlsx"',
+            "Cache-Control": "no-store",
+        },
     )

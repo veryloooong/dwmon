@@ -2433,6 +2433,23 @@
       }
     },
     "/api/v1/assistant/settings": {
+      "delete": {
+        "operationId": "remove_settings_api_v1_assistant_settings_delete",
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Remove Settings",
+        "tags": [
+          "assistant"
+        ]
+      },
       "get": {
         "operationId": "settings_api_v1_assistant_settings_get",
         "responses": {

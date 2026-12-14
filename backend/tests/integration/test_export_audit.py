@@ -28,3 +28,12 @@ async def test_export_audit_preserves_legacy_entries_and_records_plaintext_by_fo
     assert len(current) == len(expected_privacy)
     assert {row["action"] for row in current} == {"findings.export"}
     assert {row["diff"]["format"]: row["diff"]["includes_plaintext"] for row in current} == expected_privacy
+
+
+async def test_exports_set_cache_control_no_store(api_client, login_as):
+    analyst = await login_as("analyst")
+    for export_format in ("csv", "xlsx", "xlsx-redacted"):
+        response = await api_client.get(f"/api/v1/exports/{export_format}", headers=analyst)
+        assert response.status_code == 200
+        assert response.headers.get("cache-control") == "no-store"
+

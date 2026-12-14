@@ -102,7 +102,8 @@ export interface paths {
         /** Configure */
         put: operations["configure_api_v1_assistant_settings_put"];
         post?: never;
-        delete?: never;
+        /** Remove Settings */
+        delete: operations["remove_settings_api_v1_assistant_settings_delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -1934,6 +1935,24 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
+            };
+        };
+    };
+    remove_settings_api_v1_assistant_settings_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

@@ -77,6 +77,30 @@ test("tests the entered provider endpoint without saving settings", async ({ pag
   expect(api.requests.filter(r => r.path === "/assistant/settings" && r.method === "PUT")).toHaveLength(0)
 })
 
+test("admin can remove configured assistant provider", async ({ page, api }) => {
+  let removed = false
+  api.stub("GET", "/assistant/settings", () => ({
+    json: removed
+      ? { endpoint_url: "", model: "", key_configured: false }
+      : { endpoint_url: "https://provider.example.invalid/v1/chat/completions", model: "fixture-model", key_configured: true },
+  }))
+  api.stub("DELETE", "/assistant/settings", () => {
+    removed = true
+    return { status: 204, body: "" }
+  })
+
+  await signIn(page)
+  await page.getByRole("link", { name: "Settings" }).click()
+  const removeBtn = page.getByRole("button", { name: "Remove provider" })
+  await expect(removeBtn).toBeVisible()
+  await removeBtn.click()
+
+  await expect(page.getByText("Provider removed")).toBeVisible()
+  await expect(removeBtn).toHaveCount(0)
+  await expect(page.getByLabel("Provider model")).toHaveValue("")
+  expect(api.requests.filter(r => r.path === "/assistant/settings" && r.method === "DELETE")).toHaveLength(1)
+})
+
 test("assistant renders markdown tables and blocks raw HTML in replies", async ({ page, api }) => {
   const markdownReply = [
     "### Top findings",

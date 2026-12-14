@@ -1,3 +1,4 @@
+import { useQueryClient } from "@tanstack/react-query"
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react"
 
 import { apiClient, apiFetch, getStoredToken, setStoredToken } from "../api/client"
@@ -16,6 +17,7 @@ interface AuthContextValue {
 const AuthContext = createContext<AuthContextValue | null>(null)
 
 export function AuthProvider({ children }: { children: ReactNode }) {
+  const queryClient = useQueryClient()
   const [user, setUser] = useState<UserOut | null>(null)
   const [isLoading, setIsLoading] = useState<boolean>(Boolean(getStoredToken()))
 
@@ -31,11 +33,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setUser(me)
     } catch {
       setStoredToken(null)
+      queryClient.clear()
       setUser(null)
     } finally {
       setIsLoading(false)
     }
-  }, [])
+  }, [queryClient])
 
   useEffect(() => {
     void loadMe()
@@ -47,11 +50,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         method: "POST",
         body: JSON.stringify({ username, password }),
       })
+      queryClient.clear()
       setStoredToken(tok.access_token)
       const me = await apiFetch<UserOut>("/auth/me")
       setUser(me)
     },
-    [],
+    [queryClient],
   )
 
   const logout = useCallback(async () => {
@@ -65,9 +69,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
     if (getStoredToken() === token) {
       setStoredToken(null)
+      queryClient.clear()
       setUser(null)
     }
-  }, [])
+  }, [queryClient])
 
   const canReveal = user?.role === "admin" || user?.role === "analyst"
   const canTriage = canReveal
