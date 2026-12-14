@@ -305,7 +305,7 @@ class AssistantSettings(Base):
     __tablename__ = "assistant_settings"
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    base_url: Mapped[str] = mapped_column(String(512))
+    endpoint_url: Mapped[str] = mapped_column(String(529))
     model: Mapped[str] = mapped_column(String(128))
     key_encrypted: Mapped[bytes] = mapped_column(LargeBinary)
     revision: Mapped[UUID] = mapped_column(Uuid)

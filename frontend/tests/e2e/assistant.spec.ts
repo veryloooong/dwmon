@@ -43,13 +43,36 @@ test("history loads and clears without contacting the provider", async ({ page, 
 })
 
 test("admin configures provider without retaining the typed key", async ({ page, api }) => {
-  api.stub("PUT", "/assistant/settings", () => ({ json: { base_url: "https://provider.example.invalid/v1", model: "fixture-model", key_configured: true } }))
+  api.stub("PUT", "/assistant/settings", () => ({ json: { endpoint_url: "https://provider.example.invalid/v1/chat/completions", model: "fixture-model", key_configured: true } }))
   await signIn(page)
   await page.getByRole("link", { name: "Settings" }).click()
   await expect(page.getByLabel("Provider model")).toHaveValue("fixture-model")
+  const endpoint = page.getByRole("textbox", { name: "Chat Completions endpoint URL" })
+  await expect(endpoint).toHaveValue("https://provider.example.invalid/v1/chat/completions")
   const key = page.getByLabel("Provider API key", { exact: true })
   await key.fill("synthetic")
-  await page.getByRole("button", { name: "Save provider" }).click()
+  const save = page.getByRole("button", { name: "Save provider" })
+  await endpoint.fill("https://provider.example.invalid/gateway/conversation")
+  await save.click()
   await expect(key).toHaveValue("")
-  expect(api.requests.filter(r => r.path === "/assistant/settings" && r.method === "PUT")).toHaveLength(1)
+  const saves = api.requests.filter(r => r.path === "/assistant/settings" && r.method === "PUT")
+  expect(saves).toHaveLength(1)
+  expect(saves[0].body).toMatchObject({ endpoint_url: "https://provider.example.invalid/gateway/conversation" })
+})
+
+
+test("tests the entered provider endpoint without saving settings", async ({ page, api }) => {
+  api.stub("POST", "/assistant/settings/test", () => ({ json: { status: "ok" } }))
+  await signIn(page)
+  await page.getByRole("link", { name: "Settings" }).click()
+  await page.getByRole("textbox", { name: "Chat Completions endpoint URL" }).fill("https://provider.example.invalid/custom")
+  const key = page.getByLabel("Provider API key", { exact: true })
+  await key.fill("synthetic")
+  await page.getByRole("button", { name: "Test connection" }).click()
+  await expect(page.getByText("Test request succeeded")).toBeVisible()
+  await expect(key).toHaveValue("synthetic")
+  expect(api.requests.filter(r => r.path === "/assistant/settings/test").map(r => r.body)).toEqual([
+    { endpoint_url: "https://provider.example.invalid/custom", model: "fixture-model", api_key: "synthetic" },
+  ])
+  expect(api.requests.filter(r => r.path === "/assistant/settings" && r.method === "PUT")).toHaveLength(0)
 })

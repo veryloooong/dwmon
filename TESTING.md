@@ -64,7 +64,8 @@ The default backend test run skips both suites. Phase 4 uses a simulated provide
 
 | Surface | Contract |
 | --- | --- |
-| Assistant settings | Admin-only `GET` and `PUT /api/v1/assistant/settings`. Writes accept `base_url`, `model`, and `api_key`. Use a public HTTPS endpoint. Responses report `key_configured` and omit the key. Saving settings starts a new provider context. |
+| Assistant settings | Admin-only `GET` and `PUT /api/v1/assistant/settings`. Writes accept `endpoint_url`, `model`, and `api_key`. Enter the full public HTTPS URL that accepts Chat Completions requests. Responses report `key_configured` and omit the key. Saving settings starts a new provider context. |
+| Provider test | Admin-only `POST /api/v1/assistant/settings/test` uses the same fields to send a fixed sample prompt. The test checks streaming and leaves settings and history intact. |
 | Chat | Admin and analyst sessions only. `POST /api/v1/assistant/chat` accepts a `message` and returns JSON payloads in SSE events named `delta`, `source_draft`, `error`, and `done`. Tests intercept the provider's OpenAI-compatible Chat Completions stream at the HTTP transport. |
 | History | `GET /api/v1/assistant/history` returns the signed-in user's last 50 exchanges. `DELETE` clears them. The provider receives a system prompt, up to five prior messages from the current provider configuration and the new message. |
 | Limits | Each user can send 10 chat requests and 10 draft previews per minute. Chat accepts up to 4,000 characters and allows five provider rounds within 90 seconds. |

@@ -10,6 +10,7 @@ import { apiFetch } from "../api/client"
 import type { components } from "../api/schema.generated"
 
 type Provider = components["schemas"]["ProviderView"]
+type ProviderInput = components["schemas"]["ProviderInput"]
 type Preview = components["schemas"]["Preview"]
 
 export function ProviderSettings() {
@@ -18,9 +19,9 @@ export function ProviderSettings() {
     queryFn: () => apiFetch<Provider>("/assistant/settings"),
   })
   const [key, setKey] = useState("")
-  const [saving, setSaving] = useState(false)
+  const [operation, setOperation] = useState<"save" | "test" | null>(null)
   const [saved, setSaved] = useState(false)
-  const [error, setError] = useState(false)
+  const [feedback, setFeedback] = useState<{ text: string; error?: boolean }>()
 
   return (
     <Box className="dw-panel" p="md">
@@ -34,37 +35,56 @@ export function ProviderSettings() {
         {data && (
           <form onSubmit={async event => {
             event.preventDefault()
-            const form = new FormData(event.currentTarget)
-            setSaving(true)
-            setError(false)
-            setSaved(false)
+            if (operation) return
+            const submitter = (event.nativeEvent as SubmitEvent).submitter as HTMLButtonElement | null
+            const action = submitter?.value === "test" ? "test" : "save"
+            const fields = new FormData(event.currentTarget)
+            const body: ProviderInput = {
+              endpoint_url: String(fields.get("endpoint_url")).trim(),
+              model: String(fields.get("model")).trim(),
+              api_key: key,
+            }
+            setOperation(action)
+            setFeedback(undefined)
             try {
-              await apiFetch<Provider>("/assistant/settings", {
-                method: "PUT", body: JSON.stringify({
-                  base_url: form.get("base_url"), model: form.get("model"), api_key: key,
-                }),
-              })
-              setSaved(true)
+              if (action === "test") {
+                await apiFetch("/assistant/settings/test", { method: "POST", body: JSON.stringify(body) })
+                setFeedback({ text: "Test request succeeded" })
+              } else {
+                await apiFetch<Provider>("/assistant/settings", { method: "PUT", body: JSON.stringify(body) })
+                setSaved(true)
+                setFeedback({ text: "Provider saved" })
+              }
             } catch {
-              setError(true)
+              setFeedback({
+                text: action === "test"
+                  ? "Test request failed. Check the endpoint, model, key and streaming support."
+                  : "Could not save provider. Check the HTTPS endpoint, model and key.",
+                error: true,
+              })
             } finally {
-              setKey("")
-              setSaving(false)
+              if (action === "save") setKey("")
+              setOperation(null)
             }
           }}>
             <Stack gap="sm">
               <Group grow>
-                <TextInput name="base_url" label="Provider base URL" type="url" required
-                  defaultValue={data.base_url} placeholder="https://provider.example/v1" />
+                <TextInput name="endpoint_url" label="Chat Completions endpoint URL" type="url" required
+                  description="Full HTTPS URL that accepts streaming Chat Completions requests."
+                  defaultValue={data.endpoint_url} placeholder="https://provider.example/v1/chat/completions" />
                 <TextInput name="model" label="Provider model" required defaultValue={data.model} />
               </Group>
               <PasswordInput aria-label="Provider API key" label="Provider API key" required autoComplete="new-password"
                 placeholder={data.key_configured || saved ? "Key configured" : "Enter provider key"}
                 value={key} onChange={e => setKey(e.currentTarget.value)} />
               <Group>
-                <Button type="submit" loading={saving} size="xs">Save provider</Button>
-                {saved && <Text size="sm" c="cyan">Provider saved</Text>}
-                {error && <Text c="red" role="alert">Could not save provider. Check the HTTPS URL, model and key.</Text>}
+                <Button type="submit" loading={operation === "save"} disabled={operation === "test"} size="xs">
+                  Save provider
+                </Button>
+                <Button type="submit" value="test" variant="default" loading={operation === "test"}
+                  disabled={operation === "save"} size="xs">Test connection</Button>
+                {feedback && <Text size="sm" c={feedback.error ? "red" : "cyan"}
+                  role={feedback.error ? "alert" : "status"}>{feedback.text}</Text>}
               </Group>
             </Stack>
           </form>

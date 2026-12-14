@@ -12,7 +12,8 @@ SETTINGS = "/api/v1/assistant/settings"
 CHAT = "/api/v1/assistant/chat"
 DRY_RUN = "/api/v1/assistant/drafts/dry-run"
 MODEL = "synthetic-model"
-PROVIDER_URL = "https://provider.example.invalid/v1"
+PROVIDER_URL = "https://provider.example.invalid/tenant/gateway/conversation/"
+TEST_PROVIDER = "/api/v1/assistant/settings/test"
 PROVIDER_KEY = "synthetic-provider-key-fixture"
 FINDING_PASSWORD = "UltraSecret99!"
 FINDING_USERNAME = "alice@monitored.example"
@@ -51,7 +52,7 @@ def provider(monkeypatch):
     async def dispatch(_transport, request):
         # Keep the real OpenAI client and serialization. Intercept only outbound HTTP.
         assert request.method == "POST"
-        assert request.url == f"{PROVIDER_URL}/chat/completions"
+        assert request.url == PROVIDER_URL
         assert request.headers.get("Authorization") == f"Bearer {PROVIDER_KEY}"
         body = json.loads(await request.aread())
         assert (body["model"], body["stream"]) == (MODEL, True)
@@ -69,7 +70,7 @@ def configure_assistant(api_client, login_as, provider):
         headers = await login_as("admin")
         response = await api_client.put(
             SETTINGS, headers=headers,
-            json={"base_url": PROVIDER_URL, "model": MODEL, "api_key": PROVIDER_KEY},
+            json={"endpoint_url": PROVIDER_URL, "model": MODEL, "api_key": PROVIDER_KEY},
         )
         assert response.status_code == 200
         assert PROVIDER_KEY not in response.text
@@ -101,7 +102,7 @@ async def test_only_admin_can_configure_provider(api_client, login_as, role, sta
     headers = {} if role is None else await login_as(role)
     attempted = await api_client.put(
         SETTINGS, headers=headers,
-        json={"base_url": PROVIDER_URL, "model": MODEL, "api_key": PROVIDER_KEY},
+        json={"endpoint_url": PROVIDER_URL, "model": MODEL, "api_key": PROVIDER_KEY},
     )
     assert attempted.status_code == status
     assert PROVIDER_KEY not in attempted.text
@@ -111,7 +112,7 @@ async def test_provider_key_is_write_only_and_encrypted_at_rest(api_client, api_
     configured = await configure_assistant()
     response = await api_client.get(SETTINGS, headers=configured)
     assert response.status_code == 200
-    assert response.json()["base_url"] == PROVIDER_URL
+    assert response.json()["endpoint_url"] == PROVIDER_URL
     assert response.json()["model"] == MODEL
     assert response.json()["key_configured"] is True
     assert "api_key" not in response.json()
@@ -247,10 +248,15 @@ async def test_viewer_cannot_dry_run_assistant_draft(api_client, login_as, draft
     assert not draft_collector
 
 
-@pytest.mark.parametrize("url", ["http://example.org", "https://127.0.0.1", "https://example.org/?secret=x"])
+@pytest.mark.parametrize("url", [
+    "http://example.org/v1/chat/completions",
+    "https://127.0.0.1/chat/completions",
+    f"{PROVIDER_URL}?example=query",
+    f"{PROVIDER_URL}#fragment",
+])
 async def test_provider_requires_public_https(api_client, login_as, url):
     result = await api_client.put(SETTINGS, headers=await login_as("admin"), json={
-        "base_url": url, "model": MODEL, "api_key": PROVIDER_KEY,
+        "endpoint_url": url, "model": MODEL, "api_key": PROVIDER_KEY,
     })
     assert result.status_code == 422
     assert PROVIDER_KEY not in result.text
@@ -367,3 +373,36 @@ async def test_history_keeps_last_fifty_and_rate_limit_survives_requests(
         assert read_events(await chat(api_client, headers, "Read"))[-1][0] == "done"
     assert (await chat(api_client, headers, "One more")).status_code == 429
     assert len(provider[0]) == 10
+
+
+async def test_provider_test_uses_unsaved_endpoint_and_does_not_change_history(
+    api_client, login_as, provider,
+):
+    headers = await login_as("admin")
+    provider[1].append(completion({"content": "OK"}, "stop"))
+    response = await api_client.post(TEST_PROVIDER, headers=headers, json={
+        "endpoint_url": PROVIDER_URL, "model": MODEL, "api_key": PROVIDER_KEY,
+    })
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok"}
+    assert provider[0][0]["messages"] == [{"role": "user", "content": "Reply with OK."}]
+    assert (await api_client.get(SETTINGS, headers=headers)).json()["key_configured"] is False
+    assert (await api_client.get("/api/v1/assistant/history", headers=headers)).json() == []
+
+
+async def test_provider_test_reports_sanitized_failure(api_client, login_as, provider):
+    headers = await login_as("admin")
+    provider[1].append(httpx.Response(401, json={"error": {"message": PROVIDER_KEY}}))
+    response = await api_client.post(TEST_PROVIDER, headers=headers, json={
+        "endpoint_url": PROVIDER_URL, "model": MODEL, "api_key": PROVIDER_KEY,
+    })
+    assert response.status_code == 502
+    assert PROVIDER_KEY not in response.text
+
+
+async def test_analyst_cannot_test_provider(api_client, login_as, provider):
+    response = await api_client.post(TEST_PROVIDER, headers=await login_as("analyst"), json={
+        "endpoint_url": PROVIDER_URL, "model": MODEL, "api_key": PROVIDER_KEY,
+    })
+    assert response.status_code == 403
+    assert not provider[0]

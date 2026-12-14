@@ -60,7 +60,7 @@
 
 ## Phase 4 — BYOK AI Assistant
 
-- [x] Admin settings for a public HTTPS OpenAI-compatible BYOK provider (`base_url`, `model`, encrypted `api_key`)
+- [x] Admin settings for a public HTTPS OpenAI-compatible BYOK provider (`endpoint_url`, `model`, encrypted `api_key`) and a streaming test request
 - [x] Backend `AsyncOpenAI` assistant service & redacted read-only tools (`get_system_summary`, `query_findings`, `get_source_runs`, `get_quota_status`, `draft_source_config` — never returning plaintext passwords)
 - [x] Backend `/api/v1/assistant/settings`, `/api/v1/assistant/chat` (SSE streaming `delta` / `source_draft` / `done`), and `/api/v1/assistant/drafts/dry-run` endpoints
 - [x] Frontend top-bar AI assistant trigger + SSE chat drawer and `Open in source editor` / draft dry-run workflow

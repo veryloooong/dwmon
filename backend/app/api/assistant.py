@@ -2,7 +2,7 @@ import asyncio
 import json
 import re
 from time import monotonic
-from typing import Annotated
+from typing import Annotated, Literal
 from urllib.parse import urlsplit
 from uuid import uuid4
 
@@ -29,26 +29,49 @@ Session = Annotated[AsyncSession, Depends(get_session)]
 
 class ProviderInput(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
-    base_url: str = Field(max_length=512)
+    endpoint_url: str = Field(
+        max_length=529,
+        description="Full public HTTPS URL that accepts OpenAI-compatible Chat Completions requests.",
+    )
     model: str = Field(min_length=1, max_length=128)
     api_key: SecretStr = Field(min_length=1, max_length=1024)
 
-    @field_validator("base_url")
+    @field_validator("endpoint_url")
     @classmethod
     def check_url(cls, value: str) -> str:
         try:
-            parsed = urlsplit(validate_outbound_url_syntax(value, require_https=True))
-            if parsed.query or parsed.fragment or "@" in parsed.netloc or "\\" in value or parsed.port == 0:
+            endpoint = validate_outbound_url_syntax(value, require_https=True)
+            parsed = urlsplit(endpoint)
+            if (
+                "?" in endpoint
+                or "#" in endpoint
+                or "@" in parsed.netloc
+                or "\\" in endpoint
+                or any(char.isspace() for char in endpoint)
+                or parsed.port == 0
+            ):
                 raise ValueError
         except ValueError:
-            raise ValueError("Expected a public HTTPS provider URL without credentials or query") from None
-        return value.rstrip("/")
+            raise ValueError("Enter a public HTTPS endpoint without credentials, query, or fragment") from None
+        return endpoint
+
+    @field_validator("api_key")
+    @classmethod
+    def check_key(cls, value: SecretStr) -> SecretStr:
+        key = value.get_secret_value().strip()
+        if not key or not key.isascii() or not key.isprintable():
+            raise ValueError("Invalid provider key")
+        return SecretStr(key)
 
 
 class ProviderView(BaseModel):
-    base_url: str = ""
+    endpoint_url: str = Field(default="", description="Full Chat Completions URL, or empty if unconfigured.")
     model: str = ""
     key_configured: bool = False
+
+
+class ProviderTestResult(BaseModel):
+    status: Literal["ok"] = "ok"
 
 
 class Question(BaseModel):
@@ -83,18 +106,16 @@ async def settings(session: Session, user: Admin) -> ProviderView:
     row = await session.get(AssistantSettings, 1)
     if not row:
         return ProviderView()
-    return ProviderView(base_url=row.base_url, model=row.model, key_configured=True)
+    return ProviderView(endpoint_url=row.endpoint_url, model=row.model, key_configured=True)
 
 
 @router.put("/settings")
 async def configure(body: ProviderInput, request: Request, session: Session, user: Admin) -> ProviderView:
     key = body.api_key.get_secret_value().strip()
-    if not key or not key.isascii() or not key.isprintable():
-        raise HTTPException(422, "Invalid provider key")
     await session.merge(
         AssistantSettings(
             id=1,
-            base_url=body.base_url,
+            endpoint_url=body.endpoint_url,
             model=body.model,
             key_encrypted=request.app.state.cipher.encrypt_bytes(key.encode()),
             revision=uuid4(),
@@ -102,7 +123,7 @@ async def configure(body: ProviderInput, request: Request, session: Session, use
     )
     audit(session, user, "settings")
     await session.commit()
-    return ProviderView(base_url=body.base_url, model=body.model, key_configured=True)
+    return ProviderView(endpoint_url=body.endpoint_url, model=body.model, key_configured=True)
 
 
 @router.get("/history")
@@ -150,6 +171,34 @@ async def admit(request: Request, session: AsyncSession, user: User, action: str
     audit(session, user, action)
     await session.commit()
     return store
+
+
+@router.post("/settings/test")
+async def test_provider(body: ProviderInput, request: Request, session: Session, user: Admin) -> ProviderTestResult:
+    await admit(request, session, user, "test_provider")
+
+    async def reject_tool_call(_name: str, _args: dict) -> dict:
+        raise ValueError("Unexpected tool call in provider test")
+
+    try:
+        async with asyncio.timeout(15):
+            received_text = False
+            async for event, data in complete(
+                body.endpoint_url,
+                body.model,
+                body.api_key.get_secret_value(),
+                [{"role": "user", "content": "Reply with OK."}],
+                True,
+                reject_tool_call,
+                max_tokens=64,
+            ):
+                if event == "delta" and data["text"].strip():
+                    received_text = True
+            if not received_text:
+                raise ValueError("Empty test completion")
+    except Exception:
+        raise HTTPException(502, "Provider did not return a valid streaming Chat Completions reply") from None
+    return ProviderTestResult()
 
 
 @router.post("/drafts/dry-run")
@@ -212,7 +261,7 @@ async def chat(body: Question, request: Request, session: Session, user: Member)
                 reply = []
                 check_at = 0
                 async for event, data in complete(
-                    cfg.base_url, cfg.model, key, messages, user.role == Role.ADMIN, invoke
+                    cfg.endpoint_url, cfg.model, key, messages, user.role == Role.ADMIN, invoke
                 ):
                     if monotonic() >= check_at:
                         async with state.session_factory() as db:

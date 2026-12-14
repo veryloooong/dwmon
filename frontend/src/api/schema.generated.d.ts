@@ -108,6 +108,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/assistant/settings/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Test Provider */
+        post: operations["test_provider_api_v1_assistant_settings_test_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/audit": {
         parameters: {
             query?: never;
@@ -1292,18 +1309,31 @@ export interface components {
              * Format: password
              */
             api_key: string;
-            /** Base Url */
-            base_url: string;
+            /**
+             * Endpoint Url
+             * @description Full public HTTPS URL that accepts OpenAI-compatible Chat Completions requests.
+             */
+            endpoint_url: string;
             /** Model */
             model: string;
+        };
+        /** ProviderTestResult */
+        ProviderTestResult: {
+            /**
+             * Status
+             * @default ok
+             * @constant
+             */
+            status: "ok";
         };
         /** ProviderView */
         ProviderView: {
             /**
-             * Base Url
+             * Endpoint Url
+             * @description Full Chat Completions URL, or empty if unconfigured.
              * @default
              */
-            base_url: string;
+            endpoint_url: string;
             /**
              * Key Configured
              * @default false
@@ -1894,6 +1924,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ProviderView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    test_provider_api_v1_assistant_settings_test_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProviderInput"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProviderTestResult"];
                 };
             };
             /** @description Validation Error */

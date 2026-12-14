@@ -219,7 +219,7 @@ export const test = base.extend<{
       if (method === "GET" && path === "/telegram-sessions") return respond([])
       if (method === "GET" && path === "/assistant/history") return respond([])
       if (method === "GET" && path === "/assistant/settings") {
-        return respond({ base_url: "https://provider.example.invalid/v1", model: "fixture-model", key_configured: true })
+        return respond({ endpoint_url: "https://provider.example.invalid/v1/chat/completions", model: "fixture-model", key_configured: true })
       }
       if (method === "POST" && path === "/assistant/chat") {
         return stream(

@@ -1134,9 +1134,10 @@
             "type": "string",
             "writeOnly": true
           },
-          "base_url": {
-            "maxLength": 512,
-            "title": "Base Url",
+          "endpoint_url": {
+            "description": "Full public HTTPS URL that accepts OpenAI-compatible Chat Completions requests.",
+            "maxLength": 529,
+            "title": "Endpoint Url",
             "type": "string"
           },
           "model": {
@@ -1147,18 +1148,31 @@
           }
         },
         "required": [
-          "base_url",
+          "endpoint_url",
           "model",
           "api_key"
         ],
         "title": "ProviderInput",
         "type": "object"
       },
+      "ProviderTestResult": {
+        "properties": {
+          "status": {
+            "const": "ok",
+            "default": "ok",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "title": "ProviderTestResult",
+        "type": "object"
+      },
       "ProviderView": {
         "properties": {
-          "base_url": {
+          "endpoint_url": {
             "default": "",
-            "title": "Base Url",
+            "description": "Full Chat Completions URL, or empty if unconfigured.",
+            "title": "Endpoint Url",
             "type": "string"
           },
           "key_configured": {
@@ -2483,6 +2497,52 @@
           }
         ],
         "summary": "Configure",
+        "tags": [
+          "assistant"
+        ]
+      }
+    },
+    "/api/v1/assistant/settings/test": {
+      "post": {
+        "operationId": "test_provider_api_v1_assistant_settings_test_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProviderInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProviderTestResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Test Provider",
         "tags": [
           "assistant"
         ]

@@ -3,7 +3,8 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Literal
 from uuid import UUID
 
-from openai import AsyncOpenAI
+from openai import AsyncOpenAI, AsyncStream
+from openai.types.chat import ChatCompletion, ChatCompletionChunk
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.repositories.assistant import AssistantReads
@@ -75,12 +76,14 @@ def context(history: list[dict], revision: UUID, message: str) -> list[dict]:
 
 
 async def complete(
-    base_url: str,
+    endpoint_url: str,
     model: str,
     key: str,
     messages: list[dict],
     admin: bool,
     invoke: Callable[[str, dict], Awaitable[dict]],
+    *,
+    max_tokens: int = 2048,
 ) -> AsyncIterator[tuple[str, dict]]:
     tools = [
         {"type": "function", "function": {"name": name, "parameters": schema.model_json_schema()}}
@@ -88,16 +91,17 @@ async def complete(
         if admin or schema is not AssistantDraft
     ]
     async with make_pinned_async_client() as http:
-        client = AsyncOpenAI(api_key=key, base_url=base_url, http_client=http, max_retries=0, timeout=25)
+        client = AsyncOpenAI(api_key=key, base_url=endpoint_url, http_client=http, max_retries=0, timeout=25)
         pending = ""
         size = 0
         for _ in range(5):
-            stream = await client.chat.completions.create(
-                model=model,
-                messages=messages,
-                tools=tools,
+            stream = await client.post(
+                endpoint_url,
+                body={"model": model, "messages": messages, "tools": tools, "stream": True, "max_tokens": max_tokens},
+                cast_to=ChatCompletion,
+                options={"security": {"bearer_auth": True}},
                 stream=True,
-                max_tokens=2048,
+                stream_cls=AsyncStream[ChatCompletionChunk],
             )
             calls = {}
             finished = None
