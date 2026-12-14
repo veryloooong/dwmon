@@ -198,3 +198,130 @@ body {
   font-size: 12px;
   white-space: pre-wrap;
 }
+
+.dw-md {
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--dw-text);
+  overflow-wrap: anywhere;
+}
+
+.dw-md > *:first-child {
+  margin-top: 0;
+}
+
+.dw-md > *:last-child {
+  margin-bottom: 0;
+}
+
+.dw-md p {
+  margin: 0 0 8px;
+}
+
+.dw-md h1,
+.dw-md h2,
+.dw-md h3,
+.dw-md h4,
+.dw-md h5,
+.dw-md h6 {
+  margin: 10px 0 6px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--dw-text);
+}
+
+.dw-md h1 { font-size: 16px; }
+.dw-md h2 { font-size: 15px; }
+.dw-md h3 { font-size: 14px; }
+.dw-md h4, .dw-md h5, .dw-md h6 { font-size: 13px; }
+
+.dw-md ul,
+.dw-md ol {
+  margin: 0 0 8px;
+  padding-left: 20px;
+}
+
+.dw-md li {
+  margin: 2px 0;
+}
+
+.dw-md blockquote {
+  margin: 6px 0;
+  padding: 4px 10px;
+  border-left: 2px solid var(--dw-accent);
+  color: var(--dw-text-muted);
+}
+
+.dw-md hr {
+  border: 0;
+  border-top: 1px solid var(--dw-border);
+  margin: 10px 0;
+}
+
+.dw-md :not(pre) > code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background-color: var(--dw-surface-elevated);
+  border: 1px solid var(--dw-border);
+}
+
+.dw-md pre {
+  margin: 6px 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background-color: var(--dw-bg);
+  border: 1px solid var(--dw-border);
+  overflow-x: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.dw-md a {
+  color: var(--dw-accent);
+  text-decoration: none;
+}
+
+.dw-md a:hover {
+  text-decoration: underline;
+}
+
+.dw-md .dw-table-wrap {
+  margin: 8px 0;
+}
+
+.dw-md-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.dw-md-table thead th {
+  text-align: left;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--dw-text-muted);
+  background-color: var(--dw-surface-elevated);
+  border-bottom: 1px solid var(--dw-border);
+  padding: 6px 8px;
+  white-space: nowrap;
+}
+
+.dw-md-table tbody tr {
+  border-bottom: 1px solid var(--dw-border);
+}
+
+.dw-md-table tbody tr:last-child {
+  border-bottom: none;
+}
+
+.dw-md-table tbody tr:hover {
+  background-color: var(--dw-row-hover);
+}
+
+.dw-md-table tbody td {
+  padding: 6px 8px;
+  vertical-align: top;
+}

@@ -8,6 +8,7 @@ import { useNavigate } from "react-router-dom"
 import { streamChat, type AssistantDraft, type Exchange } from "../api/assistant"
 import { apiFetch } from "../api/client"
 import type { components } from "../api/schema.generated"
+import { Markdown } from "./Markdown"
 
 type Provider = components["schemas"]["ProviderView"]
 type ProviderInput = components["schemas"]["ProviderInput"]
@@ -69,8 +70,7 @@ export function ProviderSettings() {
           }}>
             <Stack gap="sm">
               <Group grow>
-                <TextInput name="endpoint_url" label="Chat Completions endpoint URL" type="url" required
-                  description="Full HTTPS URL that accepts streaming Chat Completions requests."
+                <TextInput name="endpoint_url" label="Chat Completions-compatible endpoint URL" type="url" required
                   defaultValue={data.endpoint_url} placeholder="https://provider.example/v1/chat/completions" />
                 <TextInput name="model" label="Provider model" required defaultValue={data.model} />
               </Group>
@@ -164,12 +164,12 @@ function Chat({ admin, close }: { admin: boolean; close: () => void }) {
       Your message, the previous five messages and requested masked data go to the configured provider.
       Never paste credentials. Your last 50 exchanges are saved.
     </Text>
-    <Box role="log" ref={log} mah="45vh" style={{ overflowY: "auto", overflowWrap: "anywhere", whiteSpace: "pre-wrap" }}>
+    <Box role="log" ref={log} mah="58vh" style={{ overflowY: "auto", overflowWrap: "anywhere" }}>
       {history.map((row, index) => <Box key={index} mb="md">
         <Text size="xs" c="cyan" fw={600}>You</Text>
-        <Text size="sm">{row.message}</Text>
+        <Text size="sm" style={{ whiteSpace: "pre-wrap" }}>{row.message}</Text>
         <Text size="xs" mt="xs" c="dimmed" fw={600}>Assistant</Text>
-        <Text size="sm">{row.reply}</Text>
+        <Markdown text={row.reply} />
       </Box>)}
     </Box>
     {draft && admin && <Stack role="region" aria-label="Source draft" className="dw-panel" p="sm">

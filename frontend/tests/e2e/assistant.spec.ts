@@ -47,7 +47,7 @@ test("admin configures provider without retaining the typed key", async ({ page,
   await signIn(page)
   await page.getByRole("link", { name: "Settings" }).click()
   await expect(page.getByLabel("Provider model")).toHaveValue("fixture-model")
-  const endpoint = page.getByRole("textbox", { name: "Chat Completions endpoint URL" })
+  const endpoint = page.getByRole("textbox", { name: /Chat Completions.*endpoint URL/ })
   await expect(endpoint).toHaveValue("https://provider.example.invalid/v1/chat/completions")
   const key = page.getByLabel("Provider API key", { exact: true })
   await key.fill("synthetic")
@@ -65,7 +65,7 @@ test("tests the entered provider endpoint without saving settings", async ({ pag
   api.stub("POST", "/assistant/settings/test", () => ({ json: { status: "ok" } }))
   await signIn(page)
   await page.getByRole("link", { name: "Settings" }).click()
-  await page.getByRole("textbox", { name: "Chat Completions endpoint URL" }).fill("https://provider.example.invalid/custom")
+  await page.getByRole("textbox", { name: /Chat Completions.*endpoint URL/ }).fill("https://provider.example.invalid/custom")
   const key = page.getByLabel("Provider API key", { exact: true })
   await key.fill("synthetic")
   await page.getByRole("button", { name: "Test connection" }).click()
@@ -75,4 +75,31 @@ test("tests the entered provider endpoint without saving settings", async ({ pag
     { endpoint_url: "https://provider.example.invalid/custom", model: "fixture-model", api_key: "synthetic" },
   ])
   expect(api.requests.filter(r => r.path === "/assistant/settings" && r.method === "PUT")).toHaveLength(0)
+})
+
+test("assistant renders markdown tables and blocks raw HTML in replies", async ({ page, api }) => {
+  const markdownReply = [
+    "### Top findings",
+    "",
+    "| Source | Severity | Count |",
+    "| --- | :---: | ---: |",
+    "| **Telegram** | `p1_candidate` | 5 |",
+    "",
+    "<img src=x onerror=alert(1)> [bad](javascript:alert(1))",
+  ].join("\n")
+
+  api.stub("GET", "/assistant/history", () => ({
+    json: [{ message: "Show summary table", reply: markdownReply }],
+  }))
+  await signIn(page)
+  await page.getByRole("button", { name: "Open assistant" }).click()
+
+  const log = page.getByRole("log")
+  await expect(log.getByRole("heading", { level: 3, name: "Top findings" })).toBeVisible()
+  await expect(log.getByRole("table")).toBeVisible()
+  await expect(log.getByRole("columnheader", { name: "Source" })).toBeVisible()
+  await expect(log.getByRole("cell", { name: "Telegram" })).toBeVisible()
+  await expect(log.getByRole("cell", { name: "p1_candidate" })).toBeVisible()
+  await expect(log.locator("img")).toHaveCount(0)
+  await expect(log.locator("a")).toHaveCount(0)
 })
