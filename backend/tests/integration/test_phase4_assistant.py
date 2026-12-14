@@ -339,11 +339,24 @@ async def test_context_has_system_prompt_and_five_previous_messages(api_client, 
 
 
 async def test_chat_rejects_pasted_credentials(api_client, configure_assistant, provider):
+    from app.security.auth import ApiKeyService
+
     headers = await configure_assistant()
-    for message in (f"password={FINDING_PASSWORD}", f"check {PROVIDER_KEY}"):
+    real_api_key, _ = ApiKeyService.generate_key()
+    samples = (
+        f"password={FINDING_PASSWORD}",
+        f"check {PROVIDER_KEY}",
+        f"use this key {real_api_key}",
+        "https://admin:SecretPass99!@portal.monitored.example/login",
+        "https://portal.monitored.example:alice@monitored.example:SecretPass99!",
+        "AKIAIOSFODNN7EXAMPLE",
+        "unlabelled token Xk9mP2vQ7nR4wL8zJ3cB6yF1tH5dN0",
+    )
+    for message in samples:
         response = await chat(api_client, headers, message)
-        assert response.status_code == 422
+        assert response.status_code == 422, f"Expected 422 for: {message}"
         assert FINDING_PASSWORD not in response.text and PROVIDER_KEY not in response.text
+        assert real_api_key not in response.text
     assert not provider[0]
 
 

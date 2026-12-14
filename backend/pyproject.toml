@@ -16,6 +16,7 @@ dependencies = [
     "croniter>=3.0.3",
     "cryptg>=0.4.0",
     "cryptography>=44.0.0",
+    "detect-secrets>=1.5.0",
     "fastapi>=0.115.0",
     "greenlet>=3.1.0",
     "httpx>=0.28.0",
