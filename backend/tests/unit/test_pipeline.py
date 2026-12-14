@@ -1113,3 +1113,66 @@ async def test_interrupted_fetch_preserves_incremental_checkpoint_seen_ids(tmp_p
         assert refreshed.checkpoint == {"seen": [10, 11, 12], "last_run": "2026-12-01 05:00:00"}
 
     await engine.dispose()
+
+
+async def test_failed_archives_follow_run_retention_and_size_limit(db_session, tmp_path):
+    from sqlalchemy import select
+
+    from app.collectors.base import CollectorResult
+
+    content = b"synthetic failed archive" * 60000
+    archive = tmp_path / "broken.zip"
+    archive.write_bytes(content)
+    outcomes = []
+
+    class FailedCollector:
+        kind = "telegram_channel"
+
+        async def collect(self, config, checkpoint, dry_run=False, *, scope):
+            callback = scope.on_failed_archive
+            if callback:
+                with archive.open("rb") as stream:
+                    outcomes.append(await callback(stream, 81, ".zip"))
+            return CollectorResult()
+
+    src = Source(name="failed archive fixture", kind="telegram_channel", config={}, checkpoint={})
+    await SqlAlchemySourceRepository(db_session).create(src)
+    scopes = SqlAlchemyScopeRepository(db_session)
+    rule = await scopes.get_or_create_default()
+    rule.artifact_retention_max_mb = 2
+    rule.artifact_retention_ttl_days = 3
+    registry = CollectorRegistry()
+    registry.register(FailedCollector())
+    cipher = FernetPasswordCipher(Fernet.generate_key().decode())
+    service = ArtifactRetentionService(db_session, SqlAlchemyArtifactRepository(db_session), tmp_path / "store", cipher)
+    runner = PipelineRunner(
+        db_session, registry, SqlAlchemySourceRepository(db_session), SqlAlchemyRunRepository(db_session),
+        SqlAlchemyAccountRepository(db_session), SqlAlchemyFindingRepository(db_session), scopes, service,
+        NotificationService(db_session, SqlAlchemyNotificationRepository(db_session)), CompositePublisher(), cipher,
+        HibpRangeEnricher(),
+    )
+    await runner.run_source(src.id, dry_run=True)
+    assert not outcomes
+    run = await runner.run_source(src.id, report_progress=True)
+    assert outcomes == [True]
+    artifact = (await db_session.scalars(select(Artifact))).one()
+    assert artifact.run_id == run.id
+    assert artifact.filename == "failed-telegram-81.zip"
+    path = Path(artifact.storage_path)
+    assert path.stat().st_mode & 0o777 == 0o600
+    assert content[:40] not in path.read_bytes()
+    assert service.read_retained(artifact) == content
+    stages = await SqlAlchemyRunRepository(db_session).list_stages(run.id)
+    assert stages[0].metrics["failed_archives_retained"] == 1
+    assert "artifacts=1" in stages[0].log_excerpt
+    header, first, second = path.read_bytes().splitlines(keepends=True)
+    path.write_bytes(header + second + first)
+    with pytest.raises(ValueError, match="integrity"):
+        service.read_retained(artifact)
+    assert await service.purge_expired(datetime.now(UTC) + timedelta(days=2)) == 0
+    assert await service.purge_expired(datetime.now(UTC) + timedelta(days=4)) == 1
+    assert not path.exists()
+    rule.artifact_retention_max_mb = 1
+    await runner.run_source(src.id)
+    assert outcomes == [True, False]
+    assert not list((tmp_path / "store").iterdir())

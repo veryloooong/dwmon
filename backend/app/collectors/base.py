@@ -4,7 +4,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, BinaryIO, Protocol
 
 from app.domain.classifiers import normalize_domain_and_url
 from app.domain.run_logs import ProgressCode
@@ -24,6 +24,9 @@ class CollectionScope:
     exclusion_patterns: tuple[str, ...]
     on_progress: Callable[[str, str], Awaitable[None]] | None = field(default=None, repr=False, compare=False)
     on_checkpoint: Callable[[dict[str, Any]], Awaitable[None]] | None = field(default=None, repr=False, compare=False)
+    on_failed_archive: Callable[[BinaryIO, int, str], Awaitable[bool]] | None = field(
+        default=None, repr=False, compare=False
+    )
 
     async def report(self, code: ProgressCode, *, item: int = 0, size: int = 0, count: int = 0) -> None:
         if self.on_progress is not None:

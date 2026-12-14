@@ -1344,3 +1344,49 @@ async def test_web_bs4_bounds_skip_if_regex_and_caps_max_pages(monkeypatch: pyte
     assert match_threads and all(tid != loop_thread for tid in match_threads)
     assert res.observations == []
     assert len(pages_fetched) <= 100
+
+
+@pytest.mark.parametrize("timeout,storage_error", [(False, False), (True, False), (False, True)])
+async def test_failed_archive_available_to_retention_after_scratch_cleanup(tmp_path, monkeypatch, timeout, storage_error):
+    (tmp_path / "tg.session").touch()
+    payload = b"synthetic corrupt archive"
+    msg = SimpleNamespace(
+        id=81, date=datetime.now(UTC) - timedelta(minutes=1), raw_text="",
+        document=SimpleNamespace(size=len(payload), attributes=[SimpleNamespace(file_name="private.zip")]),
+    )
+
+    class ArchiveClient(_FakeTelethonClient):
+        async def download_media(self, msg, file, progress_callback=None):
+            Path(file).write_bytes(payload)
+            return file
+
+    def fail(*args, **kwargs):
+        from app.collectors.telegram_channel import TelegramArchiveExtractionError
+
+        if timeout:
+            raise TimeoutError
+        raise TelegramArchiveExtractionError
+
+    monkeypatch.setattr("app.collectors.telegram_channel.inspect_archive_limits", lambda *_: None)
+    monkeypatch.setattr(TelegramChannelCollector, "_run_7z_extract_bounded", fail)
+    retained = []
+    progress = []
+
+    async def retain(stream, message_id, suffix):
+        assert not list((tmp_path / "tg_dl").glob("*.zip"))
+        retained.append((message_id, suffix, stream.read()))
+        if storage_error:
+            raise OSError("synthetic storage failure")
+        return True
+
+    async def report(level, message):
+        progress.append(message)
+
+    collector = TelegramChannelCollector(lambda *_: ArchiveClient([msg]), _deployment_settings(tmp_path))
+    scope = CollectionScope(DEFAULT_SCOPE.company_domains, (), on_progress=report, on_failed_archive=retain)
+    result = await collector.collect({"api_id": 123, "api_hash": "fixture"}, {}, scope=scope)
+    assert retained == [(81, ".zip", payload)]
+    assert result.metrics["failed_extractions"] == 1
+    expected = "Could not store" if storage_error else "Retained"
+    assert any(expected in line and "81" in line for line in progress)
+    assert all("private.zip" not in line for line in progress)

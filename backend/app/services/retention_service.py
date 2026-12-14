@@ -1,7 +1,9 @@
+import asyncio
 import hashlib
 import os
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import BinaryIO
 from uuid import UUID, uuid4
 
 from sqlalchemy import func, select
@@ -11,6 +13,9 @@ from app.config import get_settings
 from app.db.models import Artifact
 from app.repositories.protocols import ArtifactRepository
 from app.security.crypto import FernetPasswordCipher
+
+_ARCHIVE_HEADER = b"dwmon-fernet-chunks-v1\n"
+_CHUNK_BYTES = 1024 * 1024
 
 
 class ArtifactRetentionService:
@@ -72,10 +77,64 @@ class ArtifactRetentionService:
         )
         return await self._artifacts.add(artifact)
 
+    async def retain_failed_archive(
+        self, run_id: UUID, message_id: int, suffix: str, stream: BinaryIO, *, max_mb: int, ttl_days: int
+    ) -> bool:
+        size = os.fstat(stream.fileno()).st_size
+        if size > max_mb * 1024 * 1024:
+            return False
+
+        artifact_id = uuid4()
+        self._dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        os.chmod(self._dir, 0o700)
+        target = self._dir / f"{artifact_id.hex}.enc"
+
+        def encrypt(output: BinaryIO) -> str:
+            # Fernet tokens contain no newlines. Check the whole-file digest on read
+            # to detect missing, reordered or substituted chunks.
+            digest = hashlib.sha256()
+            output.write(_ARCHIVE_HEADER)
+            remaining = size
+            while remaining:
+                block = stream.read(min(remaining, _CHUNK_BYTES))
+                if not block:
+                    raise OSError("Incomplete archive")
+                digest.update(block)
+                output.write(self._cipher.encrypt_bytes(block) + b"\n")
+                remaining -= len(block)
+            return digest.hexdigest()
+
+        fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            with os.fdopen(fd, "wb") as output:
+                digest = await asyncio.to_thread(encrypt, output)
+            await self._artifacts.add(Artifact(
+                id=artifact_id,
+                run_id=run_id,
+                filename=f"failed-telegram-{message_id}{suffix}",
+                size_bytes=size,
+                sha256=digest,
+                storage_path=str(target),
+                expires_at=datetime.now(UTC) + timedelta(days=ttl_days),
+            ))
+        except BaseException:
+            target.unlink(missing_ok=True)
+            raise
+        return True
+
     def read_retained(self, artifact: Artifact) -> bytes:
         if not artifact.storage_path:
             raise FileNotFoundError("Artifact has no retained storage path")
-        return self._cipher.decrypt_bytes(Path(artifact.storage_path).read_bytes())
+        with Path(artifact.storage_path).open("rb") as stored:
+            if stored.read(len(_ARCHIVE_HEADER)) != _ARCHIVE_HEADER:
+                stored.seek(0)
+                return self._cipher.decrypt_bytes(stored.read())
+            content = bytearray()
+            for token in stored:
+                content.extend(self._cipher.decrypt_bytes(token.rstrip(b"\n")))
+            if len(content) != artifact.size_bytes or hashlib.sha256(content).hexdigest() != artifact.sha256:
+                raise ValueError("Retained archive integrity check failed")
+            return bytes(content)
 
     async def purge_expired(self, now: datetime | None = None) -> int:
         ts = now or datetime.now(UTC)

@@ -6,7 +6,7 @@ import re
 import subprocess
 import time
 from collections.abc import AsyncIterator, Callable, Sequence
-from contextlib import AsyncExitStack, asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -949,22 +949,32 @@ class TelegramChannelCollector:
                     pw_arg: str | tuple[str, ...] = (
                         tuple(item.passwords) if len(item.passwords) > 1 else (item.passwords[0] if item.passwords else "")
                     )
-                    try:
-                        msg_obs = await asyncio.to_thread(
-                            self.extract_and_scan,
-                            dest,
-                            pw_arg,
-                            label,
-                            item.msg_date,
-                            item.msg_id,
-                            rg_pattern,
-                            scope=scope,
-                        )
-                    except (TelegramArchiveExtractionError, TimeoutError):
-                        failed_extractions += 1
-                        await scope.report(ProgressCode.SKIP_EXTRACT_FAILED, item=item.msg_id)
-                        await _persist_extract_failure(item.msg_id)
-                        continue
+                    # Keep a read handle across unlink so scratch cleanup stays unconditional.
+                    retain = scope.on_failed_archive if dest.suffix.lower() in _ARCHIVE_SUFFIXES else None
+                    with dest.open("rb") if retain else nullcontext() as original:
+                        try:
+                            msg_obs = await asyncio.to_thread(
+                                self.extract_and_scan,
+                                dest,
+                                pw_arg,
+                                label,
+                                item.msg_date,
+                                item.msg_id,
+                                rg_pattern,
+                                scope=scope,
+                            )
+                        except (TelegramArchiveExtractionError, TimeoutError):
+                            failed_extractions += 1
+                            await scope.report(ProgressCode.SKIP_EXTRACT_FAILED, item=item.msg_id)
+                            if retain and original is not None:
+                                try:
+                                    saved = await retain(original, item.msg_id, dest.suffix.lower())
+                                    code = ProgressCode.ARCHIVE_RETAINED if saved else ProgressCode.SKIP_ARCHIVE_RETENTION
+                                except OSError:
+                                    code = ProgressCode.SKIP_ARCHIVE_STORAGE
+                                await scope.report(code, item=item.msg_id)
+                            await _persist_extract_failure(item.msg_id)
+                            continue
                     observations.extend(msg_obs)
                     extract_failures.pop(str(item.msg_id), None)
                     if msg_obs:

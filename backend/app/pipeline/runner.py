@@ -3,7 +3,7 @@ from asyncio import CancelledError, Lock, to_thread
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from itertools import batched
-from typing import Any
+from typing import Any, BinaryIO
 from uuid import UUID
 
 from sqlalchemy import select
@@ -327,11 +327,24 @@ class PipelineRunner:
             await self._sources.save(source)
             await self._session.commit()
 
+        failed_retained = 0
+
+        async def _retain_failed_archive(stream: BinaryIO, message_id: int, suffix: str) -> bool:
+            nonlocal failed_retained
+            saved = await self._retention.retain_failed_archive(
+                run.id, message_id, suffix, stream,
+                max_mb=rule.artifact_retention_max_mb, ttl_days=rule.artifact_retention_ttl_days,
+            )
+            if saved:
+                failed_retained += 1
+            return saved
+
         scope = CollectionScope(
             tuple(rule.company_domains),
             tuple(rule.exclusion_patterns),
             report,
             _save_checkpoint if publish_progress else None,
+            on_failed_archive=None if dry_run else _retain_failed_archive,
         )
 
         # Stage 1: FETCH
@@ -352,12 +365,17 @@ class PipelineRunner:
                         ttl_days=rule.artifact_retention_ttl_days,
                     )
                     retained_ids.append(saved_art.id)
+            artifact_count = len(col_res.artifacts) + failed_retained
             await self._finish_stage(
                 fetch_stage,
                 StageStatus.SUCCEEDED,
-                metrics={"artifacts": len(col_res.artifacts), "raw_observations": len(col_res.observations)},
+                metrics={
+                    "artifacts": artifact_count,
+                    "raw_observations": len(col_res.observations),
+                    **({"failed_archives_retained": failed_retained} if failed_retained else {}),
+                },
                 log_excerpt=_collector_log_excerpt(col_res.logs) or (
-                    f"artifacts={len(col_res.artifacts)} raw_observations={len(col_res.observations)}"
+                    f"artifacts={artifact_count} raw_observations={len(col_res.observations)}"
                 ),
             )
         except Exception as exc:
