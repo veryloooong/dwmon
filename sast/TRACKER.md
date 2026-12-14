@@ -2,7 +2,7 @@
 
 The [December 4 audit](./final-report.md#december-4-baseline) identified 35 findings and 10 items for manual review. Commit `daf1257` records the results. The original revision `6584f13` is no longer in the repository history.
 
-**Last updated** 2026-12-11
+**Last updated** 2026-12-14
 
 ## December 4 findings by severity
 
@@ -157,19 +157,19 @@ D-10, D-11, D-12, D-13, D-14, D-15 and D-18 are complete, with the caveats liste
 
 ### Medium
 
-- [ ] **E-01** — Assistant audit records capture neither the egress destination nor the disclosed data.
-- [ ] **E-02** — The chat credential filter is a label detector, and its `dwmon_` pattern cannot match a real key; an unlabelled password pasted into chat reaches the provider.
-- [ ] **E-03** — `/assistant/chat` has no token, cost or concurrency budget.
-- [ ] **E-04** — The provider key cannot be deleted and the assistant cannot be disabled.
-- [ ] **E-05** — `/mcp` resolves API keys before any rate limit applies.
-- [ ] **E-06** — `GET /mcp` opens unbounded streams with no cap and no server-side timeout.
-- [ ] **E-07** — Attacker-controlled strings reach the external model through MCP with no untrusted-data marking.
-- [ ] **E-08** — The Telegram multi-password loop multiplies per-archive work about sixteen times with no default run budget.
-- [ ] **E-09** — Retained failed archives have no per-run or per-source cap.
-- [ ] **E-10** — Plaintext credential exports are served without `Cache-Control: no-store`.
-- [ ] **E-11** — An unguarded `JSON.parse` of an assistant SSE frame kills the chat stream.
-- [ ] **E-12** — The React Query cache still survives sign-out, and the new admin-only provider dataset joins it — **incomplete fix of D-41**.
-- [ ] **E-13** — Telegram per-message isolation does not cover ripgrep failures — **incomplete fix of D-19**.
+- [x] **E-01** — Assistant audit records capture neither the egress destination nor the disclosed data — Fixed in `d995385` (audit diffs record `provider_host`, `model`, safe tool `args` summary, and `result_count` across `assistant.settings`, `assistant.test_provider`, `assistant.chat`, and `assistant.tool`).
+- [x] **E-02** — The chat credential filter is a label detector, and its `dwmon_` pattern cannot match a real key; an unlabelled password pasted into chat reaches the provider — Fixed in `4343105` (`app.security.secret_filter` combines `detect-secrets` vendor/format plugins, `dwmon_[A-Za-z0-9_-]{16,}`, modern `sk-` keys, unquoted secret assignments, URL/bare `user:pass@host`, ULP lines via `parse_ulp_line`, and unlabelled high-entropy tokens; tested with real generated `ApiKeyService.generate_key()` keys).
+- [x] **E-03** — `/assistant/chat` has no token, cost or concurrency budget — Fixed in `3254934` (`RunLogStreamLimiter` caps `/assistant/chat` at 2 concurrent streams/user and 8 total; per-chat output token ceiling `4096` + durable 24 h per-user token budget `assistant_daily_token_budget=100_000` enforced under row lock from `assistant.usage` audit rows).
+- [x] **E-04** — The provider key cannot be deleted and the assistant cannot be disabled — Fixed in `d995385` (admin-only idempotent `DELETE /api/v1/assistant/settings` audited as `assistant.settings_delete`, returning `409` on `/assistant/chat` without contacting a provider; added `"Remove provider"` UI button).
+- [x] **E-05** — `/mcp` resolves API keys before any rate limit applies — Fixed in `3254934` (pre-auth IP sliding-window rate limiter `120`/min checked before Postgres key resolution + bounded 30 s negative-lookup cache for invalid key hashes).
+- [x] **E-06** — `GET /mcp` opens unbounded streams with no cap and no server-side timeout — Fixed in `3254934` (`GET /mcp` SSE streams capped via `RunLogStreamLimiter` at 2/key and 8 total with a 15-minute server-side lifetime timeout and clean ASGI EOF + slot release).
+- [x] **E-07** — Attacker-controlled strings reach the external model through MCP with no untrusted-data marking — Fixed in `d995385` (added untrusted-data framing to MCP `instructions` and `_data_classification` / `_notice` markers to every tool result payload).
+- [x] **E-08** — The Telegram multi-password loop multiplies per-archive work about sixteen times with no default run budget. Ignored at the owner's request.
+- [x] **E-09** — Retained failed archives have no per-run or per-source cap. Ignored at the owner's request.
+- [x] **E-10** — Plaintext credential exports are served without `Cache-Control: no-store` — Fixed in `d995385` (`Cache-Control: no-store` set on `/exports/csv`, `/exports/xlsx`, and `/exports/xlsx-redacted`).
+- [x] **E-11** — An unguarded `JSON.parse` of an assistant SSE frame kills the chat stream — Fixed in `d995385` (`streamChat` wraps `JSON.parse` and validates frame payload shapes so malformed SSE frames drop cleanly without aborting chat or exposing parser errors).
+- [x] **E-12** — The React Query cache still survives sign-out, and the new admin-only provider dataset joins it — **incomplete fix of D-41** — Fixed in `d995385` (`AuthProvider` calls `queryClient.clear()` on `logout`, `login`, and invalid-token `loadMe` error).
+- [x] **E-13** — Telegram per-message isolation does not cover ripgrep failures — **incomplete fix of D-19** — Fixed in `d995385` (Telegram per-message catch now handles `subprocess.TimeoutExpired` and `RuntimeError` from `rg`, isolating the message, retaining the archive, and recording `extract_failures`).
 
 ### Low and informational
 
@@ -177,4 +177,4 @@ D-10, D-11, D-12, D-13, D-14, D-15 and D-18 are complete, with the caveats liste
 
 ### Deployment state
 
-The API and UI images match HEAD. The worker image is one file behind (`app/security/ssrf.py`, missing the `a6ee5fa` IP-literal hardening). The scheduler image is stale on four files. The D-03 sandbox fix is live. The database is at Alembic `0011_assistant_endpoint`.
+`api`, `ui`, `worker` (2 replicas), and `scheduler` are rebuilt and running current `HEAD`. The D-03 sandbox fix is live. The database is at Alembic `0011_assistant_endpoint`.
