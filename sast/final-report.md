@@ -2912,7 +2912,7 @@ Reviewers found no SQL injection, XSS sink, XXE, SSTI, GraphQL issue, hardcoded 
 
 ### Phase 4 readiness
 
-The [Phase 4 readiness review](./delta/phase4-readiness.md) covered the assistant contract, missing controls and reusable components. Seven issues blocked release of the BYOK assistant.
+The Phase 4 readiness review covered the assistant contract, missing controls and reusable components. Seven issues blocked release of the BYOK assistant.
 
 1. The application lacks an outbound client for arbitrary hosts. Checking DNS when saving settings would reject the contract’s `base_url`. Validate the URL syntax on save and use connection-time pinning from `security/ssrf.py`.
 2. Add the missing `assistant_settings` table and migration. Encrypt the provider key with the existing Fernet helpers.
@@ -3056,7 +3056,7 @@ D-01 to D-09 showed no regression where a later commit touched the same code.
 - Path: the handler catches only `TelegramArchiveExtractionError` and `TimeoutError`. `scan_scope_lines` raises `RuntimeError` when ripgrep exits with a status other than 0 or 1, and `subprocess.TimeoutExpired` after 300 s. Neither is caught, so one message aborts the whole run, never records `extract_failures`, and skips archive retention.
 - Fix: catch `RuntimeError` and `subprocess.TimeoutExpired` in the same handler and treat them as a per-message extraction failure.
 
-### Low (grouped)
+### Low and informational findings
 
 | ID | Finding | Source |
 |---|---|---|

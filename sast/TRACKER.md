@@ -128,7 +128,7 @@ Reviewers found no SQL injection, XSS sink, XXE, SSTI, GraphQL issue or hardcode
 
 ### Phase 4 assistant prerequisites
 
-The [Phase 4 review](./delta/phase4-readiness.md) identified these prerequisites for the BYOK assistant.
+The [Phase 4 review](./final-report.md#phase-4-readiness) identified these prerequisites for the BYOK assistant.
 
 - Validate the syntax of `base_url` on save and pin the destination when connecting to a user-selected host. Add the missing `assistant_settings` table and migration.
 - Provide a dry run that works on Postgres. `PipelineRunner.run_source` requires a non-null `sources` foreign key.
@@ -173,7 +173,7 @@ D-10, D-11, D-12, D-13, D-14, D-15 and D-18 are complete, with the caveats liste
 
 ### Low and informational
 
-18 Low items (E-14 … E-31) and 6 informational (E-32 … E-37) are listed in the [report](./final-report.md#low-grouped-1).
+18 Low items (E-14 … E-31) and 6 informational (E-32 … E-37) are listed in the [report](./final-report.md#low-and-informational-findings).
 
 ### Deployment state
 
