@@ -78,6 +78,8 @@ export function SettingsPage() {
   const [createdKey, setCreatedKey] = useState<ApiKeyCreatedOut | null>(null)
   const [keyCopied, setKeyCopied] = useState(false)
   const [keySaving, setKeySaving] = useState(false)
+  const [deletingKeyId, setDeletingKeyId] = useState<string | null>(null)
+  const [keyStatus, setKeyStatus] = useState<string | null>(null)
 
   // Scripted collector cookie state
   const [cookieModalOpen, setCookieModalOpen] = useState(false)
@@ -177,6 +179,7 @@ export function SettingsPage() {
   const handleCreateKey = async () => {
     if (!keyName.trim() || keyScopes.length === 0) return
     setKeySaving(true)
+    setKeyStatus(null)
     try {
       const created = await apiFetch<ApiKeyCreatedOut>("/auth/api-keys", {
         method: "POST",
@@ -186,6 +189,21 @@ export function SettingsPage() {
       await queryClient.invalidateQueries({ queryKey: ["api-keys"] })
     } finally {
       setKeySaving(false)
+    }
+  }
+
+  const handleDeleteKey = async (key: ApiKeyOut) => {
+    setDeletingKeyId(key.id)
+    setKeyStatus(null)
+    try {
+      await apiFetch<void>(`/auth/api-keys/${encodeURIComponent(key.id)}`, { method: "DELETE" })
+      await queryClient.invalidateQueries({ queryKey: ["api-keys"] })
+      await queryClient.invalidateQueries({ queryKey: ["audit"] })
+      setKeyStatus(`Deleted API key "${key.name}".`)
+    } catch (err) {
+      setKeyStatus(`Delete failed: ${err instanceof Error ? err.message : "Unknown error"}`)
+    } finally {
+      setDeletingKeyId(null)
     }
   }
 
@@ -476,12 +494,18 @@ export function SettingsPage() {
               New API key
             </Button>
           </Group>
+          {keyStatus && (
+            <Text role="status" size="xs" c="cyan" className="dw-mono" px="sm" py="xs">
+              {keyStatus}
+            </Text>
+          )}
           <table className="dw-table">
             <thead>
               <tr>
                 <th>Name</th>
                 <th>Scopes</th>
                 <th>Created</th>
+                <th>Actions</th>
               </tr>
             </thead>
             <tbody>
@@ -490,11 +514,24 @@ export function SettingsPage() {
                   <td className="dw-mono">{k.name}</td>
                   <td className="dw-mono">{k.scopes.join(", ")}</td>
                   <td className="dw-mono">{k.created_at.slice(0, 19).replace("T", " ")}</td>
+                  <td>
+                    <Button
+                      size="compact-xs"
+                      variant="subtle"
+                      color="red"
+                      loading={deletingKeyId === k.id}
+                      disabled={deletingKeyId !== null}
+                      aria-label={`Delete API key ${k.name}`}
+                      onClick={() => void handleDeleteKey(k)}
+                    >
+                      Delete
+                    </Button>
+                  </td>
                 </tr>
               ))}
               {(apiKeys ?? []).length === 0 && (
                 <tr>
-                  <td colSpan={3} style={{ color: "var(--dw-text-muted)" }}>
+                  <td colSpan={4} style={{ color: "var(--dw-text-muted)" }}>
                     No API keys issued.
                   </td>
                 </tr>

@@ -298,6 +298,26 @@ test("new API key is displayed once, can be copied, and stays out of the key lis
     .toEqual([{ name: keyName, scopes: ["exports:read"] }])
 })
 
+test("admin can delete an API key from Settings", async ({ page, api }) => {
+  const keyId = "80000000-0000-4000-8000-000000000009"
+  const keyName = "Revocable MCP key"
+  let keys = [{ id: keyId, name: keyName, scopes: ["findings:read"], created_at: "2030-01-01T10:00:00Z" }]
+  api.stub("GET", "/auth/api-keys", () => ({ json: keys }))
+  api.stub("DELETE", `/auth/api-keys/${keyId}`, () => {
+    keys = []
+    return { status: 204, body: "" }
+  })
+
+  await visit(page, "Settings")
+  const row = page.getByRole("row", { name: new RegExp(keyName) })
+  await expect(row).toBeVisible()
+  await row.getByRole("button", { name: new RegExp(`Delete API key ${keyName}`, "i") }).click()
+
+  await expect(page.getByRole("row", { name: new RegExp(keyName) })).toHaveCount(0)
+  await expect(page.getByText(/Deleted API key/i)).toBeVisible()
+  expect(api.requests.filter(({ method, path }) => method === "DELETE" && path === `/auth/api-keys/${keyId}`)).toHaveLength(1)
+})
+
 test("settings saves webhook configuration and keeps the selected SIEM schema on reload", async ({ page, api }) => {
   const webhookUrl = "https://siem.example.invalid/events"
   let settings = {
