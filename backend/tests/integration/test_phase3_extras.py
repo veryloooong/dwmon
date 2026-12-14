@@ -771,3 +771,97 @@ async def test_admin_telegram_sessions_interactive_login_rbac_and_redaction(api_
     assert "Synthetic2faPass!" not in audit.text
     tg_actions = [e["action"] for e in audit.json()["items"] if e["target_type"] == "telegram_session"]
     assert {"telegram_session.create", "telegram_session.delete"}.issubset(set(tg_actions))
+
+
+async def test_admin_can_reset_source_checkpoint_seen_and_full_with_audit(api_app, api_client, login_as):
+    from uuid import UUID, uuid4
+
+    from app.db.models import Source
+    from app.db.source_runs import source_run_session
+
+    admin_h = await login_as("admin")
+    analyst_h = await login_as("analyst")
+    viewer_h = await login_as("viewer")
+
+    created = await api_client.post(
+        "/api/v1/sources",
+        headers=admin_h,
+        json={
+            "name": "reset-checkpoint-fixture",
+            "kind": "web_bs4",
+            "config": {"base_url": "https://example.invalid/list", "item_selector": ".item"},
+        },
+    )
+    assert created.status_code == 201
+    source_id = created.json()["id"]
+    source_uuid = UUID(source_id)
+
+    for non_admin in (analyst_h, viewer_h):
+        resp = await api_client.post(
+            f"/api/v1/sources/{source_id}/reset-checkpoint",
+            headers=non_admin,
+            json={},
+        )
+        assert resp.status_code == 403
+
+    missing = await api_client.post(
+        f"/api/v1/sources/{uuid4()}/reset-checkpoint",
+        headers=admin_h,
+        json={},
+    )
+    assert missing.status_code == 404
+
+    # Seed Telegram-style seen + extract_failures + last_run
+    async with api_app.state.session_factory() as session:
+        src = await session.get(Source, source_uuid)
+        assert src is not None
+        src.checkpoint = {
+            "seen": [101, 102, 103],
+            "extract_failures": {"104": 1},
+            "last_run": "2026-12-14 02:00:00",
+        }
+        await session.commit()
+
+    # Locked source (active run) returns 409 and preserves checkpoint
+    async with source_run_session(api_app.state.source_run_factory) as locked:
+        await locked.acquire(source_uuid)
+        conflict = await api_client.post(
+            f"/api/v1/sources/{source_id}/reset-checkpoint",
+            headers=admin_h,
+            json={},
+        )
+        assert conflict.status_code == 409
+
+    # Default reset clears seen + extract_failures while preserving last_run
+    partial = await api_client.post(
+        f"/api/v1/sources/{source_id}/reset-checkpoint",
+        headers=admin_h,
+        json={},
+    )
+    assert partial.status_code == 200
+    assert partial.json()["checkpoint"] == {"last_run": "2026-12-14 02:00:00"}
+
+    # Re-seed web_bs4/scripted seen_ids + last_run and do full reset
+    async with api_app.state.session_factory() as session:
+        src = await session.get(Source, source_uuid)
+        assert src is not None
+        src.checkpoint = {"seen_ids": ["a", "b"], "last_run": "2026-12-14 02:00:00"}
+        await session.commit()
+
+    full = await api_client.post(
+        f"/api/v1/sources/{source_id}/reset-checkpoint",
+        headers=admin_h,
+        json={"clear_last_run": True},
+    )
+    assert full.status_code == 200
+    assert full.json()["checkpoint"] == {}
+
+    audit = await api_client.get("/api/v1/audit", headers=admin_h)
+    reset_events = [
+        e for e in audit.json()["items"]
+        if e["action"] == "source.reset_checkpoint" and e["target_id"] == source_id
+    ]
+    assert len(reset_events) == 2
+    diffs = [e["diff"] for e in reset_events]
+    assert {"name": "reset-checkpoint-fixture", "clear_last_run": False, "cleared_seen_count": 3} in diffs
+    assert {"name": "reset-checkpoint-fixture", "clear_last_run": True, "cleared_seen_count": 2} in diffs

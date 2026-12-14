@@ -193,6 +193,12 @@ class SourceUpdateRequest(BaseModel):
         return _validate_source_config(v)
 
 
+class ResetCheckpointRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    clear_last_run: bool = False
+
+
 class SourceOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: UUID
@@ -575,6 +581,52 @@ async def update_source(
                 diff=diff,
             )
         )
+    await session.commit()
+    return _serialize_source(saved, include_config=True)
+
+
+_CHECKPOINT_SEEN_KEYS = frozenset({"seen", "seen_ids", "extract_failures"})
+
+
+@pipeline_router.post("/sources/{source_id}/reset-checkpoint", response_model=SourceOut)
+async def reset_source_checkpoint(
+    source_id: UUID,
+    body: ResetCheckpointRequest,
+    _user: User = Depends(require_roles(Role.ADMIN, scope="admin")),
+    locked: SourceRunSession = Depends(_get_source_run_session),
+) -> SourceOut:
+    actor_username = _user.username
+    await locked.acquire(source_id)
+    session = locked.session
+    repo = SqlAlchemySourceRepository(session)
+    src = await repo.get_by_id(source_id, for_update=True)
+    if src is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Source not found")
+
+    cp = src.checkpoint if isinstance(src.checkpoint, dict) else {}
+    cleared_seen_count = sum(
+        len(cp[key]) for key in ("seen", "seen_ids") if isinstance(cp.get(key), list)
+    )
+    src.checkpoint = (
+        {}
+        if body.clear_last_run
+        else {key: value for key, value in cp.items() if key not in _CHECKPOINT_SEEN_KEYS}
+    )
+    src.updated_at = datetime.now(UTC)
+    saved = await repo.save(src)
+    await SqlAlchemyAuditRepository(session).add(
+        AuditEvent(
+            actor=actor_username,
+            action="source.reset_checkpoint",
+            target_type="source",
+            target_id=saved.id,
+            diff={
+                "name": saved.name,
+                "clear_last_run": body.clear_last_run,
+                "cleared_seen_count": cleared_seen_count,
+            },
+        )
+    )
     await session.commit()
     return _serialize_source(saved, include_config=True)
 

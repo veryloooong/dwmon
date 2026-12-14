@@ -1064,6 +1064,18 @@
         "title": "ReclassifyOut",
         "type": "object"
       },
+      "ResetCheckpointRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "clear_last_run": {
+            "default": false,
+            "title": "Clear Last Run",
+            "type": "boolean"
+          }
+        },
+        "title": "ResetCheckpointRequest",
+        "type": "object"
+      },
       "RevealResponse": {
         "properties": {
           "id": {
@@ -1397,7 +1409,7 @@
           },
           "config": {
             "additionalProperties": true,
-            "description": "telegram_channel accepts api_hash, api_id, catch_up, channel, download_connections, exclude_filename_keywords, hours, max_catchup_days, max_gb, max_run_minutes, rg_pattern, session_name. web_bs4 accepts base_url, fields, headers, item_selector, pagination, skip_if_regex, source_label. rest_api accepts fields, records_path, url. scripted accepts version_id. manual_upload uses an empty config.",
+            "description": "telegram_channel accepts api_hash, api_id, archive_passwords, catch_up, channel, download_connections, exclude_filename_keywords, hours, max_catchup_days, max_gb, max_run_minutes, rg_pattern, session_name. web_bs4 accepts base_url, fields, headers, item_selector, pagination, skip_if_regex, source_label. rest_api accepts fields, records_path, url. scripted accepts version_id. manual_upload uses an empty config.",
             "title": "Config",
             "type": "object"
           },
@@ -1549,7 +1561,7 @@
                 "type": "null"
               }
             ],
-            "description": "telegram_channel accepts api_hash, api_id, catch_up, channel, download_connections, exclude_filename_keywords, hours, max_catchup_days, max_gb, max_run_minutes, rg_pattern, session_name. web_bs4 accepts base_url, fields, headers, item_selector, pagination, skip_if_regex, source_label. rest_api accepts fields, records_path, url. scripted accepts version_id. manual_upload uses an empty config.",
+            "description": "telegram_channel accepts api_hash, api_id, archive_passwords, catch_up, channel, download_connections, exclude_filename_keywords, hours, max_catchup_days, max_gb, max_run_minutes, rg_pattern, session_name. web_bs4 accepts base_url, fields, headers, item_selector, pagination, skip_if_regex, source_label. rest_api accepts fields, records_path, url. scripted accepts version_id. manual_upload uses an empty config.",
             "title": "Config"
           },
           "cron_expr": {
@@ -3888,6 +3900,61 @@
           }
         ],
         "summary": "Update Source"
+      }
+    },
+    "/api/v1/sources/{source_id}/reset-checkpoint": {
+      "post": {
+        "operationId": "reset_source_checkpoint_api_v1_sources__source_id__reset_checkpoint_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "source_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Source Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResetCheckpointRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SourceOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Reset Source Checkpoint"
       }
     },
     "/api/v1/sources/{source_id}/run": {

@@ -606,6 +606,23 @@ export interface paths {
         patch: operations["update_source_api_v1_sources__source_id__patch"];
         trace?: never;
     };
+    "/api/v1/sources/{source_id}/reset-checkpoint": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Reset Source Checkpoint */
+        post: operations["reset_source_checkpoint_api_v1_sources__source_id__reset_checkpoint_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/sources/{source_id}/run": {
         parameters: {
             query?: never;
@@ -1170,6 +1187,14 @@ export interface components {
             /** Updated Findings */
             updated_findings: number;
         };
+        /** ResetCheckpointRequest */
+        ResetCheckpointRequest: {
+            /**
+             * Clear Last Run
+             * @default false
+             */
+            clear_last_run: boolean;
+        };
         /** RevealResponse */
         RevealResponse: {
             /**
@@ -1292,7 +1317,7 @@ export interface components {
             catch_up: boolean;
             /**
              * Config
-             * @description telegram_channel accepts api_hash, api_id, catch_up, channel, download_connections, exclude_filename_keywords, hours, max_catchup_days, max_gb, max_run_minutes, rg_pattern, session_name. web_bs4 accepts base_url, fields, headers, item_selector, pagination, skip_if_regex, source_label. rest_api accepts fields, records_path, url. scripted accepts version_id. manual_upload uses an empty config.
+             * @description telegram_channel accepts api_hash, api_id, archive_passwords, catch_up, channel, download_connections, exclude_filename_keywords, hours, max_catchup_days, max_gb, max_run_minutes, rg_pattern, session_name. web_bs4 accepts base_url, fields, headers, item_selector, pagination, skip_if_regex, source_label. rest_api accepts fields, records_path, url. scripted accepts version_id. manual_upload uses an empty config.
              */
             config?: {
                 [key: string]: unknown;
@@ -1361,7 +1386,7 @@ export interface components {
             catch_up?: boolean | null;
             /**
              * Config
-             * @description telegram_channel accepts api_hash, api_id, catch_up, channel, download_connections, exclude_filename_keywords, hours, max_catchup_days, max_gb, max_run_minutes, rg_pattern, session_name. web_bs4 accepts base_url, fields, headers, item_selector, pagination, skip_if_regex, source_label. rest_api accepts fields, records_path, url. scripted accepts version_id. manual_upload uses an empty config.
+             * @description telegram_channel accepts api_hash, api_id, archive_passwords, catch_up, channel, download_connections, exclude_filename_keywords, hours, max_catchup_days, max_gb, max_run_minutes, rg_pattern, session_name. web_bs4 accepts base_url, fields, headers, item_selector, pagination, skip_if_regex, source_label. rest_api accepts fields, records_path, url. scripted accepts version_id. manual_upload uses an empty config.
              */
             config?: {
                 [key: string]: unknown;
@@ -2702,6 +2727,41 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["SourceUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SourceOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    reset_source_checkpoint_api_v1_sources__source_id__reset_checkpoint_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                source_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResetCheckpointRequest"];
             };
         };
         responses: {

@@ -446,3 +446,48 @@ test("settings interactive Telegram login adds session via OTP + 2FA and removes
   await expect(page.getByText('Removed Telegram session "tg-sim2".')).toBeVisible()
   await expect(page.getByText("Telegram Sessions (1)")).toBeVisible()
 })
+
+test("source edit modal resets seen items and optional last_run checkpoint", async ({ page, api }) => {
+  let tgSource = {
+    id: "00000000-0000-0000-0000-000000000780",
+    name: "telegram-checkpoint-reset-fixture",
+    kind: "telegram_channel",
+    enabled: true,
+    cron_expr: "5 9 * * *",
+    catch_up: true,
+    config: { channel: "1000000004", max_gb: 4 },
+    checkpoint: { seen: [101, 102, 103], last_run: "2026-12-14 02:00:00" } as Record<string, unknown>,
+    quota_state: {},
+    updated_at: "2026-12-14T02:00:00Z",
+  }
+  api.stub("GET", "/sources", () => ({ json: [tgSource] }))
+  api.stub("GET", "/telegram-sessions", () => ({ json: [] }))
+  api.stub("POST", `/sources/${tgSource.id}/reset-checkpoint`, ({ body }) => {
+    const req = body as { clear_last_run?: boolean }
+    tgSource = {
+      ...tgSource,
+      checkpoint: req.clear_last_run ? {} : { last_run: tgSource.checkpoint.last_run },
+    }
+    return { json: tgSource }
+  })
+
+  await visit(page, "Sources")
+  await page.getByRole("button", { name: "Edit telegram-checkpoint-reset-fixture" }).click()
+
+  const dialog = page.getByRole("dialog", { name: "Edit telegram-checkpoint-reset-fixture" })
+  await expect(dialog.getByText("Seen items: 3 · Last run: 2026-12-14 02:00:00")).toBeVisible()
+
+  await dialog.getByRole("button", { name: "Reset seen" }).click()
+  await expect(dialog.getByText("Seen items: 0 · Last run: 2026-12-14 02:00:00")).toBeVisible()
+  await expect(dialog.getByText("Seen items cleared")).toBeVisible()
+
+  await dialog.getByLabel("Also reset last_run").check()
+  await dialog.getByRole("button", { name: "Reset seen" }).click()
+  await expect(dialog.getByText("Seen items: 0 · Last run: —")).toBeVisible()
+  await expect(dialog.getByText("Checkpoint reset (seen items and last_run cleared)")).toBeVisible()
+
+  const calls = api.requests
+    .filter(({ method, path }) => method === "POST" && path === `/sources/${tgSource.id}/reset-checkpoint`)
+    .map(({ body }) => body)
+  expect(calls).toEqual([{ clear_last_run: false }, { clear_last_run: true }])
+})

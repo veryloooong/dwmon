@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   Box,
   Button,
+  Checkbox,
   Group,
   Modal,
   NativeSelect,
@@ -219,6 +220,8 @@ export function SourcesPage() {
   const [showDryRunPreview, setShowDryRunPreview] = useState(false)
   const [saving, setSaving] = useState(false)
   const [testing, setTesting] = useState(false)
+  const [clearLastRun, setClearLastRun] = useState(false)
+  const [resettingCheckpoint, setResettingCheckpoint] = useState(false)
   const scriptVersions = useCollectorScripts(isAdmin && ((createOpen && newKind === "scripted") || editing?.kind === "scripted"))
   const approvedScripts = (scriptVersions.data ?? []).filter((item) => item.status === "approved").map((item) => ({
     value: item.id, label: `${item.name} · ${item.sha256.slice(0, 12)}`,
@@ -261,6 +264,8 @@ export function SourcesPage() {
     setDryRunStages([])
     setDryRunSamples([])
     setShowDryRunPreview(false)
+    setClearLastRun(false)
+    setResettingCheckpoint(false)
   }
 
   const updateDraft = (patch: Partial<SourceDraft>) => {
@@ -456,6 +461,33 @@ export function SourcesPage() {
       setSaving(false)
     }
   }
+
+  const handleResetCheckpoint = async () => {
+    if (!editing) return
+    setResettingCheckpoint(true)
+    setStatusMsg(null)
+    try {
+      const updated = await apiFetch<SourceOut>(`/sources/${editing.id}/reset-checkpoint`, {
+        method: "POST",
+        body: JSON.stringify({ clear_last_run: clearLastRun }),
+      })
+      setEditing(updated)
+      setClearLastRun(false)
+      await queryClient.invalidateQueries({ queryKey: ["sources"] })
+      setStatusMsg(clearLastRun ? "Checkpoint reset (seen items and last_run cleared)" : "Seen items cleared")
+    } catch (err) {
+      setStatusMsg(`Reset failed: ${err instanceof Error ? err.message : "error"}`)
+    } finally {
+      setResettingCheckpoint(false)
+    }
+  }
+
+  const checkpoint = editing?.checkpoint
+  const seenCount =
+    (Array.isArray(checkpoint?.seen) ? checkpoint.seen.length : 0) +
+    (Array.isArray(checkpoint?.seen_ids) ? checkpoint.seen_ids.length : 0)
+  const lastRunText =
+    typeof checkpoint?.last_run === "string" && checkpoint.last_run.trim() ? checkpoint.last_run : "—"
 
   const handleTriggerRun = async (id: string) => {
     const res = await apiFetch<PipelineRunOut>(`/sources/${id}/run`, { method: "POST" })
@@ -934,6 +966,34 @@ export function SourcesPage() {
                       onChange={(e) => updateDraft({ catch_up: e.currentTarget.checked })}
                     />
                   </Group>
+                  <Box className="dw-panel" p="xs">
+                    <Stack gap={6}>
+                      <Group justify="space-between" wrap="wrap">
+                        <Text size="xs" fw={600}>
+                          Checkpoint
+                        </Text>
+                        <Text size="xs" c="dimmed" className="dw-mono">
+                          Seen items: {seenCount} · Last run: {lastRunText}
+                        </Text>
+                      </Group>
+                      <Group justify="space-between" wrap="wrap" align="center">
+                        <Checkbox
+                          size="xs"
+                          label="Also reset last_run"
+                          checked={clearLastRun}
+                          onChange={(e) => setClearLastRun(e.currentTarget.checked)}
+                        />
+                        <Button
+                          size="compact-xs"
+                          variant="default"
+                          loading={resettingCheckpoint}
+                          onClick={() => void handleResetCheckpoint()}
+                        >
+                          Reset seen
+                        </Button>
+                      </Group>
+                    </Stack>
+                  </Box>
                 </Stack>
               </Tabs.Panel>
 
