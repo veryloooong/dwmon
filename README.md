@@ -65,7 +65,8 @@ cp .env.example .env
 chmod 600 .env
 # Populate POSTGRES_PASSWORD, DATABASE_URL, DWMON_ENCRYPTION_KEY, and DWMON_JWT_SECRET in .env
 mkdir -p data/postgres data/redis data/artifacts data/scratch data/script-broker-scratch secrets sessions
-chmod 700 data/artifacts secrets sessions
+chmod 700 data/artifacts data/script-broker-scratch secrets sessions
+sudo chown 10001:10001 data/script-broker-scratch
 
 docker compose up -d --build
 docker compose exec api uv run alembic upgrade head

@@ -3,6 +3,7 @@
 import argparse
 import asyncio
 import json
+import logging
 import os
 import tempfile
 from collections.abc import Callable
@@ -25,6 +26,8 @@ from app.script_runtime.protocol import (
     FetchPolicy,
     script_digest,
 )
+
+_logger = logging.getLogger(__name__)
 
 
 async def read_frame(reader: asyncio.StreamReader) -> dict:
@@ -210,6 +213,7 @@ class HostRunner:
                         writer, {"status": "done", "skipped": skipped, "items": reported_items, "ignored": ignored}
                     )
         except Exception as exc:
+            _logger.warning("Script broker run failed (%s)", type(exc).__name__)
             with suppress(OSError, TimeoutError):
                 async with asyncio.timeout(2):
                     if isinstance(exc, TimeoutError):
@@ -261,6 +265,8 @@ async def serve(
         raise SystemExit("Use an unprivileged account")
     if not scratch.is_dir():
         raise SystemExit("Missing scratch directory")
+    if not os.access(scratch, os.W_OK | os.X_OK):
+        raise SystemExit(f"Scratch directory is not writable by uid {os.geteuid()}: {scratch}")
     if root is not None:
         if root.resolve() == Path("/") or os.access(root, os.W_OK):
             raise SystemExit("Use a read-only runtime root")
@@ -278,6 +284,7 @@ async def serve(
 
 
 def main() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
     parser = argparse.ArgumentParser()
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--root", type=Path)

@@ -101,7 +101,7 @@ def test_install_script_init_env_generates_valid_secrets_and_dirs(tmp_path: Path
 
     for d in ("data/postgres", "data/redis", "data/artifacts", "data/scratch", "data/script-broker-scratch", "secrets", "sessions"):
         assert (repo / d).is_dir()
-    for private_dir in ("data/artifacts", "secrets", "sessions"):
+    for private_dir in ("data/artifacts", "data/script-broker-scratch", "secrets", "sessions"):
         assert stat.S_IMODE((repo / private_dir).stat().st_mode) == 0o700
 
 
@@ -134,6 +134,10 @@ def test_install_script_runs_compose_up_and_migrations(tmp_path: Path) -> None:
     bin_dir.mkdir()
     log_file = tmp_path / "docker.log"
     _install_stub_docker(bin_dir, log_file)
+    sudo_log = tmp_path / "sudo.log"
+    sudo_bin = bin_dir / "sudo"
+    sudo_bin.write_text(f'#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "{sudo_log}"\nexit 0\n', encoding="utf-8")
+    sudo_bin.chmod(0o755)
 
     env = {
         **os.environ,
@@ -149,6 +153,8 @@ def test_install_script_runs_compose_up_and_migrations(tmp_path: Path) -> None:
         timeout=15,
     )
     assert res.returncode == 0, res.stderr
+    if os.geteuid() != 0:
+        assert "-n chown 10001:10001 data/script-broker-scratch" in sudo_log.read_text(encoding="utf-8").splitlines()
     calls = log_file.read_text(encoding="utf-8").splitlines()
     assert "compose up -d --build" in calls
     assert "compose exec -T api uv run alembic upgrade head" in calls
@@ -209,3 +215,8 @@ def test_compose_sets_mem_limits_for_api_scheduler_and_worker() -> None:
     compose = yaml.safe_load(COMPOSE_FILE.read_text(encoding="utf-8"))
     for service in ("api", "scheduler", "worker"):
         assert "mem_limit" in compose["services"][service], f"missing mem_limit on {service}"
+
+
+def test_install_script_sets_broker_scratch_ownership() -> None:
+    text = INSTALL_SCRIPT.read_text(encoding="utf-8")
+    assert "chown 10001:10001 data/script-broker-scratch" in text

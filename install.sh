@@ -216,11 +216,26 @@ mkdir -p \
   data/script-broker-scratch \
   secrets \
   sessions
-for d in data/artifacts secrets sessions; do
+for d in data/artifacts data/script-broker-scratch secrets sessions; do
   if [[ -O "$d" ]]; then
     chmod 700 "$d"
   fi
 done
+SCRATCH_OWNER="$(stat -c '%u:%g' data/script-broker-scratch 2>/dev/null || stat -f '%u:%g' data/script-broker-scratch 2>/dev/null || echo '')"
+if [[ "$SCRATCH_OWNER" != "10001:10001" ]]; then
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    info "[dry-run] Would run: chown 10001:10001 data/script-broker-scratch"
+  elif [[ "$EUID" -eq 0 ]]; then
+    chown 10001:10001 data/script-broker-scratch
+  elif command -v sudo >/dev/null 2>&1 && sudo -n chown 10001:10001 data/script-broker-scratch 2>/dev/null; then
+    :
+  elif [[ -t 0 ]] && command -v sudo >/dev/null 2>&1; then
+    sudo chown 10001:10001 data/script-broker-scratch
+  else
+    err "Run 'sudo chown 10001:10001 data/script-broker-scratch' so script-broker (UID 10001) can write scratch files."
+    exit 1
+  fi
+fi
 
 # 4. Set up Docker Compose stack and run migrations
 COMPOSE_UP_ARGS=(up -d)

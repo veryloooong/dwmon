@@ -28,10 +28,11 @@ git clone <repository-url> dwmon
 cd dwmon
 
 mkdir -p data/postgres data/redis data/artifacts data/scratch data/script-broker-scratch secrets sessions
-chmod 700 data/artifacts secrets sessions
+chmod 700 data/artifacts data/script-broker-scratch secrets sessions
+sudo chown 10001:10001 data/script-broker-scratch
 ```
 
-`docker-compose.yml` mounts `./secrets` read-write into `api` and read-only into `script-broker` for scripted collector cookies.
+`docker-compose.yml` mounts `./secrets` read-write into `api` and read-only into `script-broker` for scripted collector cookies, and mounts `./data/script-broker-scratch` into `script-broker` (which runs as UID/GID `10001`).
 
 ## 2. Configure `.env`
 

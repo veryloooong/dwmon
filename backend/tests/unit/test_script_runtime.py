@@ -535,3 +535,41 @@ async def test_sandbox_server_passes_child_uid_gid_and_rejects_replaced_socket(t
     finally:
         srv.close()
         await srv.wait_closed()
+
+
+async def test_host_runner_rejects_unwritable_scratch_and_logs_failures(tmp_path: Path, caplog, monkeypatch) -> None:
+    import asyncio
+    import json
+    import logging
+
+    from app.script_runtime.runner import HostRunner, serve
+
+    readonly_scratch = tmp_path / "ro-scratch"
+    readonly_scratch.mkdir(mode=0o500)
+    monkeypatch.setattr("app.script_runtime.runner.os.access", lambda p, _m: Path(p) != readonly_scratch)
+    with pytest.raises(SystemExit, match="not writable"):
+        await asyncio.wait_for(
+            serve(
+                root=None,
+                sandbox_socket=tmp_path / "sb.sock",
+                scratch=readonly_scratch,
+                socket_path=tmp_path / "run.sock",
+            ),
+            timeout=1.0,
+        )
+
+    runner = HostRunner(sandbox_socket=tmp_path / "missing.sock", scratch=tmp_path)
+    srv = await asyncio.start_unix_server(runner.handle, path=str(tmp_path / "run.sock"))
+    try:
+        with caplog.at_level(logging.WARNING, logger="app.script_runtime.runner"):
+            r, w = await asyncio.open_unix_connection(str(tmp_path / "run.sock"))
+            w.write(b"not-json\n")
+            await w.drain()
+            resp = json.loads(await r.readline())
+            assert resp == {"status": "failed"}
+            w.close()
+            await w.wait_closed()
+        assert any("JSONDecodeError" in rec.message for rec in caplog.records)
+    finally:
+        srv.close()
+        await srv.wait_closed()
