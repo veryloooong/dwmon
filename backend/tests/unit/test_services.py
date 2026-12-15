@@ -393,3 +393,83 @@ async def test_reclassify_preserves_company_local_and_zero_finding_accounts(db_s
     assert refreshed_local.finding_count == 2
     assert refreshed_empty.identity_class == IdentityClass.COMPANY_LOCAL.value
 
+
+async def test_migration_truncates_oversized_fields_and_validates_in_dry_run(db_session, tmp_path: Path) -> None:
+    from sqlalchemy import select
+
+    from app.db.models import Account, Finding
+
+    csv_path = tmp_path / "oversized.csv"
+    long_domain = f"{'a' * 300}.monitored.example"
+    long_email_domain = f"{'d' * 300}.monitored.example"
+    long_username = f"{'u' * 100}@{long_email_domain}"
+    long_password = "P" * 600
+    long_source = "Telegram: " + ("s" * 200)
+    long_file = "dump_" + ("f" * 600) + ".txt"
+    long_host = f"{'h' * 300}.monitored.example"
+
+    with csv_path.open("w", newline="", encoding="utf-8") as fh:
+        writer = csv.DictWriter(fh, fieldnames=["domain", "username", "password", "date", "source", "validity", "notes"])
+        writer.writeheader()
+        writer.writerow(
+            {
+                "domain": long_domain,
+                "username": long_username,
+                "password": long_password,
+                "date": "2026-12-01",
+                "source": long_source,
+                "validity": "unknown",
+                "notes": f"file {long_file}; host {long_host}",
+            }
+        )
+
+    cipher = FernetPasswordCipher(Fernet.generate_key().decode())
+    accounts = SqlAlchemyAccountRepository(db_session)
+    findings = SqlAlchemyFindingRepository(db_session)
+    scope_repo = SqlAlchemyScopeRepository(db_session)
+
+    # Track calls to cipher.encrypt to confirm dry-run runs full row preparation/validation before skipping DB write.
+    encrypt_calls = 0
+    orig_encrypt = cipher.encrypt
+
+    def _spy_encrypt(pw: str) -> bytes:
+        nonlocal encrypt_calls
+        encrypt_calls += 1
+        return orig_encrypt(pw)
+
+    cipher.encrypt = _spy_encrypt  # type: ignore[method-assign]
+
+    migrator = MigrationService(
+        session=db_session,
+        accounts=accounts,
+        findings=findings,
+        scope_repo=scope_repo,
+        cipher=cipher,
+    )
+
+    dry = await migrator.migrate_csv(csv_path, dry_run=True)
+    assert dry.rows_read == 1
+    assert dry.inserted == 1
+    assert encrypt_calls == 1
+
+    applied = await migrator.migrate_csv(csv_path, dry_run=False)
+    await db_session.commit()
+    assert applied.inserted == 1
+
+    stored_findings = (await db_session.scalars(select(Finding))).all()
+    assert len(stored_findings) == 1
+    f = stored_findings[0]
+    assert len(f.domain) <= 255
+    assert len(f.login_host or "") <= 255
+    assert len(f.username) <= 320
+    assert len(f.username_lower) <= 320
+    assert len(f.email_domain) <= 255
+    assert len(f.password_masked) <= 512
+    assert len(f.source_label) <= 128
+    assert len(f.raw_source_file or "") <= 512
+
+    stored_acc = (await db_session.scalars(select(Account))).one()
+    assert len(stored_acc.username_lower) <= 320
+    assert len(stored_acc.display_username) <= 320
+    assert len(stored_acc.email_domain) <= 255
+

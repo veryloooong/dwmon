@@ -31,6 +31,10 @@ _SEVERITY_RANK = {
 }
 
 
+def _clip(value: str | None, limit: int) -> str | None:
+    return value[:limit] if value is not None else None
+
+
 @dataclass(slots=True)
 class MigrationReport:
     rows_read: int = 0
@@ -111,14 +115,25 @@ class MigrationService:
                 report.skipped_duplicates += 1
                 continue
 
+            uname_lower = username.lower()[:320]
+            display_username = username[:320]
+            edom = email_domain(username)[:255]
+            ic = classify_identity(norm_domain, username, company_domains)
+            sev = classify_severity(ic, pw_stat, norm_domain, company_domains)
+            trunc_domain = norm_domain[:255]
+            trunc_login_host = (parsed_note.login_host or norm_domain)[:255]
+            trunc_masked = mask_password(password)[:512]
+            encrypted_pw = self._cipher.encrypt(password)
+            sha_prefix = password_sha256_prefix(password)
+            trunc_source_label = source_label[:128]
+            trunc_raw_file = _clip(parsed_note.raw_source_file, 512)
+            trunc_breach = _clip(parsed_note.breach_name, 255)
+            trunc_victim_hash = _clip(parsed_note.victim_hash, 128)
+            trunc_ext_id = _clip(parsed_note.external_record_id, 128)
+
             report.inserted += 1
             if dry_run:
                 continue
-
-            uname_lower = username.lower()
-            edom = email_domain(username)
-            ic = classify_identity(norm_domain, username, company_domains)
-            sev = classify_severity(ic, pw_stat, norm_domain, company_domains)
 
             acc = account_cache.get(uname_lower)
             if acc is None:
@@ -126,7 +141,7 @@ class MigrationService:
                 if acc is None:
                     acc = Account(
                         username_lower=uname_lower,
-                        display_username=username,
+                        display_username=display_username,
                         email_domain=edom,
                         identity_class=ic.value,
                         finding_count=0,
@@ -144,27 +159,27 @@ class MigrationService:
             finding = Finding(
                 dedupe_key=dedupe_key,
                 account_id=acc.id,
-                domain=norm_domain,
-                login_host=parsed_note.login_host or norm_domain,
+                domain=trunc_domain,
+                login_host=trunc_login_host,
                 source_url=source_url,
-                username=username,
+                username=display_username,
                 username_lower=uname_lower,
                 email_domain=edom,
                 identity_class=ic.value,
                 password_status=pw_stat.value,
                 password_length=len(password),
-                password_masked=mask_password(password),
-                password_encrypted=self._cipher.encrypt(password),
-                password_sha256_prefix=password_sha256_prefix(password),
+                password_masked=trunc_masked,
+                password_encrypted=encrypted_pw,
+                password_sha256_prefix=sha_prefix,
                 hibp_pwned_count=parsed_note.hibp_pwned_count,
                 occurred_date=occurred_date,
                 discovered_at=parsed_note.discovered_at,
                 retrieved_at=parsed_note.retrieved_at or now,
-                source_label=source_label,
-                raw_source_file=parsed_note.raw_source_file,
-                breach_name=parsed_note.breach_name,
-                victim_hash=parsed_note.victim_hash,
-                external_record_id=parsed_note.external_record_id,
+                source_label=trunc_source_label,
+                raw_source_file=trunc_raw_file,
+                breach_name=trunc_breach,
+                victim_hash=trunc_victim_hash,
+                external_record_id=trunc_ext_id,
                 legacy_metadata=parsed_note.legacy_metadata,
                 verification_status=VerificationStatus.UNVERIFIED.value,
                 severity=sev.value,
