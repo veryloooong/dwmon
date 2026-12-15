@@ -1,6 +1,8 @@
 import asyncio
+import logging
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -8,6 +10,7 @@ from uuid import UUID
 import redis.asyncio as aioredis
 from arq.connections import RedisSettings
 from arq.constants import in_progress_key_prefix
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.collectors.base import CollectorRegistry
@@ -17,9 +20,10 @@ from app.collectors.scripted import ScriptedCollector
 from app.collectors.telegram_channel import TelegramChannelCollector
 from app.collectors.web_bs4 import WebBs4Collector
 from app.config import Settings, get_settings
+from app.db.models import PipelineRun, RunStage
 from app.db.session import create_engine_and_sessionmaker
 from app.db.source_runs import SourceAlreadyRunning, create_source_run_factory, source_run_session
-from app.domain.enums import SourceKind
+from app.domain.enums import RunStatus, SourceKind, StageStatus
 from app.enrichers.hibp import HibpRangeEnricher
 from app.pipeline.runner import PipelineRunner, SourceUnavailable, UnsupportedSourceKind
 from app.publishers.sinks import CompositePublisher, RedisStreamPublisher, WebhookPublisher
@@ -51,6 +55,59 @@ def build_default_registry(settings: Settings, factory: async_sessionmaker[Async
     return reg
 
 
+_logger = logging.getLogger(__name__)
+
+
+async def reap_stale_running_runs(
+    factory: async_sessionmaker[AsyncSession],
+    redis_client: Any,
+    *,
+    lease_ttl_seconds: int,
+    now: datetime | None = None,
+) -> int:
+    """Mark worker runs whose Redis lease expired after a crash or hard kill as failed."""
+    ts = now or datetime.now(UTC)
+    cutoff = ts - timedelta(seconds=max(1, lease_ttl_seconds))
+    reaped = 0
+    async with factory() as session:
+        candidates = (
+            await session.scalars(
+                select(PipelineRun).where(
+                    PipelineRun.status == RunStatus.RUNNING.value,
+                    PipelineRun.trigger.notin_(("manual", "dry_run")),
+                    PipelineRun.started_at <= cutoff,
+                )
+            )
+        ).all()
+        for run in candidates:
+            if redis_client is not None and hasattr(redis_client, "exists"):
+                try:
+                    if await redis_client.exists(f"dwmon:run:job:{run.id}"):
+                        continue
+                except Exception:
+                    continue
+            run.status = RunStatus.FAILED.value
+            run.finished_at = ts
+            run.error_summary = "Worker lost"
+            stages = (
+                await session.scalars(
+                    select(RunStage).where(
+                        RunStage.run_id == run.id,
+                        RunStage.status == StageStatus.RUNNING.value,
+                    )
+                )
+            ).all()
+            for stage in stages:
+                stage.status = StageStatus.FAILED.value
+                stage.finished_at = ts
+                if not stage.log_excerpt:
+                    stage.log_excerpt = "Worker lost"
+            reaped += 1
+        if reaped:
+            await session.commit()
+    return reaped
+
+
 async def startup(ctx: dict[str, Any]) -> None:
     cfg = get_settings()
     engine, factory = create_engine_and_sessionmaker(cfg.database_url)
@@ -61,6 +118,16 @@ async def startup(ctx: dict[str, Any]) -> None:
     ctx["redis_client"] = aioredis.from_url(cfg.redis_url, decode_responses=True)
     ctx["cipher"] = FernetPasswordCipher(cfg.resolved_encryption_key())
     ctx["registry"] = build_default_registry(cfg, factory)
+    try:
+        reaped = await reap_stale_running_runs(
+            factory,
+            ctx["redis_client"],
+            lease_ttl_seconds=int(getattr(cfg, "worker_lease_ttl_seconds", 120)),
+        )
+        if reaped:
+            _logger.warning("Reaped %d orphaned running pipeline run(s) on worker startup", reaped)
+    except Exception as exc:
+        _logger.warning("Skipping stale run reap on worker startup (%s)", type(exc).__name__)
 
 
 async def shutdown(ctx: dict[str, Any]) -> None:

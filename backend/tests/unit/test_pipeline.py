@@ -1406,3 +1406,104 @@ async def test_cancel_during_output_stops_publishing_and_rolls_back(db_session, 
     refreshed_src = await SqlAlchemySourceRepository(db_session).get_by_id(src_id)
     assert refreshed_src is not None and refreshed_src.checkpoint == {"old": 1}
 
+
+async def test_worker_startup_reaps_stale_runs_without_live_lease(tmp_path: Path, monkeypatch) -> None:
+    from cryptography.fernet import Fernet
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+    from app.config import Settings
+    from app.db.models import Base, PipelineRun, RunStage, Source
+    from app.domain.enums import StageName
+    from app.workers import tasks as worker_tasks
+
+    db_url = f"sqlite+aiosqlite:///{tmp_path / 'reap.db'}"
+    engine = create_async_engine(db_url)
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+
+    now = datetime.now(UTC)
+    async with factory.begin() as session:
+        src = Source(name="reap-src", kind="telegram_channel", enabled=True, config={})
+        session.add(src)
+        await session.flush()
+
+        stale_run = PipelineRun(
+            source_id=src.id, trigger="scheduled", status=RunStatus.RUNNING.value, started_at=now - timedelta(minutes=5)
+        )
+        live_sibling_run = PipelineRun(
+            source_id=src.id, trigger="scheduled", status=RunStatus.RUNNING.value, started_at=now - timedelta(hours=2)
+        )
+        fresh_run = PipelineRun(
+            source_id=src.id, trigger="scheduled", status=RunStatus.RUNNING.value, started_at=now - timedelta(seconds=10)
+        )
+        manual_run = PipelineRun(
+            source_id=src.id, trigger="manual", status=RunStatus.RUNNING.value, started_at=now - timedelta(minutes=10)
+        )
+        session.add_all([stale_run, live_sibling_run, fresh_run, manual_run])
+        await session.flush()
+
+        session.add_all([
+            RunStage(run_id=stale_run.id, stage=StageName.FETCH.value, status=StageStatus.RUNNING.value, started_at=stale_run.started_at),
+            RunStage(run_id=live_sibling_run.id, stage=StageName.FETCH.value, status=StageStatus.RUNNING.value, started_at=live_sibling_run.started_at),
+            RunStage(run_id=manual_run.id, stage=StageName.FETCH.value, status=StageStatus.RUNNING.value, started_at=manual_run.started_at),
+        ])
+        stale_id, live_id, fresh_id, manual_id = stale_run.id, live_sibling_run.id, fresh_run.id, manual_run.id
+
+    class _FakeRedis:
+        def __init__(self, alive_keys: set[str]) -> None:
+            self.alive_keys = alive_keys
+
+        async def exists(self, key: str) -> int:
+            return 1 if key in self.alive_keys else 0
+
+        async def aclose(self) -> None:
+            pass
+
+    fake_redis = _FakeRedis({f"dwmon:run:job:{live_id}"})
+    reaped = await worker_tasks.reap_stale_running_runs(factory, fake_redis, lease_ttl_seconds=120, now=now)
+    assert reaped == 1
+
+    async with factory() as session:
+        stale_db = await session.get(PipelineRun, stale_id)
+        live_db = await session.get(PipelineRun, live_id)
+        fresh_db = await session.get(PipelineRun, fresh_id)
+        manual_db = await session.get(PipelineRun, manual_id)
+        assert stale_db is not None and stale_db.status == RunStatus.FAILED.value
+        assert stale_db.error_summary == "Worker lost"
+        assert stale_db.finished_at is not None
+        assert live_db is not None and live_db.status == RunStatus.RUNNING.value
+        assert fresh_db is not None and fresh_db.status == RunStatus.RUNNING.value
+        assert manual_db is not None and manual_db.status == RunStatus.RUNNING.value
+
+        stale_stages = await SqlAlchemyRunRepository(session).list_stages(stale_id)
+        assert stale_stages[0].status == StageStatus.FAILED.value
+        assert "Worker lost" in (stale_stages[0].log_excerpt or "")
+        live_stages = await SqlAlchemyRunRepository(session).list_stages(live_id)
+        assert live_stages[0].status == StageStatus.RUNNING.value
+
+    # Verify startup(ctx) invokes reap_stale_running_runs on worker boot.
+    reap_called: list[int] = []
+    orig_reap = worker_tasks.reap_stale_running_runs
+
+    async def _spy_reap(*args, **kwargs):
+        res = await orig_reap(*args, **kwargs)
+        reap_called.append(res)
+        return res
+
+    cfg = Settings(
+        _env_file=None,
+        database_url=db_url,
+        dwmon_encryption_key=Fernet.generate_key().decode(),
+        dwmon_jwt_secret=token_hex(32),
+    )
+    monkeypatch.setattr(worker_tasks, "get_settings", lambda: cfg)
+    monkeypatch.setattr(worker_tasks, "reap_stale_running_runs", _spy_reap)
+    monkeypatch.setattr(worker_tasks.aioredis, "from_url", lambda *_a, **_kw: fake_redis)
+    ctx: dict = {}
+    await worker_tasks.startup(ctx)
+    await worker_tasks.shutdown(ctx)
+    assert reap_called == [0]
+    await engine.dispose()
+
+
