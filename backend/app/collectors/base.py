@@ -1,6 +1,8 @@
 import re
 import subprocess
-from collections.abc import Awaitable, Callable
+import threading
+import time
+from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
@@ -178,9 +180,12 @@ def inspect_archive_limits(archive: Path, password: str = "") -> tuple[int, int]
     return member_count, total_bytes
 
 
-def scan_scope_lines(target: Path, scope: CollectionScope, extra_pattern: str = "") -> list[str]:
+def scan_scope_lines(
+    target: Path, scope: CollectionScope, extra_pattern: str = "", *, timeout: float = 300.0
+) -> Iterator[str]:
+    """Stream non-empty ripgrep scope hits from `target` without buffering stdout."""
     if not scope.company_domains:
-        return []
+        return iter(())
     patterns = [re.escape(domain) for domain in scope.company_domains]
     validated_extra = validate_rg_pattern(extra_pattern) if extra_pattern else ""
     if validated_extra:
@@ -188,10 +193,42 @@ def scan_scope_lines(target: Path, scope: CollectionScope, extra_pattern: str = 
     command = ["rg", "-i", "-N", "--no-heading", "--no-filename", "--no-ignore", "--hidden"]
     for pattern in patterns:
         command.extend(("-e", pattern))
-    result = subprocess.run([*command, "--", str(target)], capture_output=True, text=True, timeout=300)
-    if result.returncode not in (0, 1):
-        raise RuntimeError("ripgrep scope scan failed")
-    return [line for line in result.stdout.splitlines() if line.strip()]
+    full_cmd = [*command, "--", str(target)]
+
+    def _stream() -> Iterator[str]:
+        proc = subprocess.Popen(full_cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        timed_out = False
+        finished = False
+        deadline = time.monotonic() + timeout
+
+        def _on_timeout() -> None:
+            nonlocal timed_out
+            timed_out = True
+            proc.kill()
+
+        timer = threading.Timer(timeout, _on_timeout)
+        timer.start()
+        try:
+            assert proc.stdout is not None
+            for raw_line in proc.stdout:
+                stripped = raw_line.rstrip("\r\n")
+                if stripped.strip():
+                    yield stripped
+            remaining = max(0.0, deadline - time.monotonic())
+            rc = proc.wait(timeout=remaining)
+            finished = True
+        finally:
+            timer.cancel()
+            if proc.stdout is not None:
+                proc.stdout.close()
+            if not finished:
+                proc.kill()
+        if timed_out:
+            raise subprocess.TimeoutExpired(full_cmd, timeout)
+        if rc not in (0, 1):
+            raise RuntimeError("ripgrep scope scan failed")
+
+    return _stream()
 
 
 def parse_ulp_line(line: str) -> tuple[str, str, str] | None:

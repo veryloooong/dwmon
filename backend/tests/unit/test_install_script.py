@@ -201,3 +201,11 @@ def test_compose_requires_database_passwords_without_default_fallback() -> None:
     assert "dwmon_dev_password" not in text
     assert "${POSTGRES_PASSWORD:?" in text
     assert text.count("${DATABASE_URL:?") == 3
+
+
+def test_compose_sets_mem_limits_for_api_scheduler_and_worker() -> None:
+    import yaml
+
+    compose = yaml.safe_load(COMPOSE_FILE.read_text(encoding="utf-8"))
+    for service in ("api", "scheduler", "worker"):
+        assert "mem_limit" in compose["services"][service], f"missing mem_limit on {service}"

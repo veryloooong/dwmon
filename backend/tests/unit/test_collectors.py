@@ -527,18 +527,71 @@ def test_scan_scope_lines_rejects_unsafe_rg_pattern(tmp_path: Path, monkeypatch,
 
     called = False
 
-    def _forbid_run(*_args, **_kwargs):
+    def _forbid_exec(*_args, **_kwargs):
         nonlocal called
         called = True
-        raise AssertionError("subprocess.run must not be called for invalid rg_pattern")
+        raise AssertionError("subprocess must not be launched for invalid rg_pattern")
 
-    monkeypatch.setattr("app.collectors.base.subprocess.run", _forbid_run)
+    monkeypatch.setattr("app.collectors.base.subprocess.run", _forbid_exec)
+    monkeypatch.setattr("app.collectors.base.subprocess.Popen", _forbid_exec)
     target = tmp_path / "dump.txt"
     target.write_text("portal.monitored.example:alice@monitored.example:StrongPass123\n", encoding="utf-8")
 
     with pytest.raises(ValueError, match="rg_pattern"):
         scan_scope_lines(target, CUSTOM_SCOPE, bad_pattern)
     assert not called
+
+
+def test_scan_scope_lines_streams_from_popen_and_handles_errors_and_timeouts(tmp_path: Path, monkeypatch) -> None:
+    import io
+    import subprocess
+    from collections.abc import Iterator
+
+    from app.collectors.base import scan_scope_lines
+
+    target = tmp_path / "dump.txt"
+    target.write_text("unused\n", encoding="utf-8")
+
+    def _forbid_run(*_args, **_kwargs):
+        raise AssertionError("scan_scope_lines must stream via Popen, not buffer with subprocess.run")
+
+    monkeypatch.setattr("app.collectors.base.subprocess.run", _forbid_run)
+
+    class _FakeProc:
+        def __init__(self, stdout_text: str, returncode: int, hang_on_wait: bool = False) -> None:
+            self.stdout = io.StringIO(stdout_text)
+            self.returncode = returncode
+            self.killed = False
+            self._hang = hang_on_wait
+
+        def wait(self, timeout: float | None = None) -> int:
+            if self._hang:
+                raise subprocess.TimeoutExpired(cmd=["rg"], timeout=timeout or 0)
+            return self.returncode
+
+        def kill(self) -> None:
+            self.killed = True
+
+    monkeypatch.setattr(
+        "app.collectors.base.subprocess.Popen",
+        lambda *a, **kw: _FakeProc("line1\n\nline2\r\n", returncode=0),
+    )
+    stream = scan_scope_lines(target, CUSTOM_SCOPE)
+    assert isinstance(stream, Iterator)
+    assert list(stream) == ["line1", "line2"]
+
+    monkeypatch.setattr(
+        "app.collectors.base.subprocess.Popen",
+        lambda *a, **kw: _FakeProc("", returncode=2),
+    )
+    with pytest.raises(RuntimeError, match="ripgrep scope scan failed"):
+        list(scan_scope_lines(target, CUSTOM_SCOPE))
+
+    hanging = _FakeProc("", returncode=0, hang_on_wait=True)
+    monkeypatch.setattr("app.collectors.base.subprocess.Popen", lambda *a, **kw: hanging)
+    with pytest.raises(subprocess.TimeoutExpired):
+        list(scan_scope_lines(target, CUSTOM_SCOPE))
+    assert hanging.killed is True
 
 
 async def test_telegram_persists_zero_hit_seen_ids_incrementally_and_keeps_5000_cap(tmp_path: Path) -> None:

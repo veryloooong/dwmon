@@ -584,8 +584,33 @@ class TelegramChannelCollector:
         max_extracted_bytes: int = _MAX_ARCHIVE_EXTRACTED_BYTES,
         max_members: int = _MAX_ARCHIVE_MEMBERS,
     ) -> list[RawObservation]:
-        """Extract archive if compressed (with zip-bomb guards & password fallback), batch rg-scan, and clean up."""
-        hit_lines: list[str] = []
+        """Extract archive if compressed (with zip-bomb guards & password fallback), stream rg hits, and clean up."""
+        date_tag = msg_date.isoformat() if msg_date else "unknown"
+        raw_label = f"{channel_label}_{date_tag}_{msg_id}"
+        observations: list[RawObservation] = []
+
+        def _collect_hits(target_path: Path) -> None:
+            for raw_line in scan_scope_lines(target_path, scope, rg_pattern):
+                parsed = parse_ulp_line(raw_line)
+                if not parsed:
+                    continue
+                host, username, hit_pw = parsed
+                if not matches_scope_target(host, username, scope.company_domains, scope.exclusion_patterns):
+                    continue
+                observations.append(
+                    RawObservation(
+                        domain=host,
+                        login_host=host,
+                        username=username,
+                        password=hit_pw,
+                        source_label="Telegram: channel drop",
+                        occurred_date=msg_date,
+                        raw_source_file=raw_label,
+                        external_record_id=f"{channel_label}:{msg_id}",
+                        metadata={"channel": channel_label, "msg_id": msg_id},
+                    )
+                )
+
         low = archive.name.lower()
         logger = logging.getLogger(__name__)
         if isinstance(password, str):
@@ -639,39 +664,15 @@ class TelegramChannelCollector:
                             )
                             return []
                         if file_count > 0:
-                            hit_lines.extend(scan_scope_lines(ext_dir, scope, rg_pattern))
+                            _collect_hits(ext_dir)
                         last_error = None
                         break
                 if last_error is not None:
                     raise last_error
             else:
-                hit_lines.extend(scan_scope_lines(archive, scope, rg_pattern))
+                _collect_hits(archive)
         finally:
             archive.unlink(missing_ok=True)
-
-        date_tag = msg_date.isoformat() if msg_date else "unknown"
-        raw_label = f"{channel_label}_{date_tag}_{msg_id}"
-        observations: list[RawObservation] = []
-        for raw_line in hit_lines:
-            parsed = parse_ulp_line(raw_line)
-            if not parsed:
-                continue
-            host, username, pw = parsed
-            if not matches_scope_target(host, username, scope.company_domains, scope.exclusion_patterns):
-                continue
-            observations.append(
-                RawObservation(
-                    domain=host,
-                    login_host=host,
-                    username=username,
-                    password=pw,
-                    source_label="Telegram: channel drop",
-                    occurred_date=msg_date,
-                    raw_source_file=raw_label,
-                    external_record_id=f"{channel_label}:{msg_id}",
-                    metadata={"channel": channel_label, "msg_id": msg_id},
-                )
-            )
         return observations
 
     @staticmethod
