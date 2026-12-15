@@ -609,3 +609,4 @@ async def test_cancel_aborts_in_flight_manual_api_run(tmp_path):
             assert fetched.json()["error_summary"] == "Cancelled by manual-cancel-admin"
     finally:
         await engine.dispose()
+

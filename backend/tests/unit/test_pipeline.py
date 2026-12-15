@@ -1176,3 +1176,113 @@ async def test_failed_archives_follow_run_retention_and_size_limit(db_session, t
     await runner.run_source(src.id)
     assert outcomes == [True, False]
     assert not list((tmp_path / "store").iterdir())
+
+
+async def test_cancel_during_output_stops_publishing_and_rolls_back(db_session, tmp_path: Path, monkeypatch) -> None:
+    from cryptography.fernet import Fernet
+    from sqlalchemy import select
+
+    from app.collectors.base import CollectorRegistry, CollectorResult, RawObservation
+    from app.db.models import Finding, Source
+    from app.pipeline.runner import PipelineRunner
+    from app.repositories.sqlalchemy import (
+        SqlAlchemyAccountRepository,
+        SqlAlchemyArtifactRepository,
+        SqlAlchemyFindingRepository,
+        SqlAlchemyNotificationRepository,
+        SqlAlchemyRunRepository,
+        SqlAlchemyScopeRepository,
+        SqlAlchemySourceRepository,
+    )
+    from app.security.crypto import FernetPasswordCipher
+    from app.services.notification_service import NotificationService
+    from app.services.retention_service import ArtifactRetentionService
+
+    src = Source(name="cancel-out-src", kind="fake_cancel_out", enabled=True, config={}, checkpoint={"old": 1})
+    await SqlAlchemySourceRepository(db_session).create(src)
+    await db_session.commit()
+    src_id = src.id
+
+    class _BatchCollector:
+        kind = "fake_cancel_out"
+
+        async def collect(self, config, checkpoint, dry_run=False, *, scope):
+            return CollectorResult(
+                observations=[
+                    RawObservation(
+                        domain="portal.monitored.example",
+                        login_host="portal.monitored.example",
+                        username=f"user{i}@monitored.example",
+                        password=f"StrongPassword{i:02d}!",
+                        source_label="Telegram: channel drop",
+                    )
+                    for i in range(25)
+                ],
+                updated_checkpoint={"old": 2},
+            )
+
+    published_findings: list[str] = []
+    published_runs: list[str] = []
+    cancel_requested = False
+
+    class _CancellingPublisher:
+        async def publish_finding(self, _event_type, dto, _output_settings) -> None:
+            nonlocal cancel_requested
+            published_findings.append(dto.username)
+            if len(published_findings) == 1:
+                cancel_requested = True
+
+        async def publish_run(self, dto, _output_settings) -> None:
+            published_runs.append(dto.status)
+
+    class _NoopHibp:
+        async def lookup_password(self, *_args, **_kwargs) -> int:
+            return 0
+
+    scopes = SqlAlchemyScopeRepository(db_session)
+    rule = await scopes.get_or_create_default()
+    rule.company_domains = ["monitored.example"]
+    rule.output_settings = {"redis_streams_enabled": True}
+
+    registry = CollectorRegistry()
+    registry.register(_BatchCollector())
+    cipher = FernetPasswordCipher(Fernet.generate_key().decode())
+    runner = PipelineRunner(
+        db_session,
+        registry,
+        SqlAlchemySourceRepository(db_session),
+        SqlAlchemyRunRepository(db_session),
+        SqlAlchemyAccountRepository(db_session),
+        SqlAlchemyFindingRepository(db_session),
+        scopes,
+        ArtifactRetentionService(db_session, SqlAlchemyArtifactRepository(db_session), tmp_path / "store", cipher),
+        NotificationService(db_session, SqlAlchemyNotificationRepository(db_session)),
+        _CancellingPublisher(),
+        cipher,
+        _NoopHibp(),
+    )
+
+    async def _fake_is_cancelled(_run) -> bool:
+        return cancel_requested
+
+    orig_get_run = runner._runs.get_run
+
+    async def _get_run_with_cancel(run_id):
+        found = await orig_get_run(run_id)
+        if found is not None and cancel_requested:
+            found.status = RunStatus.CANCELLED.value
+        return found
+
+    monkeypatch.setattr(runner, "_is_cancelled", _fake_is_cancelled)
+    monkeypatch.setattr(runner._runs, "get_run", _get_run_with_cancel)
+
+    result = await runner.run_source(src_id, report_progress=True)
+    assert result.status == RunStatus.CANCELLED.value
+
+    # Must stop publishing promptly mid-loop, skip publish_run, and roll back findings/checkpoint.
+    assert len(published_findings) == 10
+    assert published_runs == []
+    assert (await db_session.scalars(select(Finding))).all() == []
+    refreshed_src = await SqlAlchemySourceRepository(db_session).get_by_id(src_id)
+    assert refreshed_src is not None and refreshed_src.checkpoint == {"old": 1}
+

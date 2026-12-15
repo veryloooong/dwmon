@@ -583,7 +583,11 @@ class PipelineRunner:
         published_count = 0
         output_errors: list[str] = []
         if publish_output:
-            for f in created_findings:
+            if (cancelled := await self._abort_if_cancelled(run)) is not None:
+                return cancelled
+            for idx, f in enumerate(created_findings):
+                if idx > 0 and idx % 10 == 0 and (cancelled := await self._abort_if_cancelled(run)) is not None:
+                    return cancelled
                 dto = FindingEventDTO(
                     id=f.id,
                     account_id=f.account_id,
@@ -611,6 +615,9 @@ class PipelineRunner:
                     published_count += 1
                 except Exception as exc:
                     output_errors.append(safe_failure(exc, output=True))
+
+            if (cancelled := await self._abort_if_cancelled(run)) is not None:
+                return cancelled
 
             run_status_for_event = (
                 RunStatus.PARTIAL.value if (output_errors or ingest_errors) else RunStatus.SUCCEEDED.value
