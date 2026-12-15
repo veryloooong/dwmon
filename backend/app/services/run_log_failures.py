@@ -3,7 +3,7 @@ from urllib.error import HTTPError, URLError
 
 import httpx
 
-from app.collectors.base import CollectorRuntimeError, CollectorSessionError
+from app.collectors.base import CollectorBusyError, CollectorRuntimeError, CollectorSessionError
 from app.collectors.telegram_channel import (
     TelegramArchiveExtractionError,
     TelegramChannelUnavailable,
@@ -35,6 +35,8 @@ def safe_failure(exc: Exception, *, output: bool = False) -> str:
         return "selected Telegram session cannot access the channel"
     if isinstance(exc, TelegramSessionBusy):
         return "Telegram session is busy"
+    if isinstance(exc, CollectorBusyError):
+        return "collector runner is busy"
     if isinstance(exc, TelegramArchiveExtractionError):
         return "Telegram archive extraction failed"
     if isinstance(exc, CollectorSessionError):

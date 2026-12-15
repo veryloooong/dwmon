@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.collectors.base import (
     CollectionScope,
+    CollectorBusyError,
     CollectorPlugin,
     CollectorRegistry,
     CollectorResult,
@@ -389,7 +390,7 @@ class PipelineRunner:
             run.status = RunStatus.FAILED.value
             run.finished_at = datetime.now(UTC)
             run.error_summary = failure
-            if not dry_run:
+            if not dry_run and not isinstance(exc, CollectorBusyError):
                 await self._record_fetch_failure(source, run, run.finished_at, failure)
             await self._session.flush()
             return run

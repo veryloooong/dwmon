@@ -16,6 +16,10 @@ class CollectorSessionError(RuntimeError):
     """A collector could not use its configured session."""
 
 
+class CollectorBusyError(CollectorSessionError):
+    """A shared collector resource is busy; retry later without pausing scheduling."""
+
+
 class CollectorRuntimeError(RuntimeError):
     """The collector runtime could not complete the operation."""
 

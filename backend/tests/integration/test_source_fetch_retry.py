@@ -138,3 +138,61 @@ async def test_fetch_failures_back_off_pause_and_resume(
         assert stored.checkpoint["cursor"] == 30
         assert stored.quota_state == {"limit": 12, "used": 3}
         assert len((await session.scalars(select(Notification))).all()) == 2
+
+
+async def test_busy_contention_does_not_pause_scheduled_retries(api_app, monkeypatch):
+    from app.collectors.telegram_channel import TelegramSessionBusy
+    from app.domain.fetch_retry import FETCH_RETRY_KEY
+
+    now = datetime(2032, 2, 1, 5, 0, tzinfo=UTC)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now.astimezone(tz)
+
+    monkeypatch.setattr(pipeline_runner, "datetime", Clock)
+
+    class _BusyCollector:
+        kind = "telegram_channel"
+
+        async def collect(self, config, checkpoint, dry_run=False, *, scope):
+            raise TelegramSessionBusy("Telegram session is busy. Try again shortly.")
+
+    api_app.state.collector_registry.register(_BusyCollector())
+    factory = api_app.state.session_factory
+    async with factory() as session:
+        source = Source(
+            name="busy-tg-source",
+            kind="telegram_channel",
+            cron_expr="0 * * * *",
+            checkpoint={"last_run": "2032-02-01 04:00:00"},
+            quota_state={},
+        )
+        session.add_all([source, ScopeRule(output_settings={"redis_streams_enabled": False})])
+        await session.commit()
+        source_id = source.id
+
+    ctx = {
+        "settings": api_app.state.settings,
+        "session_factory": factory,
+        "registry": api_app.state.collector_registry,
+        "cipher": api_app.state.cipher,
+        "redis_client": object(),
+    }
+    queue = _JobQueue()
+
+    for step in range(6):
+        tick_time = now + timedelta(hours=step)
+        assert await tick_once(factory, queue, now=tick_time) == 1
+        _, job_args = list(queue.jobs.values())[-1]
+        assert await run_source_job(ctx, *job_args) == "failed"
+
+    async with factory() as session:
+        stored = await session.get(Source, source_id)
+        assert stored is not None
+        assert FETCH_RETRY_KEY not in (stored.quota_state or {})
+        runs = (await session.scalars(select(PipelineRun).where(PipelineRun.source_id == source_id))).all()
+        assert len(runs) == 6
+        assert all("busy" in (r.error_summary or "").lower() for r in runs)
+        assert (await session.scalars(select(Notification))).all() == []

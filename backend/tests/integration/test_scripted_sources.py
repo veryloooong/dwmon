@@ -111,3 +111,74 @@ async def test_scripted_files_enter_normal_scope_and_checkpoint_only_on_success(
             assert (finding.username, finding.source_label, finding.external_record_id) == (
                 "scripted-fixture@monitored.example", "Scripted collector", "item1",
             )
+
+
+async def test_scripted_collector_retries_busy_and_raises_busy_error_when_exhausted(
+    api_app, api_client, login_as, tmp_path, monkeypatch
+):
+    from uuid import UUID
+
+    import pytest
+
+    from app.collectors.base import CollectionScope, CollectorBusyError
+    from app.collectors.scripted import ScriptedCollector
+
+    headers = await login_as("admin")
+    settings = api_app.state.settings
+    settings.script_runner_socket = str(tmp_path / "busy.sock")
+    api_app.state.redis_client = None
+    async with api_app.state.session_factory() as session:
+        admin = await session.scalar(select(User).where(User.username == "admin"))
+        code = "print('{}')"
+        version = CollectorScript(
+            name="busy-fixture", code=code, sha256=hashlib.sha256(code.encode()).hexdigest(),
+            policy={"pages": {"listing.example.test": ["/"]}, "downloads": {}},
+            uploader_id=admin.id, status="approved",
+        )
+        session.add(version)
+        await session.commit()
+    created = await api_client.post("/api/v1/sources", headers=headers, json={
+        "name": "scripted-busy", "kind": "scripted", "config": {"version_id": str(version.id)},
+    })
+    assert created.status_code == 201
+    source_id = created.json()["id"]
+
+    calls = 0
+    always_busy = False
+
+    async def busy_runner(reader, writer):
+        nonlocal calls
+        await read_frame(reader)
+        calls += 1
+        if always_busy or calls == 1:
+            await write_frame(writer, {"status": "busy"})
+        else:
+            await write_frame(writer, {"status": "done", "skipped": 0, "items": 0})
+        writer.close()
+
+    collector = api_app.state.collector_registry.get("scripted")
+    assert isinstance(collector, ScriptedCollector)
+    monkeypatch.setattr(collector, "busy_wait_seconds", 0.2)
+    monkeypatch.setattr(collector, "busy_poll_seconds", 0.01)
+
+    server = await asyncio.start_unix_server(busy_runner, settings.script_runner_socket)
+    async with server:
+        # 1. Transient busy once -> retries cleanly and succeeds.
+        ok = await api_client.post(f"/api/v1/sources/{source_id}/run", headers=headers)
+        assert ok.status_code == 200
+        assert ok.json()["status"] == "succeeded"
+        assert calls >= 2
+
+        # 2. Persistent busy -> raises CollectorBusyError with busy message, no fetch_retry pause count.
+        always_busy = True
+        with pytest.raises(CollectorBusyError):
+            await collector.collect(
+                {"version_id": str(version.id)}, {}, dry_run=True,
+                scope=CollectionScope(company_domains=("monitored.example",), exclusion_patterns=()),
+            )
+        busy_run = await api_client.post(f"/api/v1/sources/{source_id}/run", headers=headers)
+        assert busy_run.json()["status"] == "failed"
+        assert "busy" in (busy_run.json()["error_summary"] or "").lower()
+        async with api_app.state.session_factory() as session:
+            src = await session.get(Source, UUID(source_id))
+            assert "fetch_retry" not in (src.quota_state or {})

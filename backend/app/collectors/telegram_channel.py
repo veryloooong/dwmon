@@ -29,6 +29,7 @@ from telethon.utils import get_peer_id, resolve_id
 
 from app.collectors.base import (
     CollectionScope,
+    CollectorBusyError,
     CollectorResult,
     CollectorRuntimeError,
     CollectorSessionError,
@@ -84,7 +85,7 @@ class TelegramChannelUnavailable(CollectorSessionError):
     """The selected Telegram session cannot resolve or access the channel."""
 
 
-class TelegramSessionBusy(CollectorSessionError):
+class TelegramSessionBusy(CollectorBusyError):
     """The Telegram session lock could not be acquired before validation timed out."""
 
 
