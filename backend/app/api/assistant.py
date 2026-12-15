@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 from collections.abc import AsyncGenerator
 from contextlib import aclosing, suppress
 from enum import Enum
@@ -10,6 +11,7 @@ from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
+from openai import APIError, APIStatusError, APITimeoutError
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.types import Receive, Scope, Send
@@ -25,6 +27,9 @@ from app.repositories.sqlalchemy import SqlAlchemyScopeRepository
 from app.security.secret_filter import contains_secret, extract_secret_hash_candidates
 from app.security.ssrf import validate_outbound_url_syntax
 from app.services.assistant import AssistantDraft, complete, context, read_tool
+from app.services.run_log_failures import safe_failure
+
+_logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/v1/assistant", tags=["assistant"])
 Admin = Annotated[User, Depends(require_roles(Role.ADMIN))]
@@ -96,6 +101,23 @@ class Preview(BaseModel):
 
 def _provider_host(endpoint_url: str) -> str:
     return (urlsplit(endpoint_url).hostname or "").lower()
+
+
+def _assistant_failure(exc: Exception) -> str:
+    """Return a fixed safe failure label without leaking exception messages or secrets."""
+    if isinstance(exc, APITimeoutError):
+        return "operation timed out"
+    if isinstance(exc, APIStatusError):
+        return f"upstream HTTP {exc.status_code}"
+    if isinstance(exc, APIError):
+        return "provider request failed"
+    if isinstance(exc, PermissionError):
+        return "session or settings changed"
+    if isinstance(exc, HTTPException):
+        return f"validation failed ({exc.status_code})"
+    if isinstance(exc, ValueError):
+        return "invalid tool call or response"
+    return safe_failure(exc)
 
 
 def _summarize_tool_args(args: dict[str, Any]) -> dict[str, Any]:
@@ -359,18 +381,25 @@ async def chat(body: Question, request: Request, session: Session, user: Member)
 
     async def invoke(name, args):
         async with state.session_factory() as db:
-            await authorize(db)
-            if name == "draft_source_config":
-                validate_draft(AssistantDraft.model_validate(args))
-                result = {"preview": True}
-            else:
-                result = await read_tool(SqlAlchemyAssistantReads(db, user.id), name, args)
             tool_diff: dict[str, Any] = {
                 "tool": name,
                 "provider_host": provider_host,
                 "model": cfg.model,
                 "args": _summarize_tool_args(args),
             }
+            try:
+                await authorize(db)
+                if name == "draft_source_config":
+                    validate_draft(AssistantDraft.model_validate(args))
+                    result = {"preview": True}
+                else:
+                    result = await read_tool(SqlAlchemyAssistantReads(db, user.id), name, args)
+            except Exception as exc:
+                tool_diff["status"] = "failed"
+                tool_diff["error"] = _assistant_failure(exc)
+                audit(db, user, "tool", **tool_diff)
+                await db.commit()
+                raise
             count = _result_count(result)
             if count is not None:
                 tool_diff["result_count"] = count
@@ -378,8 +407,28 @@ async def chat(body: Question, request: Request, session: Session, user: Member)
             await db.commit()
             return result
 
+    async def on_tool_error(name: str, raw_args: str, reason: str) -> None:
+        tool_diff: dict[str, Any] = {
+            "tool": (name or "")[:64],
+            "provider_host": provider_host,
+            "model": cfg.model,
+            "status": "rejected",
+            "error": reason,
+            "args_chars": len(raw_args),
+        }
+        if raw_args and len(raw_args) <= 8192:
+            with suppress(Exception):
+                parsed = json.loads(raw_args)
+                if isinstance(parsed, dict):
+                    tool_diff["args"] = _summarize_tool_args(parsed)
+        with suppress(Exception):
+            async with state.session_factory() as db:
+                audit(db, user, "tool", **tool_diff)
+                await db.commit()
+
     async def events():
         usage_sink: dict[str, int] = {"tokens": 0}
+        failure_class: str | None = None
         try:
             async with asyncio.timeout(90):
                 reply = []
@@ -392,6 +441,7 @@ async def chat(body: Question, request: Request, session: Session, user: Member)
                     user.role == Role.ADMIN,
                     invoke,
                     usage_sink=usage_sink,
+                    on_tool_error=on_tool_error,
                 ):
                     if monotonic() >= check_at:
                         async with state.session_factory() as db:
@@ -407,20 +457,27 @@ async def chat(body: Question, request: Request, session: Session, user: Member)
                     )
                     await db.commit()
             yield "event: done\ndata: {}\n\n"
-        except Exception:
+        except Exception as exc:
+            failure_class = _assistant_failure(exc)
+            _logger.warning(
+                "Assistant chat stream failed (%s, exc=%s, host=%s)",
+                failure_class,
+                type(exc).__name__,
+                provider_host,
+            )
             yield 'event: error\ndata: {"message":"Assistant request failed"}\n\n'
         finally:
-            if usage_sink["tokens"] > 0:
+            if usage_sink["tokens"] > 0 or failure_class is not None:
                 with suppress(Exception):
                     async with state.session_factory() as db:
-                        audit(
-                            db,
-                            user,
-                            "usage",
-                            tokens=usage_sink["tokens"],
-                            provider_host=provider_host,
-                            model=cfg.model,
-                        )
+                        usage_diff: dict[str, Any] = {
+                            "tokens": usage_sink["tokens"],
+                            "provider_host": provider_host,
+                            "model": cfg.model,
+                        }
+                        if failure_class is not None:
+                            usage_diff["error"] = failure_class
+                        audit(db, user, "usage", **usage_diff)
                         await db.commit()
 
     return _BoundedChatStreamResponse(events(), limiter=stream_limiter, user_id=user.id)

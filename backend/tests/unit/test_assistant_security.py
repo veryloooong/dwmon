@@ -118,8 +118,33 @@ async def test_only_the_system_prompt_and_filtered_message_leave(monkeypatch):
     sent = client.bodies[0]["messages"]
     assert sent[0]["role"] == "system"
     assert "untrusted data" in sent[0]["content"]
+    assert "scope" in sent[0]["content"].lower()
     assert [m["role"] for m in sent[1:]] == ["user"]
     assert sent[1]["content"] == "How many findings this week?"
+
+
+async def test_tool_failure_hook_is_called_for_rejected_tool_calls(monkeypatch):
+    recorded = []
+
+    async def on_error(name, raw_args, reason):
+        recorded.append((name, raw_args, reason))
+
+    client = _FakeClient([[_tool_chunk("query_findings", '{"bad_arg": 1}')]])
+    monkeypatch.setattr(assistant, "AsyncOpenAI", lambda **kwargs: client)
+    monkeypatch.setattr(assistant, "make_pinned_async_client", lambda **kwargs: _FakeHttp())
+    messages = assistant.context([], uuid4(), "How many findings this week?")
+    with pytest.raises(ValueError, match="Invalid tool arguments"):
+        async for _ in assistant.complete(
+            "https://provider.example/v1/chat/completions",
+            "m",
+            "sk-test-provider-key",
+            messages,
+            False,
+            lambda _n, _a: _noop(),
+            on_tool_error=on_error,
+        ):
+            pass
+    assert recorded == [("query_findings", '{"bad_arg": 1}', "Invalid tool arguments")]
 
 
 async def test_tool_results_reach_the_provider_unfiltered(monkeypatch):
@@ -182,7 +207,18 @@ def test_known_credential_shapes_are_blocked(sample):
     assert contains_secret(sample) is True
 
 
-@pytest.mark.parametrize("sample", ["abc***", "host:8443", "10.0.0.1:443", "login.monitored.example"])
+@pytest.mark.parametrize(
+    "sample",
+    [
+        "abc***",
+        "host:8443",
+        "10.0.0.1:443",
+        "login.monitored.example",
+        "10.0.0.1,8.8.8.8,1.2.3.4",
+        "filter:P1_critical",
+        "Note:Check2",
+    ],
+)
 def test_analyst_queries_are_not_blocked(sample):
     assert contains_secret(sample) is False
 

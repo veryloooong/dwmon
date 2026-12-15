@@ -61,6 +61,14 @@ _METADATA_PREFIXES = frozenset(
         "http",
         "https",
         "mailto",
+        "filter",
+        "note",
+        "query",
+        "sort",
+        "limit",
+        "order",
+        "group",
+        "tags",
     }
 )
 _COMBO_STRIP = "\"'`()[]{}<>,;"
@@ -192,7 +200,7 @@ def _has_csv_credential_row(text: str) -> bool:
             continue
         if not _CSV_HOST_RE.match(host):
             continue
-        if len(pw) < 4 or pw.isdigit() or _is_masked_placeholder(pw):
+        if len(pw) < 4 or pw.isdigit() or _is_masked_placeholder(pw) or _DOMAIN_OR_HOST_RE.match(pw):
             continue
         if user.lower() in {"user", "username"} and pw.lower() in {"pass", "passwd", "password"}:
             continue

@@ -819,3 +819,63 @@ async def test_chat_enforces_durable_daily_token_budget(api_client, api_app, con
     assert len(provider[0]) == 1
 
 
+async def test_chat_failure_records_usage_error_and_logs_class(
+    api_client, configure_assistant, provider, caplog,
+):
+    headers = await configure_assistant()
+    provider[1].append(httpx.Response(502, json={"error": {"message": "secret-upstream-detail"}}))
+
+    with caplog.at_level("WARNING"):
+        resp = await chat(api_client, headers, "Summarize recent findings.")
+
+    assert read_events(resp) == [("error", {"message": "Assistant request failed"})]
+    audit = (await api_client.get("/api/v1/audit", headers=headers)).json()["items"]
+    usage_event = next(e for e in audit if e["action"] == "assistant.usage")
+    assert usage_event["diff"]["error"] == "upstream HTTP 502"
+    assert "secret-upstream-detail" not in json.dumps(usage_event)
+    assert any("upstream HTTP 502" in rec.message for rec in caplog.records)
+    assert all("secret-upstream-detail" not in rec.message for rec in caplog.records)
+
+
+async def test_tool_failures_and_rejected_drafts_are_audited(
+    api_client, configure_assistant, provider,
+):
+    headers = await configure_assistant()
+
+    # 1. Invalid source draft fails validate_draft inside invoke()
+    provider[1].append(
+        tool_call(
+            "draft_source_config",
+            {"kind": "web_bs4", "name": "Bad draft", "config": {"base_url": "http://198.51.100.7/ingest"}},
+        )
+    )
+    bad_draft = await chat(api_client, headers, "Draft invalid source.")
+    assert read_events(bad_draft) == [("error", {"message": "Assistant request failed"})]
+
+    # 2. Unknown tool is rejected before invoke()
+    provider[1].append(tool_call("export_everything", {"limit": 10}))
+    unknown_tool = await chat(api_client, headers, "Try unknown tool.")
+    assert read_events(unknown_tool) == [("error", {"message": "Assistant request failed"})]
+
+    # 3. Invalid tool arguments fail schema validation before invoke()
+    provider[1].append(tool_call("query_findings", {"unexpected_field": True}))
+    bad_args = await chat(api_client, headers, "Try invalid args.")
+    assert read_events(bad_args) == [("error", {"message": "Assistant request failed"})]
+
+    audit = (await api_client.get("/api/v1/audit", headers=headers)).json()["items"]
+    tool_events = [e for e in audit if e["action"] == "assistant.tool"]
+
+    draft_event = next(e for e in tool_events if e["diff"]["tool"] == "draft_source_config")
+    assert draft_event["diff"]["status"] == "failed"
+    assert draft_event["diff"]["error"] == "validation failed (422)"
+
+    unknown_event = next(e for e in tool_events if e["diff"]["tool"] == "export_everything")
+    assert unknown_event["diff"]["status"] == "rejected"
+    assert unknown_event["diff"]["error"] == "Tool unavailable"
+
+    args_event = next(e for e in tool_events if e["diff"]["tool"] == "query_findings")
+    assert args_event["diff"]["status"] == "rejected"
+    assert args_event["diff"]["error"] == "Invalid tool arguments"
+
+
+

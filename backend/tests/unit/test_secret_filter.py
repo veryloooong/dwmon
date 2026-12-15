@@ -64,6 +64,9 @@ def test_contains_secret_rejects_configured_provider_key():
         "CSV columns are domain,username,password,date,source,validity,notes",
         "Redacted row example.com,jdoe,Ult***********,",
         "example.com, jdoe, summarize open findings",
+        "10.0.0.1,8.8.8.8,1.2.3.4",
+        "filter:P1_critical",
+        "Note:Check2",
     ],
 )
 def test_contains_secret_allows_normal_analyst_prompts(safe_prompt):
