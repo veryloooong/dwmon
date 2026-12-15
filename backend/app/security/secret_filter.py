@@ -14,6 +14,7 @@ from detect_secrets.core.plugins.util import get_mapping_from_secret_type_to_cla
 from detect_secrets.plugins.high_entropy_strings import Base64HighEntropyString
 
 from app.collectors.base import parse_ulp_line
+from app.domain.classifiers import password_sha256_prefix
 
 _EXCLUDED_DETECT_SECRETS_PLUGINS = frozenset({"Public IP (ipv4)"})
 _PLUGINS = tuple(
@@ -36,8 +37,13 @@ _USERINFO_CRED_RE = re.compile(
     r"""(?:[a-zA-Z][a-zA-Z0-9+.-]*://|(?<!\S))[^\s:@/]{1,128}:[^\s@/]{1,128}@[A-Za-z0-9.-]+\.[A-Za-z]{2,}(?:/|\b)"""
 )
 
+# Combo-list email:password tokens (e.g. alice@monitored.example:UltraSecret99!).
+_EMAIL_PASS_RE = re.compile(r"""^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]+\.[A-Za-z]{2,}:([^\s]{4,128})$""")
+_COMBO_STRIP = "\"'`()[]{}<>,;"
+
 _UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 _TOKEN_STRIP = "\"'`()[]{}<>,;.!?"
+_HASH_OUTER_STRIP = "\"'`()[]{}<>,;"
 _HIGH_ENTROPY_MIN_LEN = 24
 _HIGH_ENTROPY_THRESHOLD = 4.3
 
@@ -107,6 +113,44 @@ def _matches_detect_secrets(text: str) -> bool:
     return False
 
 
+def _has_email_password_combo(text: str) -> bool:
+    for raw_tok in text.split():
+        if "@" not in raw_tok or ":" not in raw_tok:
+            continue
+        tok = raw_tok.strip(_COMBO_STRIP)
+        m = _EMAIL_PASS_RE.match(tok)
+        if not m:
+            continue
+        pw = m.group(1)
+        if pw.isdigit() or _is_masked_placeholder(pw):
+            continue
+        return True
+    return False
+
+
+def extract_secret_hash_candidates(text: str, *, max_candidates: int = 256) -> set[str]:
+    """Return SHA-256 prefixes for password-like tokens to match against stored findings."""
+    prefixes: set[str] = set()
+    if not text:
+        return prefixes
+    for raw_tok in text.split():
+        variants = (raw_tok, raw_tok.strip(_HASH_OUTER_STRIP), raw_tok.strip(_HASH_OUTER_STRIP + "?."))
+        for tok in variants:
+            if len(tok) < 6 or "*" in tok or "://" in tok or tok.isdigit():
+                continue
+            if _UUID_RE.match(tok):
+                continue
+            # Skip ordinary lowercase and sentence-case English words to avoid false positives.
+            if tok.isalpha() and (tok.islower() or (tok[0].isupper() and tok[1:].islower())):
+                continue
+            digest = password_sha256_prefix(tok)
+            if digest:
+                prefixes.add(digest)
+                if len(prefixes) >= max_candidates:
+                    return prefixes
+    return prefixes
+
+
 def contains_secret(text: str, *, provider_key: str | None = None) -> bool:
     """Return True if *text* appears to contain a secret, API key, or credential."""
     if not text:
@@ -116,6 +160,8 @@ def contains_secret(text: str, *, provider_key: str | None = None) -> bool:
     if _LABELLED_OR_PREFIXED_RE.search(text):
         return True
     if _USERINFO_CRED_RE.search(text):
+        return True
+    if _has_email_password_combo(text):
         return True
     if _has_ulp_credential(text):
         return True

@@ -1,7 +1,8 @@
 import pytest
 
+from app.domain.classifiers import password_sha256_prefix
 from app.security.auth import ApiKeyService
-from app.security.secret_filter import contains_secret
+from app.security.secret_filter import contains_secret, extract_secret_hash_candidates
 
 
 @pytest.mark.parametrize(
@@ -15,6 +16,9 @@ from app.security.secret_filter import contains_secret
         "admin:SuperPass99@portal.example.com",
         "https://portal.monitored.example:alice@monitored.example:MyPass123!",
         "Check this leak portal.monitored.example:alice:MyPass123!",
+        "alice@monitored.example:UltraSecret99!",
+        "Check alice@monitored.example:Summer2026 in logs",
+        "bob@vendor.test:abc123",
         "AKIAIOSFODNN7EXAMPLE",
         "ghp_1234567890abcdefghijklmnopqrstuvwxyz",
         "sk-proj-abc1234567890abcdefghijklmnopqrstuvwxyz123456",
@@ -44,6 +48,8 @@ def test_contains_secret_rejects_configured_provider_key():
     [
         "Summarize P1 findings for alice@monitored.example on portal.monitored.example",
         "Check run 550e8400-e29b-41d4-a716-446655440000 and masked value Ult***********",
+        "alice@monitored.example:Ult***********",
+        "alice@monitored.example: show recent P1 findings",
         "Show findings from https://portal.monitored.example:8443/login since 2026-12-14T10:30:00Z",
         "List enabled telegram_channel sources and quota status",
         "Why did source secretline-3 fail at 05:00:00 UTC?",
@@ -54,3 +60,12 @@ def test_contains_secret_rejects_configured_provider_key():
 )
 def test_contains_secret_allows_normal_analyst_prompts(safe_prompt):
     assert contains_secret(safe_prompt, provider_key="synthetic-provider-key-fixture") is False
+
+
+def test_extract_secret_hash_candidates_hashes_password_like_tokens_only():
+    candidates = extract_secret_hash_candidates("Summarize findings for UltraSecret99! and msg 123456")
+    assert password_sha256_prefix("UltraSecret99!") in candidates
+    assert password_sha256_prefix("Summarize") not in candidates
+    assert password_sha256_prefix("findings") not in candidates
+    assert password_sha256_prefix("123456") not in candidates
+

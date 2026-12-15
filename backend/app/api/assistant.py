@@ -22,7 +22,7 @@ from app.db.models import AssistantSettings, AuditEvent, User
 from app.domain.enums import Role
 from app.repositories.assistant import Conversations, SqlAlchemyAssistantReads
 from app.repositories.sqlalchemy import SqlAlchemyScopeRepository
-from app.security.secret_filter import contains_secret
+from app.security.secret_filter import contains_secret, extract_secret_hash_candidates
 from app.security.ssrf import validate_outbound_url_syntax
 from app.services.assistant import AssistantDraft, complete, context, read_tool
 
@@ -321,6 +321,9 @@ async def chat(body: Question, request: Request, session: Session, user: Member)
         raise HTTPException(409, "An administrator must configure the assistant in Settings")
     key = state.cipher.decrypt_bytes(cfg.key_encrypted).decode()
     if contains_secret(body.message, provider_key=key):
+        raise HTTPException(422, "Remove credentials before sending a message")
+    hash_candidates = extract_secret_hash_candidates(body.message)
+    if hash_candidates and await SqlAlchemyAssistantReads(session, user.id).has_matching_password_prefix(hash_candidates):
         raise HTTPException(422, "Remove credentials before sending a message")
 
     stream_limiter: RunLogStreamLimiter | None = getattr(state, "assistant_stream_limiter", None)

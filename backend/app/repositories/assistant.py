@@ -82,6 +82,14 @@ class SqlAlchemyAssistantReads:
         findings, running, enabled = (await self.session.execute(counts)).one()
         return {"findings_total": findings, "running_jobs": running, "enabled_sources": enabled}
 
+    async def has_matching_password_prefix(self, prefixes: set[str]) -> bool:
+        if not prefixes:
+            return False
+        hit = await self.session.scalar(
+            select(Finding.id).where(Finding.password_sha256_prefix.in_(prefixes)).limit(1)
+        )
+        return hit is not None
+
     async def sources(self, enabled_only: bool, kind: str | None, limit: int) -> list[dict]:
         stmt = select(
             Source.id,
