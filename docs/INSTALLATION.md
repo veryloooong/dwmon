@@ -152,6 +152,8 @@ For approved scripted collectors that need a read-only site cookie, add or remov
 3. Click **Test connection** to verify streaming works, then **Save provider**. `dwmon` encrypts the key with Fernet and never returns it in API responses.
 4. Use the chat icon in the top bar to open the Assistant drawer (`Admin` and `Analyst` roles).
 
+`ASSISTANT_DAILY_TOKEN_BUDGET` (default `100000`) caps one user's assistant tokens over a rolling 24 hours, counted from `assistant.usage` audit rows. `/api/v1/assistant/chat` answers 429 when the cap is reached, with the same message as the 10-per-minute chat limit. The value is read at API start, so apply a change with `docker compose up -d --no-deps api`.
+
 ### MCP server (`/mcp`)
 
 `dwmon` serves a read-only stateless Streamable HTTP MCP endpoint (`2025-11-25`) at `http://<host>:3000/mcp` (through Nginx) and `http://<host>:8000/mcp`:
