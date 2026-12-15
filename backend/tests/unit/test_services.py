@@ -240,3 +240,99 @@ async def test_migration_triage_reclassify_and_exports(db_session, tmp_path: Pat
     assert export_event.target_type == "export"
     assert export_event.diff["includes_plaintext"] is True
     assert export_event.diff["row_count"] >= 2
+
+
+@pytest.mark.asyncio
+async def test_reclassify_preserves_company_local_and_zero_finding_accounts(db_session) -> None:
+    from datetime import UTC, datetime
+
+    from app.db.models import Account, Finding
+
+    cipher = FernetPasswordCipher(Fernet.generate_key().decode())
+    accounts = SqlAlchemyAccountRepository(db_session)
+    findings = SqlAlchemyFindingRepository(db_session)
+    scope_repo = SqlAlchemyScopeRepository(db_session)
+    audit_repo = SqlAlchemyAuditRepository(db_session)
+
+    now = datetime.now(UTC)
+    local_acc = Account(
+        username_lower="jdoe",
+        display_username="jdoe",
+        email_domain="",
+        identity_class=IdentityClass.COMPANY_LOCAL.value,
+        finding_count=2,
+        highest_severity=Severity.P2.value,
+        first_seen_at=now,
+        last_seen_at=now,
+    )
+    empty_acc = Account(
+        username_lower="former_local",
+        display_username="former_local",
+        email_domain="",
+        identity_class=IdentityClass.COMPANY_LOCAL.value,
+        finding_count=0,
+        highest_severity=Severity.INFO.value,
+        first_seen_at=now,
+        last_seen_at=now,
+    )
+    await accounts.upsert(local_acc)
+    await accounts.upsert(empty_acc)
+
+    # First finding on external site, second on company host — account must stay company_local.
+    await findings.add(
+        Finding(
+            dedupe_key="reclass-ext-1",
+            account_id=local_acc.id,
+            domain="github.com",
+            login_host="github.com",
+            username="jdoe",
+            username_lower="jdoe",
+            email_domain="",
+            identity_class=IdentityClass.EXTERNAL_SITE.value,
+            password_status="leaked",
+            password_length=12,
+            password_masked="Sec*********",
+            password_encrypted=cipher.encrypt("SecretPass12"),
+            source_label="Telegram: channel drop",
+            severity=Severity.P3.value,
+        )
+    )
+    await findings.add(
+        Finding(
+            dedupe_key="reclass-comp-2",
+            account_id=local_acc.id,
+            domain="login.monitored.example",
+            login_host="login.monitored.example",
+            username="jdoe",
+            username_lower="jdoe",
+            email_domain="",
+            identity_class=IdentityClass.COMPANY_LOCAL.value,
+            password_status="leaked",
+            password_length=12,
+            password_masked="Sec*********",
+            password_encrypted=cipher.encrypt("SecretPass12"),
+            source_label="Telegram: channel drop",
+            severity=Severity.P2.value,
+        )
+    )
+    await db_session.commit()
+
+    reclassify = ReclassifyService(
+        session=db_session,
+        scope_repo=scope_repo,
+        findings=findings,
+        accounts=accounts,
+        audit=audit_repo,
+        artifacts=SqlAlchemyArtifactRepository(db_session),
+    )
+    await reclassify.reclassify_all(actor="sec_admin")
+    await db_session.commit()
+
+    refreshed_local = await accounts.get_by_username_lower("jdoe")
+    refreshed_empty = await accounts.get_by_username_lower("former_local")
+    assert refreshed_local is not None
+    assert refreshed_empty is not None
+    assert refreshed_local.identity_class == IdentityClass.COMPANY_LOCAL.value
+    assert refreshed_local.finding_count == 2
+    assert refreshed_empty.identity_class == IdentityClass.COMPANY_LOCAL.value
+
