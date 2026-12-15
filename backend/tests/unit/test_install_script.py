@@ -220,3 +220,17 @@ def test_compose_sets_mem_limits_for_api_scheduler_and_worker() -> None:
 def test_install_script_sets_broker_scratch_ownership() -> None:
     text = INSTALL_SCRIPT.read_text(encoding="utf-8")
     assert "chown 10001:10001 data/script-broker-scratch" in text
+
+
+def test_env_example_documents_all_settings_and_compose_vars() -> None:
+    import re
+
+    from app.config import Settings
+
+    env_text = ENV_EXAMPLE.read_text(encoding="utf-8")
+    documented = set(re.findall(r"(?m)^(?:#\s*)?([A-Z][A-Z0-9_]+)=", env_text))
+    compose_vars = set(re.findall(r"\$\{([A-Z][A-Z0-9_]+)[:?]", COMPOSE_FILE.read_text(encoding="utf-8")))
+    settings_vars = {name.upper() for name in Settings.model_fields}
+
+    missing = (compose_vars | settings_vars) - documented
+    assert missing == set(), f"Variables missing from .env.example: {sorted(missing)}"
