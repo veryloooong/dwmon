@@ -425,6 +425,7 @@ class PipelineRunner:
         dupes = 0
         p1_count = 0
         ingest_errors = 0
+        first_ingest_error: str | None = None
         hibp_checked = hibp_skipped = hibp_failed = 0
         seen_keys: set[str] = set()
         now = datetime.now(UTC)
@@ -510,8 +511,14 @@ class PipelineRunner:
                         admin_notes=None,
                     )
                     await self._findings.add(finding)
-            except Exception:
+            except Exception as exc:
                 ingest_errors += 1
+                err_detail = f"{safe_failure(exc)} ({type(exc).__name__})"
+                if first_ingest_error is None:
+                    first_ingest_error = err_detail
+                _logger.warning("Ingest row failed for run %s (%s): %s", run.id, norm_dom, err_detail)
+                if report is not None and ingest_errors <= 10:
+                    await report("WARN", f"Ingest row failed ({norm_dom}): {err_detail}")
                 continue
             created_findings.append(finding)
             if sev == Severity.P1_CANDIDATE:
@@ -537,13 +544,29 @@ class PipelineRunner:
                         finding_id=f.id,
                     )
 
+        ingest_summary = (
+            f"ingest failed ({ingest_errors} errors): {first_ingest_error}" if ingest_errors else None
+        )
+        if not dry_run and ingest_summary is not None:
+            await self._notifications.notify(
+                level="error",
+                title=f"Source {source.name} ingest failed",
+                body=ingest_summary,
+                run_id=run.id,
+            )
+
         hibp_metrics = {}
         if hibp_checked or hibp_skipped or hibp_failed:
             hibp_metrics = {"hibp_checked": hibp_checked, "hibp_skipped": hibp_skipped, "hibp_failed": hibp_failed}
         hibp_log = "".join(f" {key}={count}" for key, count in hibp_metrics.items())
+        ingest_excerpt = (
+            f"new_rows={len(created_findings)} dupes={dupes} p1_candidates={p1_count} errors={ingest_errors}{hibp_log}"
+        )
+        if first_ingest_error is not None:
+            ingest_excerpt = f"{ingest_excerpt}; {first_ingest_error}"
         await self._finish_stage(
             ing_stage,
-            StageStatus.SUCCEEDED,
+            StageStatus.FAILED if ingest_errors else StageStatus.SUCCEEDED,
             metrics={
                 "new_rows": len(created_findings),
                 "dupes": dupes,
@@ -551,9 +574,7 @@ class PipelineRunner:
                 "ingest_errors": ingest_errors,
                 **hibp_metrics,
             },
-            log_excerpt=(
-                f"new_rows={len(created_findings)} dupes={dupes} p1_candidates={p1_count} errors={ingest_errors}{hibp_log}"
-            ),
+            log_excerpt=ingest_excerpt,
         )
 
         # Stage 4: OUTPUT
@@ -653,7 +674,7 @@ class PipelineRunner:
                 run_id=run.id,
             )
             run.status = RunStatus.PARTIAL.value
-            run.error_summary = summary
+            run.error_summary = f"{summary}; {ingest_summary}" if ingest_summary else summary
         else:
             await self._finish_stage(
                 out_stage,
@@ -662,6 +683,8 @@ class PipelineRunner:
                 log_excerpt=f"published={published_count}",
             )
             run.status = RunStatus.PARTIAL.value if ingest_errors else RunStatus.SUCCEEDED.value
+            if ingest_summary is not None:
+                run.error_summary = ingest_summary
 
         run.finished_at = datetime.now(UTC)
         run.metrics = run_metrics

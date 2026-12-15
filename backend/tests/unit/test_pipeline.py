@@ -601,6 +601,90 @@ async def test_pipeline_does_not_advance_checkpoint_when_ingest_error_occurs(
     assert reloaded is not None and reloaded.checkpoint == {"cursor": "old"}
 
 
+async def test_ingest_error_logs_failure_notifies_and_marks_stage_failed(
+    db_session, tmp_path: Path, caplog
+) -> None:
+    import logging
+
+    from sqlalchemy import select
+
+    from app.db.models import Notification
+
+    cipher = FernetPasswordCipher(Fernet.generate_key().decode())
+    src = Source(
+        name="ingest-log-src", kind="fake_ing_log", enabled=True, config={}, checkpoint={"cursor": "old"}
+    )
+    await SqlAlchemySourceRepository(db_session).create(src)
+
+    scope_repo = SqlAlchemyScopeRepository(db_session)
+    rule = await scope_repo.get_or_create_default()
+    rule.output_settings = {"redis_streams_enabled": False, "webhook_enabled": False}
+    await scope_repo.save(rule)
+
+    obs = [
+        RawObservation(
+            domain="portal.monitored.example",
+            username="failrow@monitored.example",
+            password="UltraSecretPassword99!",
+            source_label="Secretline: ulp dump",
+        )
+    ]
+    col = _FakeCollector(obs)
+    col.kind = "fake_ing_log"
+    reg = CollectorRegistry()
+    reg.register(col)
+
+    class _FailingFindingRepo(SqlAlchemyFindingRepository):
+        async def add(self, finding):
+            raise RuntimeError("simulated DB write error with UltraSecretPassword99!")
+
+    class _NoopHibp:
+        async def lookup_password(self, _pw: str) -> int | None:
+            return None
+
+    log_events: list[tuple[str, str]] = []
+
+    class _SpyRunLogs:
+        async def append(self, _run_id, level: str, message: str) -> None:
+            log_events.append((level, message))
+
+    runner = PipelineRunner(
+        session=db_session,
+        registry=reg,
+        sources=SqlAlchemySourceRepository(db_session),
+        runs=SqlAlchemyRunRepository(db_session),
+        accounts=SqlAlchemyAccountRepository(db_session),
+        findings=_FailingFindingRepo(db_session),
+        scope_repo=scope_repo,
+        retention=ArtifactRetentionService(
+            db_session, SqlAlchemyArtifactRepository(db_session), tmp_path / "artifacts", cipher=cipher
+        ),
+        notifications=NotificationService(db_session, SqlAlchemyNotificationRepository(db_session)),
+        publisher=CompositePublisher(redis_publisher=None),
+        cipher=cipher,
+        hibp=_NoopHibp(),
+        run_logs=_SpyRunLogs(),
+    )
+
+    with caplog.at_level(logging.WARNING, logger="app.pipeline.runner"):
+        run = await runner.run_source(src.id, trigger="manual", report_progress=True)
+    await db_session.commit()
+
+    assert run.status == RunStatus.PARTIAL.value
+    assert run.error_summary is not None and "unexpected error" in run.error_summary
+    stages = {st.stage: st for st in await SqlAlchemyRunRepository(db_session).list_stages(run.id)}
+    assert stages["ingest"].status == StageStatus.FAILED.value
+    assert "unexpected error" in (stages["ingest"].log_excerpt or "")
+    assert any(level == "WARN" and "portal.monitored.example" in msg and "unexpected error" in msg for level, msg in log_events)
+    assert any("portal.monitored.example" in rec.message and "unexpected error" in rec.message for rec in caplog.records)
+    notifs = (await db_session.scalars(select(Notification).where(Notification.run_id == run.id))).all()
+    assert len(notifs) == 1 and "ingest" in notifs[0].title.lower()
+    joined = " ".join([*(m for _, m in log_events), *(r.message for r in caplog.records), run.error_summary, notifs[0].body])
+    assert "UltraSecretPassword99!" not in joined
+    reloaded = await SqlAlchemySourceRepository(db_session).get_by_id(src.id)
+    assert reloaded is not None and reloaded.checkpoint == {"cursor": "old"}
+
+
 async def test_artifact_purge_preserves_newer_duplicate_retained_file(db_session, tmp_path: Path) -> None:
     cipher = FernetPasswordCipher(Fernet.generate_key().decode())
     repo = SqlAlchemyArtifactRepository(db_session)
