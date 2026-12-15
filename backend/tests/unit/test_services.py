@@ -135,6 +135,7 @@ async def test_auth_service_enforces_min_password_length(db_session) -> None:
 
 def test_cli_create_admin_and_reset_password_enforce_min_password_length(tmp_path: Path, monkeypatch) -> None:
     import asyncio
+    import re
 
     from typer.testing import CliRunner
 
@@ -156,19 +157,26 @@ def test_cli_create_admin_and_reset_password_enforce_min_password_length(tmp_pat
 
     monkeypatch.setenv("DATABASE_URL", db_url)
     monkeypatch.setenv("DWMON_JWT_SECRET", token_hex(32))
+    monkeypatch.setenv("NO_COLOR", "1")
+    monkeypatch.setenv("TERM", "dumb")
     get_settings.cache_clear()
+
+    def _plain(output: str) -> str:
+        clean = re.sub(r"\x1b\[[0-9;]*m", "", output).replace("│", " ")
+        return " ".join(clean.split())
+
     try:
         runner = CliRunner()
         res_create = runner.invoke(cli_app, ["create-admin", "-u", "cli_admin", "-p", "abc"])
         assert res_create.exit_code != 0
-        assert "at least 8 characters" in " ".join(res_create.output.replace("│", " ").split())
+        assert "at least 8 characters" in _plain(res_create.output)
 
         res_ok = runner.invoke(cli_app, ["create-admin", "-u", "cli_admin", "-p", "StrongAdmin1!"])
         assert res_ok.exit_code == 0, res_ok.output
 
         res_reset = runner.invoke(cli_app, ["reset-password", "-u", "cli_admin", "-p", "abc"], input="abc\n")
         assert res_reset.exit_code != 0
-        assert "at least 8 characters" in " ".join(res_reset.output.replace("│", " ").split())
+        assert "at least 8 characters" in _plain(res_reset.output)
     finally:
         get_settings.cache_clear()
 

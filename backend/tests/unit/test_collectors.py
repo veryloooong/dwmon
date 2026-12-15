@@ -1356,11 +1356,18 @@ async def test_web_bs4_bounds_skip_if_regex_and_caps_max_pages(monkeypatch: pyte
 
     from app.collectors import web_bs4 as web_bs4_mod
     from app.collectors.web_bs4 import WebBs4Collector
+    from app.domain import classifiers as classifiers_mod
 
     # 1. ReDoS skip_if_regex must be bounded off-loop and fail closed (skip card) instead of hanging.
     loop_thread = get_ident()
     match_threads: list[int] = []
     real_bounded = web_bs4_mod.bounded_regex_search
+
+    class _SlowRegex:
+        def search(self, _text: str, *, timeout: float | None = None):
+            raise TimeoutError("simulated regex backtracking timeout")
+
+    monkeypatch.setattr(classifiers_mod, "_compile_bounded", lambda _pattern: _SlowRegex())
 
     def _recording_search(pattern: str, texts, **kwargs) -> bool:
         match_threads.append(get_ident())
