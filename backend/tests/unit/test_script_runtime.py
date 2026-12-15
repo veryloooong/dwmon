@@ -573,3 +573,9 @@ async def test_host_runner_rejects_unwritable_scratch_and_logs_failures(tmp_path
     finally:
         srv.close()
         await srv.wait_closed()
+
+
+def test_script_broker_dockerfile_includes_ssrf_dependency() -> None:
+    dockerfile = (Path(__file__).resolve().parents[2] / "script-broker.Dockerfile").read_text(encoding="utf-8")
+    assert "app/security/ssrf.py" in dockerfile
+    assert "httpx" in dockerfile
