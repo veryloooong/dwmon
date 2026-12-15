@@ -53,13 +53,14 @@ class ArtifactRetentionService:
         expires_at: datetime | None = None
         purged_at: datetime | None = None
 
+        written_target: Path | None = None
         if size_bytes <= max_bytes:
             self._dir.mkdir(parents=True, exist_ok=True)
             os.chmod(self._dir, 0o700)
-            target = self._dir / f"{artifact_id.hex[:12]}_{digest[:16]}_{safe_name}.enc"
-            target.write_bytes(self._cipher.encrypt_bytes(content))
-            os.chmod(target, 0o600)
-            storage_path = str(target)
+            written_target = self._dir / f"{artifact_id.hex[:12]}_{digest[:16]}_{safe_name}.enc"
+            written_target.write_bytes(self._cipher.encrypt_bytes(content))
+            os.chmod(written_target, 0o600)
+            storage_path = str(written_target)
             expires_at = now + timedelta(days=ttl_days)
         else:
             # Large files scan-and-delete immediately without persisting raw bytes
@@ -75,7 +76,12 @@ class ArtifactRetentionService:
             expires_at=expires_at,
             purged_at=purged_at,
         )
-        return await self._artifacts.add(artifact)
+        try:
+            return await self._artifacts.add(artifact)
+        except BaseException:
+            if written_target is not None:
+                written_target.unlink(missing_ok=True)
+            raise
 
     async def retain_failed_archive(
         self, run_id: UUID, message_id: int, suffix: str, stream: BinaryIO, *, max_mb: int, ttl_days: int
@@ -136,7 +142,9 @@ class ArtifactRetentionService:
                 raise ValueError("Retained archive integrity check failed")
             return bytes(content)
 
-    async def purge_expired(self, now: datetime | None = None) -> int:
+    async def purge_expired(
+        self, now: datetime | None = None, *, orphan_grace: timedelta = timedelta(hours=24)
+    ) -> int:
         ts = now or datetime.now(UTC)
         expired = await self._artifacts.list_expired(ts)
         purged_count = 0
@@ -156,4 +164,26 @@ class ArtifactRetentionService:
                 )
                 if not remaining_refs:
                     Path(art.storage_path).unlink(missing_ok=True)
+
+        if self._dir.is_dir():
+            active_rows = await self._session.scalars(
+                select(Artifact.storage_path).where(
+                    Artifact.purged_at.is_(None),
+                    Artifact.storage_path.is_not(None),
+                )
+            )
+            active_paths = {Path(p).resolve() for p in active_rows if p}
+            orphan_cutoff = (ts - orphan_grace).timestamp()
+            for candidate in self._dir.glob("*.enc"):
+                if not candidate.is_file():
+                    continue
+                if candidate.resolve() in active_paths:
+                    continue
+                try:
+                    mtime = candidate.stat().st_mtime
+                except FileNotFoundError:
+                    continue
+                if mtime <= orphan_cutoff:
+                    candidate.unlink(missing_ok=True)
+                    purged_count += 1
         return purged_count

@@ -756,6 +756,42 @@ async def test_artifact_purge_preserves_legacy_shared_storage_path_and_handles_l
     assert svc.read_retained(retained_mb) == payload
 
 
+async def test_purge_expired_removes_stale_orphan_enc_files_and_keeps_fresh_ones(
+    db_session, tmp_path: Path
+) -> None:
+    import os
+
+    cipher = FernetPasswordCipher(Fernet.generate_key().decode())
+    repo = SqlAlchemyArtifactRepository(db_session)
+    svc = ArtifactRetentionService(session=db_session, artifacts=repo, artifact_dir=tmp_path, cipher=cipher)
+
+    tracked = await svc.retain_if_small(
+        run_id=None, filename="tracked.html", content=b"tracked", max_mb=1, ttl_days=7
+    )
+    await db_session.commit()
+    assert tracked.storage_path is not None
+
+    stale_orphan = tmp_path / "deadbeef_rolledback.enc"
+    stale_orphan.write_bytes(b"stale")
+    fresh_orphan = tmp_path / "in_flight_worker.enc"
+    fresh_orphan.write_bytes(b"fresh")
+    now = datetime.now(UTC)
+    old_epoch = (now - timedelta(hours=25)).timestamp()
+    os.utime(stale_orphan, (old_epoch, old_epoch))
+
+    purged = await svc.purge_expired(now=now)
+    assert purged == 1
+    assert not stale_orphan.exists()
+    assert fresh_orphan.exists()
+    assert Path(tracked.storage_path).exists()
+
+    # Tracked artifact older than grace must still be kept until its DB expires_at passes.
+    tracked_old = (now - timedelta(days=2)).timestamp()
+    os.utime(tracked.storage_path, (tracked_old, tracked_old))
+    assert await svc.purge_expired(now=now) == 0
+    assert Path(tracked.storage_path).exists()
+
+
 async def test_pipeline_run_does_not_wedge_when_on_run_started_fails(db_session, tmp_path: Path) -> None:
     cipher = FernetPasswordCipher(Fernet.generate_key().decode())
     src = Source(name="hook-err-src", kind="fake_hook_err", enabled=True, config={}, checkpoint={})
