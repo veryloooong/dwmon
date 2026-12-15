@@ -823,11 +823,17 @@ async def list_run_stages(
 async def stream_run_logs(
     run_id: UUID,
     request: Request,
+    after_id: int = Query(default=0, ge=0),
     user: User = Depends(require_roles(*RUN_LOG_ROLES, scope=RUN_LOG_SCOPES)),
     session: AsyncSession = Depends(get_session),
 ) -> StreamingResponse:
     if await SqlAlchemyRunRepository(session).get_run(run_id) is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found")
+    resume_after_id = after_id
+    if resume_after_id == 0:
+        raw_last_id = request.headers.get("last-event-id", "").strip()
+        if raw_last_id.isdigit():
+            resume_after_id = int(raw_last_id)
     user_id = user.id
     api_key_id = getattr(request.state, "api_key_id", None)
     await session.rollback()
@@ -837,6 +843,7 @@ async def stream_run_logs(
             run_id,
             jwt_claims=getattr(request.state, "jwt_claims", None),
             api_key_identity=(api_key_id, user_id) if api_key_id is not None else None,
+            after_id=resume_after_id,
         ),
         request.app.state.run_log_stream_limiter,
         user_id,

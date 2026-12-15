@@ -133,6 +133,7 @@ export async function uploadOathnetHtml(file: File): Promise<{ id: string; statu
 }
 
 export type RunLogLine = {
+  id?: number
   level: string
   text: string
 }
@@ -157,9 +158,11 @@ export async function streamRunLogs(
   runId: string,
   onLine: (line: RunLogLine) => void,
   signal?: AbortSignal,
+  afterId = 0,
 ): Promise<boolean> {
   const token = getStoredToken()
-  const resp = await fetch(`/api/v1/runs/${runId}/logs`, {
+  const qs = afterId > 0 ? `?after_id=${afterId}` : ""
+  const resp = await fetch(`/api/v1/runs/${runId}/logs${qs}`, {
     headers: { Accept: "text/event-stream", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
     signal,
   })
@@ -171,6 +174,7 @@ export async function streamRunLogs(
   const decoder = new TextDecoder()
   let buffer = ""
   let eventName = ""
+  let eventId: number | undefined
   let pending: string[] = []
   let completed = false
   try {
@@ -186,12 +190,17 @@ export async function streamRunLogs(
           if (eventName === "done") {
             completed = true
           } else if (pending.length > 0) {
-            onLine(parseRunLog(pending.join("\n")))
+            const parsed = parseRunLog(pending.join("\n"))
+            onLine(eventId !== undefined ? { id: eventId, ...parsed } : parsed)
           }
           eventName = ""
+          eventId = undefined
           pending = []
         } else if (line.startsWith("event:")) {
           eventName = line.slice(6).trim()
+        } else if (line.startsWith("id:")) {
+          const parsedId = Number(line.slice(3).trim())
+          if (Number.isInteger(parsedId) && parsedId > 0) eventId = parsedId
         } else if (line.startsWith("data:")) {
           pending.push(line.slice(5).replace(/^ /, ""))
         }

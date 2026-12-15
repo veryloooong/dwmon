@@ -98,6 +98,22 @@ export function RunDetailPage() {
     setLogFinished(false)
     setLogError(null)
 
+    let lastEventId = 0
+    const seenControlLines = new Set<string>()
+    let pendingBatch: RunLogLine[] = []
+    let flushTimer: number | null = null
+
+    const flushBatch = () => {
+      if (flushTimer !== null) {
+        window.clearTimeout(flushTimer)
+        flushTimer = null
+      }
+      if (controller.signal.aborted || pendingBatch.length === 0) return
+      const chunk = pendingBatch
+      pendingBatch = []
+      setLogLines((prev) => (prev.length === 0 ? chunk : [...prev, ...chunk]))
+    }
+
     void (async () => {
       const cached = queryClient.getQueryData<PipelineRunOut>(["run", runId])
       let sawActive = cached?.status === "running" || cached?.status === "queued"
@@ -105,7 +121,6 @@ export function RunDetailPage() {
       let consecutiveErrors = 0
 
       while (!controller.signal.aborted) {
-        const attemptLines: RunLogLine[] = []
         let completed = false
         let streamErr: unknown = null
         try {
@@ -115,14 +130,29 @@ export function RunDetailPage() {
               if (controller.signal.aborted) return
               consecutiveErrors = 0
               setLogError(null)
-              attemptLines.push(line)
-              setLogLines((prev) => (attemptLines.length >= prev.length ? [...attemptLines] : prev))
+              if (line.id !== undefined) {
+                if (line.id <= lastEventId) return
+                lastEventId = line.id
+              } else if (seenControlLines.has(line.text)) {
+                return
+              } else {
+                seenControlLines.add(line.text)
+              }
+              pendingBatch.push(line)
+              if (flushTimer === null) {
+                flushTimer = window.setTimeout(() => {
+                  flushTimer = null
+                  flushBatch()
+                }, 100)
+              }
             },
             controller.signal,
+            lastEventId,
           )
         } catch (err) {
           if (controller.signal.aborted) return
           if (err instanceof ApiError && err.status >= 400 && err.status < 500 && err.status !== 429) {
+            flushBatch()
             setLogError(err.message)
             return
           }
@@ -130,10 +160,8 @@ export function RunDetailPage() {
           consecutiveErrors += 1
         }
 
+        flushBatch()
         if (controller.signal.aborted) return
-        if (attemptLines.length > 0) {
-          setLogLines((prev) => (attemptLines.length >= prev.length ? attemptLines : prev))
-        }
 
         if (completed) {
           setLogError(null)
@@ -191,7 +219,10 @@ export function RunDetailPage() {
       }
     })()
 
-    return () => controller.abort()
+    return () => {
+      if (flushTimer !== null) window.clearTimeout(flushTimer)
+      controller.abort()
+    }
   }, [activeTab, queryClient, runId])
 
   const filteredLines = useMemo(() => {

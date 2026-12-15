@@ -115,14 +115,15 @@ class RunLogResponse(StreamingResponse):
                     await send({"type": "http.response.body", "body": b"", "more_body": False})
 
 
-def _event(timestamp: datetime, stage: str, level: str, message: str) -> str:
+def _event(timestamp: datetime, stage: str, level: str, message: str, *, event_id: int | None = None) -> str:
     data = {
         "timestamp": (timestamp.replace(tzinfo=UTC) if timestamp.tzinfo is None else timestamp.astimezone(UTC)).isoformat(),
         "stage": stage,
         "level": level,
         "message": message,
     }
-    return f"data: {json.dumps(data)}\n\n"
+    prefix = f"id: {event_id}\n" if event_id is not None else ""
+    return f"{prefix}data: {json.dumps(data)}\n\n"
 
 
 def _stage_level(status: str, metrics: dict | None) -> str:
@@ -140,9 +141,10 @@ async def run_log_events(
     *,
     jwt_claims: TokenClaims | None = None,
     api_key_identity: tuple[UUID, UUID] | None = None,
+    after_id: int = 0,
 ) -> AsyncGenerator[str, None]:
-    cursor = 0
-    started = False
+    cursor = max(0, after_id)
+    started = cursor > 0
     emitted_stages: set[UUID] = set()
     clock = asyncio.get_running_loop()
     heartbeat_at = clock.time()
@@ -179,7 +181,7 @@ async def run_log_events(
             yield _event(run.started_at, "fetch", "INFO", "Collector started")
         for entry in events:
             cursor = entry.id
-            yield _event(entry.timestamp, "fetch", entry.level, entry.message)
+            yield _event(entry.timestamp, "fetch", entry.level, entry.message, event_id=entry.id)
         if len(events) == _BATCH_SIZE:
             continue
 

@@ -230,8 +230,9 @@ async def test_active_run_streams_progress_before_collection_finishes(api_app, a
                 frame = await asyncio.wait_for(responses.get(), 5)
                 assert frame.get("more_body"), "Log stream closed before emitting the expected event"
                 body = frame["body"].decode()
-                if body.startswith("data: "):
-                    return json.loads(body.removeprefix("data: "))
+                for line in body.splitlines():
+                    if line.startswith("data: "):
+                        return json.loads(line.removeprefix("data: "))
 
         first = await next_log()
         assert first["stage"] == "fetch"
@@ -345,3 +346,46 @@ async def test_telegram_dry_run_preserves_candidate_preview_in_fetch_excerpt():
 
     line = ProgressCode.PREVIEW_FILE.format(item=42, size=2048)[1]
     assert line == "Found candidate message 42 (2048 bytes)"
+
+
+async def test_run_log_stream_emits_ids_and_resumes_from_after_id(api_app, api_client, login_as):
+    from app.db.models import RunLogEvent
+
+    headers = await login_as("analyst")
+    async with api_app.state.session_factory() as session:
+        source = Source(name="resume-log-src", kind="telegram_channel")
+        session.add(source)
+        await session.flush()
+        run = PipelineRun(source_id=source.id, trigger="scheduled", status="succeeded")
+        session.add(run)
+        await session.flush()
+        ev1 = RunLogEvent(run_id=run.id, level="INFO", message="Line 1")
+        ev2 = RunLogEvent(run_id=run.id, level="INFO", message="Line 2")
+        ev3 = RunLogEvent(run_id=run.id, level="WARN", message="Line 3")
+        session.add_all([ev1, ev2, ev3])
+        await session.flush()
+        id1, id2 = ev1.id, ev2.id
+        await session.commit()
+        run_id = run.id
+
+    full = await api_client.get(f"/api/v1/runs/{run_id}/logs", headers=headers)
+    assert full.status_code == 200
+    assert f"id: {id1}\n" in full.text
+    assert f"id: {id2}\n" in full.text
+
+    resumed = await api_client.get(f"/api/v1/runs/{run_id}/logs", params={"after_id": id2}, headers=headers)
+    assert resumed.status_code == 200
+    messages = [json.loads(line[6:])["message"] for line in resumed.text.splitlines() if line.startswith("data: ")]
+    assert "Collector started" not in messages
+    assert "Line 1" not in messages
+    assert "Line 2" not in messages
+    assert "Line 3" in messages
+
+    header_resumed = await api_client.get(
+        f"/api/v1/runs/{run_id}/logs", headers={**headers, "Last-Event-ID": str(id2)}
+    )
+    assert header_resumed.status_code == 200
+    hdr_msgs = [
+        json.loads(line[6:])["message"] for line in header_resumed.text.splitlines() if line.startswith("data: ")
+    ]
+    assert hdr_msgs == messages
