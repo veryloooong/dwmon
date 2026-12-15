@@ -194,3 +194,10 @@ def test_install_script_fails_when_python_missing(tmp_path: Path) -> None:
     )
     assert res.returncode != 0
     assert "python3 is required" in res.stderr
+
+
+def test_compose_requires_database_passwords_without_default_fallback() -> None:
+    text = COMPOSE_FILE.read_text(encoding="utf-8")
+    assert "dwmon_dev_password" not in text
+    assert "${POSTGRES_PASSWORD:?" in text
+    assert text.count("${DATABASE_URL:?") == 3
