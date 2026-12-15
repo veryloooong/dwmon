@@ -250,7 +250,7 @@ async def revoke_api_key(
 ) -> Response:
     repo = SqlAlchemyApiKeyRepository(session)
     row = await repo.get_by_id(key_id)
-    if row is None:
+    if row is None or row.user_id != user.id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="API key not found")
     await repo.delete(row)
     await SqlAlchemyAuditRepository(session).add(

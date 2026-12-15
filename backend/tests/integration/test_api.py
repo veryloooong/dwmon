@@ -229,3 +229,43 @@ async def test_findings_reveal_key_can_reveal_password(api_client, api_app, logi
 
     viewer_headers = {"Authorization": f"Bearer {viewer_key}"}
     assert (await api_client.post(f"/api/v1/findings/{finding_id}/reveal", headers=viewer_headers)).status_code == 403
+
+
+async def test_admin_cannot_revoke_another_admins_api_key(api_client, api_app, login_as):
+    from app.domain.enums import Role
+    from app.repositories.sqlalchemy import SqlAlchemyApiKeyRepository, SqlAlchemyUserRepository
+    from app.security.auth import JwtTokenProvider, PasswordHasher
+    from app.services.auth_service import AuthService
+
+    admin = await login_as("admin")
+    async with api_app.state.session_factory() as session:
+        auth = AuthService(
+            users=SqlAlchemyUserRepository(session),
+            api_keys=SqlAlchemyApiKeyRepository(session),
+            hasher=PasswordHasher(),
+            jwt_provider=JwtTokenProvider(api_app.state.settings.dwmon_jwt_secret),
+        )
+        await auth.create_user("admin2", "AdminTwoPass123!", Role.ADMIN)
+        await session.commit()
+
+    login2 = await api_client.post("/api/v1/auth/login", json={"username": "admin2", "password": "AdminTwoPass123!"})
+    assert login2.status_code == 200
+    admin2 = {"Authorization": f"Bearer {login2.json()['access_token']}"}
+
+    created = await api_client.post(
+        "/api/v1/auth/api-keys", headers=admin2, json={"name": "admin2-key", "scopes": ["findings:read"]}
+    )
+    assert created.status_code == 201
+    key_id = created.json()["id"]
+
+    # Another admin must not be able to delete a key they do not own.
+    cross_delete = await api_client.delete(f"/api/v1/auth/api-keys/{key_id}", headers=admin)
+    assert cross_delete.status_code == 404
+
+    listed = await api_client.get("/api/v1/auth/api-keys", headers=admin2)
+    assert listed.status_code == 200
+    assert [row["id"] for row in listed.json()] == [key_id]
+
+    own_delete = await api_client.delete(f"/api/v1/auth/api-keys/{key_id}", headers=admin2)
+    assert own_delete.status_code == 204
+
