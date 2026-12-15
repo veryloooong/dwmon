@@ -37,17 +37,22 @@ def create_admin(
 
     async def _run() -> None:
         engine, factory = create_engine_and_sessionmaker(cfg.database_url)
-        async with factory() as session:
-            svc = AuthService(
-                users=SqlAlchemyUserRepository(session),
-                api_keys=SqlAlchemyApiKeyRepository(session),
-                hasher=PasswordHasher(),
-                jwt_provider=JwtTokenProvider(cfg.resolved_jwt_secret()),
-            )
-            user = await svc.create_user(username, password, role)
-            await session.commit()
-            typer.echo(f"Created user {user.username} ({user.role}) id={user.id}")
-        await engine.dispose()
+        try:
+            async with factory() as session:
+                svc = AuthService(
+                    users=SqlAlchemyUserRepository(session),
+                    api_keys=SqlAlchemyApiKeyRepository(session),
+                    hasher=PasswordHasher(),
+                    jwt_provider=JwtTokenProvider(cfg.resolved_jwt_secret()),
+                )
+                try:
+                    user = await svc.create_user(username, password, role)
+                except ValueError as exc:
+                    raise typer.BadParameter(str(exc), param_hint="'--password' / '-p'") from exc
+                await session.commit()
+                typer.echo(f"Created user {user.username} ({user.role}) id={user.id}")
+        finally:
+            await engine.dispose()
 
     asyncio.run(_run())
 
@@ -58,28 +63,31 @@ def reset_password(
     password: str = typer.Option(..., "--password", "-p", prompt=True, confirmation_prompt=True, hide_input=True),
 ) -> None:
     """Reset a local user's password via host CLI and revoke existing JWT sessions."""
-    if len(password) < 8:
-        raise typer.BadParameter("Password must be at least 8 characters")
     cfg = get_settings()
 
     async def _run() -> None:
         engine, factory = create_engine_and_sessionmaker(cfg.database_url)
-        async with factory() as session:
-            users = SqlAlchemyUserRepository(session)
-            svc = AuthService(
-                users=users,
-                api_keys=SqlAlchemyApiKeyRepository(session),
-                hasher=PasswordHasher(),
-                jwt_provider=JwtTokenProvider(cfg.resolved_jwt_secret()),
-            )
-            target = await users.get_by_username(username.strip())
-            if target is None:
-                typer.echo(f"User not found: {username}", err=True)
-                raise typer.Exit(code=1)
-            await svc.update_user(target, password=password)
-            await session.commit()
-            typer.echo(f"Reset password for {target.username} ({target.role}) and revoked active JWT sessions")
-        await engine.dispose()
+        try:
+            async with factory() as session:
+                users = SqlAlchemyUserRepository(session)
+                svc = AuthService(
+                    users=users,
+                    api_keys=SqlAlchemyApiKeyRepository(session),
+                    hasher=PasswordHasher(),
+                    jwt_provider=JwtTokenProvider(cfg.resolved_jwt_secret()),
+                )
+                target = await users.get_by_username(username.strip())
+                if target is None:
+                    typer.echo(f"User not found: {username}", err=True)
+                    raise typer.Exit(code=1)
+                try:
+                    await svc.update_user(target, password=password)
+                except ValueError as exc:
+                    raise typer.BadParameter(str(exc), param_hint="'--password' / '-p'") from exc
+                await session.commit()
+                typer.echo(f"Reset password for {target.username} ({target.role}) and revoked active JWT sessions")
+        finally:
+            await engine.dispose()
 
     asyncio.run(_run())
 

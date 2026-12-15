@@ -20,6 +20,12 @@ ALLOWED_API_KEY_SCOPES = frozenset(
 
 # Precomputed Argon2id digest evaluated for unknown/inactive accounts to suppress login timing side channels.
 _DUMMY_PASSWORD_HASH = PasswordHasher().hash("dwmon-dummy-timing-guard")
+_MIN_PASSWORD_LENGTH = 8
+
+
+def _validate_password(password: str) -> None:
+    if len(password) < _MIN_PASSWORD_LENGTH:
+        raise ValueError(f"Password must be at least {_MIN_PASSWORD_LENGTH} characters")
 
 
 async def resolve_active_api_key(key: ApiKey | None, users: UserRepository) -> tuple[User, ApiKey] | None:
@@ -51,6 +57,7 @@ class AuthService:
         self._jwt = jwt_provider
 
     async def create_user(self, username: str, password: str, role: Role = Role.ANALYST) -> User:
+        _validate_password(password)
         existing = await self._users.get_by_username(username)
         if existing is not None:
             raise ValueError(f"User {username!r} already exists")
@@ -76,9 +83,10 @@ class AuthService:
             user.role = role.value
         if active is not None:
             user.active = active
-        if password:
+        if password is not None:
+            _validate_password(password)
             user.password_hash = self._hasher.hash(password)
-        if password or role_changed or active_changed:
+        if password is not None or role_changed or active_changed:
             user.jwt_version = uuid4()
         return await self._users.save(user)
 

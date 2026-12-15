@@ -116,6 +116,63 @@ async def test_auth_service_user_and_api_key(db_session) -> None:
     assert key_row.name == "siem-reader"
 
 
+async def test_auth_service_enforces_min_password_length(db_session) -> None:
+    svc = AuthService(
+        users=SqlAlchemyUserRepository(db_session),
+        api_keys=SqlAlchemyApiKeyRepository(db_session),
+        hasher=PasswordHasher(),
+        jwt_provider=JwtTokenProvider(token_hex(32), expire_minutes=60),
+    )
+    with pytest.raises(ValueError, match="at least 8 characters"):
+        await svc.create_user("short_admin", "abc", Role.ADMIN)
+
+    valid_user = await svc.create_user("valid_admin", "ValidPass123!", Role.ADMIN)
+    await db_session.commit()
+    for bad_pw in ("", "short7"):
+        with pytest.raises(ValueError, match="at least 8 characters"):
+            await svc.update_user(valid_user, password=bad_pw)
+
+
+def test_cli_create_admin_and_reset_password_enforce_min_password_length(tmp_path: Path, monkeypatch) -> None:
+    import asyncio
+
+    from typer.testing import CliRunner
+
+    from app.cli import app as cli_app
+    from app.config import get_settings
+    from app.db.models import Base
+    from app.db.session import create_engine_and_sessionmaker
+
+    db_file = tmp_path / "cli-auth.db"
+    db_url = f"sqlite+aiosqlite:///{db_file}"
+
+    async def _init_db() -> None:
+        engine, _factory = create_engine_and_sessionmaker(db_url)
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        await engine.dispose()
+
+    asyncio.run(_init_db())
+
+    monkeypatch.setenv("DATABASE_URL", db_url)
+    monkeypatch.setenv("DWMON_JWT_SECRET", token_hex(32))
+    get_settings.cache_clear()
+    try:
+        runner = CliRunner()
+        res_create = runner.invoke(cli_app, ["create-admin", "-u", "cli_admin", "-p", "abc"])
+        assert res_create.exit_code != 0
+        assert "at least 8 characters" in " ".join(res_create.output.replace("│", " ").split())
+
+        res_ok = runner.invoke(cli_app, ["create-admin", "-u", "cli_admin", "-p", "StrongAdmin1!"])
+        assert res_ok.exit_code == 0, res_ok.output
+
+        res_reset = runner.invoke(cli_app, ["reset-password", "-u", "cli_admin", "-p", "abc"], input="abc\n")
+        assert res_reset.exit_code != 0
+        assert "at least 8 characters" in " ".join(res_reset.output.replace("│", " ").split())
+    finally:
+        get_settings.cache_clear()
+
+
 async def test_migration_triage_reclassify_and_exports(db_session, tmp_path: Path) -> None:
     csv_path = tmp_path / "legacy.csv"
     _write_sample_csv(csv_path)
