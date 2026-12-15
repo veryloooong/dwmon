@@ -18,7 +18,6 @@ class FindingEventDTO:
     email_domain: str
     identity_class: str
     password_status: str
-    password_length: int
     password_masked: str
     hibp_pwned_count: int | None
     occurred_date: date | None
@@ -100,7 +99,6 @@ class EcsEventMapper:
                 "finding_id": str(dto.id),
                 "identity_class": dto.identity_class,
                 "password_status": dto.password_status,
-                "password_length": dto.password_length,
                 "password_masked": dto.password_masked,
                 "hibp_pwned_count": dto.hibp_pwned_count,
                 "severity": dto.severity,
@@ -138,7 +136,6 @@ class OcsfEventMapper:
             "unmapped": {
                 "identity_class": dto.identity_class,
                 "password_status": dto.password_status,
-                "password_length": dto.password_length,
                 "password_masked": dto.password_masked,
                 "hibp_pwned_count": dto.hibp_pwned_count,
                 "source_label": dto.source_label,

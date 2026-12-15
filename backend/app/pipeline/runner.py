@@ -620,7 +620,6 @@ class PipelineRunner:
                     email_domain=f.email_domain,
                     identity_class=f.identity_class,
                     password_status=f.password_status,
-                    password_length=f.password_length,
                     password_masked=f.password_masked,
                     hibp_pwned_count=f.hibp_pwned_count,
                     occurred_date=f.occurred_date,

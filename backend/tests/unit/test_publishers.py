@@ -27,7 +27,6 @@ def _sample_finding_dto() -> FindingEventDTO:
         email_domain="monitored.example",
         identity_class="company_email",
         password_status="leaked",
-        password_length=14,
         password_masked="Ult***********",
         hibp_pwned_count=342,
         occurred_date=date(2026, 11, 30),
@@ -46,6 +45,7 @@ def test_event_mappers_never_emit_plaintext_and_support_schemas() -> None:
     dwmon_payload = DwmonEventMapper().map_finding("dwmon.finding.created", dto)
     assert dwmon_payload["schema_version"] == "1.0"
     assert dwmon_payload["finding"]["password_masked"] == "Ult***********"
+    assert "password_length" not in dwmon_payload["finding"]
     assert "password_encrypted" not in dwmon_payload["finding"]
     assert "UltraSecret99!" not in json.dumps(dwmon_payload)
 
@@ -53,11 +53,13 @@ def test_event_mappers_never_emit_plaintext_and_support_schemas() -> None:
     assert ecs_payload["ecs"]["version"] == "8.11"
     assert ecs_payload["user"]["email"] == "alice@monitored.example"
     assert ecs_payload["dwmon"]["password_masked"] == "Ult***********"
+    assert "password_length" not in ecs_payload["dwmon"]
 
     ocsf_payload = OcsfEventMapper().map_finding("dwmon.finding.created", dto)
     assert ocsf_payload["class_uid"] == 2004
     assert ocsf_payload["finding_info"]["title"].startswith("Exposed credential")
     assert ocsf_payload["unmapped"]["password_masked"] == "Ult***********"
+    assert "password_length" not in ocsf_payload["unmapped"]
 
 
 class _FakeRedis:
