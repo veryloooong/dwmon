@@ -161,6 +161,10 @@ export function FindingsPage() {
     return p.toString()
   }, [severity, username, domain, identityClass, passwordStatus, verificationStatus, sourceLabel, runId, includeDeleted, sortBy, sortDir, offset])
 
+  useEffect(() => {
+    setSelectedIds([])
+  }, [queryString])
+
   const { data, isLoading, isError, error } = useQuery({
     queryKey: ["findings", queryString],
     queryFn: () => apiFetch<Paginated<FindingOut>>(`/findings?${queryString}`),
