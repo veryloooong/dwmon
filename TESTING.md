@@ -11,6 +11,20 @@ uv run --locked pytest -q
 
 The Phase 1 and 2 suite passes in the default run. It checks API key scopes for password reveal and Fernet encryption at rest for retained artifacts.
 
+## Postgres and Redis lock tests
+
+Two integration suites skip unless live database URLs are provided:
+
+- `DWMON_TEST_POSTGRES_URL`: exercises PostgreSQL transaction advisory locks for concurrent last-admin protection ([`backend/tests/integration/test_admin_user_lock.py`](backend/tests/integration/test_admin_user_lock.py)).
+- `DWMON_TEST_REDIS_URL`: exercises shared Redis login throttling across multiple API instances ([`backend/tests/integration/test_login_throttling.py`](backend/tests/integration/test_login_throttling.py)).
+
+```sh
+cd backend
+DWMON_TEST_POSTGRES_URL="postgresql+asyncpg://dwmon:testpass@127.0.0.1:5432/dwmon_test" \
+DWMON_TEST_REDIS_URL="redis://127.0.0.1:6379/15" \
+uv run --locked pytest -m "" -q
+```
+
 ## Phase 3 admin UI
 
 ```sh
