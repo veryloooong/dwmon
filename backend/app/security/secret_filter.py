@@ -39,7 +39,32 @@ _USERINFO_CRED_RE = re.compile(
 
 # Combo-list email:password tokens (e.g. alice@monitored.example:UltraSecret99!).
 _EMAIL_PASS_RE = re.compile(r"""^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]+\.[A-Za-z]{2,}:([^\s]{4,128})$""")
+_USER_PASS_RE = re.compile(r"""^([A-Za-z0-9._+-]{2,64}):([^\s]{4,128})$""")
+_DOMAIN_OR_HOST_RE = re.compile(r"""^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$""")
+_CSV_HOST_RE = re.compile(r"""^(?:https?://)?[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+(?:[:/][^\s,]*)?$""")
+_METADATA_PREFIXES = frozenset(
+    {
+        "status",
+        "severity",
+        "domain",
+        "source",
+        "type",
+        "run",
+        "id",
+        "tag",
+        "env",
+        "port",
+        "role",
+        "sha256",
+        "sha1",
+        "md5",
+        "http",
+        "https",
+        "mailto",
+    }
+)
 _COMBO_STRIP = "\"'`()[]{}<>,;"
+_CSV_WRAPPER_STRIP = "\"'`()[]{}<>;"
 
 _UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 _TOKEN_STRIP = "\"'`()[]{}<>,;.!?"
@@ -128,6 +153,53 @@ def _has_email_password_combo(text: str) -> bool:
     return False
 
 
+def _has_user_password_combo(text: str) -> bool:
+    for raw_tok in text.split():
+        if raw_tok.count(":") != 1 or "://" in raw_tok or "@" in raw_tok:
+            continue
+        tok = raw_tok.strip(_COMBO_STRIP)
+        m = _USER_PASS_RE.match(tok)
+        if not m:
+            continue
+        user, pw = m.group(1), m.group(2)
+        if user.lower() in _METADATA_PREFIXES:
+            continue
+        if pw.isdigit() or _is_masked_placeholder(pw) or _DOMAIN_OR_HOST_RE.match(pw):
+            continue
+        char_classes = sum(
+            (
+                any("a" <= c <= "z" for c in pw),
+                any("A" <= c <= "Z" for c in pw),
+                any("0" <= c <= "9" for c in pw),
+                any(not c.isalnum() for c in pw),
+            )
+        )
+        if char_classes < 2:
+            continue
+        return True
+    return False
+
+
+def _has_csv_credential_row(text: str) -> bool:
+    for raw_tok in text.split():
+        if raw_tok.count(",") < 2:
+            continue
+        parts = raw_tok.strip(_CSV_WRAPPER_STRIP).split(",")
+        if len(parts) < 3:
+            continue
+        host, user, pw = parts[0], parts[1], parts[2]
+        if any(not part or any(ch.isspace() for ch in part) for part in (host, user, pw)):
+            continue
+        if not _CSV_HOST_RE.match(host):
+            continue
+        if len(pw) < 4 or pw.isdigit() or _is_masked_placeholder(pw):
+            continue
+        if user.lower() in {"user", "username"} and pw.lower() in {"pass", "passwd", "password"}:
+            continue
+        return True
+    return False
+
+
 def extract_secret_hash_candidates(text: str, *, max_candidates: int = 256) -> set[str]:
     """Return SHA-256 prefixes for password-like tokens to match against stored findings."""
     prefixes: set[str] = set()
@@ -163,7 +235,11 @@ def contains_secret(text: str, *, provider_key: str | None = None) -> bool:
         return True
     if _has_email_password_combo(text):
         return True
+    if _has_user_password_combo(text):
+        return True
     if _has_ulp_credential(text):
+        return True
+    if _has_csv_credential_row(text):
         return True
     if _matches_detect_secrets(text):
         return True

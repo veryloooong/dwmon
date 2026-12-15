@@ -16,6 +16,10 @@ from app.security.secret_filter import contains_secret, extract_secret_hash_cand
         "admin:SuperPass99@portal.example.com",
         "https://portal.monitored.example:alice@monitored.example:MyPass123!",
         "Check this leak portal.monitored.example:alice:MyPass123!",
+        "jdoe:Summer2024!",
+        "example.com,jdoe,Summer2024!,",
+        "site.com,user@site.com,Passw0rd!,2024",
+        "Check row example.com,jdoe,Summer2024!,2026-01-01 in paste",
         "alice@monitored.example:UltraSecret99!",
         "Check alice@monitored.example:Summer2026 in logs",
         "bob@vendor.test:abc123",
@@ -56,6 +60,10 @@ def test_contains_secret_rejects_configured_provider_key():
         "Show top accounts by exposure for monitored.example",
         "Draft a web_bs4 source for https://paste.example.invalid/recent",
         "What does 192.0.2.10 show in recent findings?",
+        "Filter findings by status:open source:secretline-3 domain:monitored.example",
+        "CSV columns are domain,username,password,date,source,validity,notes",
+        "Redacted row example.com,jdoe,Ult***********,",
+        "example.com, jdoe, summarize open findings",
     ],
 )
 def test_contains_secret_allows_normal_analyst_prompts(safe_prompt):

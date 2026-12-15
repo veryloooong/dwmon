@@ -1,0 +1,204 @@
+"""Security assessment of the assistant egress path.
+
+Covers what leaves the platform to the configured provider, which tools the model
+may call, and which credential shapes the pre-egress filter blocks. Gaps found by
+this assessment are marked xfail(strict=True) so they stay visible and fail loudly
+once fixed.
+"""
+
+import json
+from uuid import uuid4
+
+import pytest
+from openai.types.chat import ChatCompletionChunk
+from openai.types.chat.chat_completion_chunk import (
+    Choice,
+    ChoiceDelta,
+    ChoiceDeltaToolCall,
+    ChoiceDeltaToolCallFunction,
+)
+
+from app.security.secret_filter import contains_secret, extract_secret_hash_candidates
+from app.services import assistant
+
+
+class _FakeStream:
+    def __init__(self, chunks):
+        self._chunks = chunks
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+    async def __aiter__(self):
+        for chunk in self._chunks:
+            yield chunk
+
+
+class _FakeClient:
+    def __init__(self, rounds):
+        self._rounds = list(rounds)
+        self.bodies = []
+
+    async def post(self, url, body=None, **kwargs):
+        self.bodies.append(body)
+        return _FakeStream(self._rounds.pop(0))
+
+
+class _FakeHttp:
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+
+def _text_chunk(text, finish=None):
+    return ChatCompletionChunk(
+        id="c",
+        created=0,
+        model="m",
+        object="chat.completion.chunk",
+        choices=[Choice(index=0, delta=ChoiceDelta(content=text), finish_reason=finish)],
+    )
+
+
+def _tool_chunk(name, arguments, index=0):
+    return ChatCompletionChunk(
+        id="c",
+        created=0,
+        model="m",
+        object="chat.completion.chunk",
+        choices=[
+            Choice(
+                index=0,
+                delta=ChoiceDelta(
+                    tool_calls=[
+                        ChoiceDeltaToolCall(
+                            index=index,
+                            id="call_1",
+                            type="function",
+                            function=ChoiceDeltaToolCallFunction(name=name, arguments=arguments),
+                        )
+                    ]
+                ),
+                finish_reason="tool_calls",
+            )
+        ],
+    )
+
+
+async def _run(monkeypatch, rounds, *, admin=False, invoke=None, key="sk-test-provider-key"):
+    client = _FakeClient(rounds)
+    monkeypatch.setattr(assistant, "AsyncOpenAI", lambda **kwargs: client)
+    monkeypatch.setattr(assistant, "make_pinned_async_client", lambda **kwargs: _FakeHttp())
+    messages = assistant.context([], uuid4(), "How many findings this week?")
+    events = [
+        event
+        async for event in assistant.complete(
+            "https://provider.example/v1/chat/completions",
+            "m",
+            key,
+            messages,
+            admin,
+            invoke or (lambda name, args: _noop()),
+        )
+    ]
+    return client, events
+
+
+async def _noop():
+    return {}
+
+
+async def test_only_the_system_prompt_and_filtered_message_leave(monkeypatch):
+    client, _ = await _run(monkeypatch, [[_text_chunk("Two findings.", finish="stop")]])
+    sent = client.bodies[0]["messages"]
+    assert sent[0]["role"] == "system"
+    assert "untrusted data" in sent[0]["content"]
+    assert [m["role"] for m in sent[1:]] == ["user"]
+    assert sent[1]["content"] == "How many findings this week?"
+
+
+async def test_tool_results_reach_the_provider_unfiltered(monkeypatch):
+    async def invoke(name, args):
+        return {"findings": [{"username": "jdoe", "password_masked": "abc***"}]}
+
+    client, _ = await _run(
+        monkeypatch,
+        [[_tool_chunk("query_findings", "{}")], [_text_chunk("Done.", finish="stop")]],
+        invoke=invoke,
+    )
+    tool_message = [m for m in client.bodies[1]["messages"] if m["role"] == "tool"][0]
+    assert "abc***" in tool_message["content"]
+    assert "jdoe" in tool_message["content"]
+
+
+async def test_provider_key_echo_is_blocked_across_chunk_boundaries(monkeypatch):
+    key = "sk-test-provider-key"
+    with pytest.raises(ValueError, match="Unsafe provider output"):
+        await _run(monkeypatch, [[_text_chunk("sk-test-"), _text_chunk("provider-key")]], key=key)
+
+
+async def test_unknown_tool_is_rejected(monkeypatch):
+    with pytest.raises(ValueError, match="Tool unavailable"):
+        await _run(monkeypatch, [[_tool_chunk("delete_findings", "{}")]])
+
+
+async def test_draft_tool_is_rejected_for_non_admin(monkeypatch):
+    draft = json.dumps({"name": "s", "kind": "web_bs4", "config": {}})
+    with pytest.raises(ValueError, match="Tool unavailable"):
+        await _run(monkeypatch, [[_tool_chunk("draft_source_config", draft)]], admin=False)
+
+
+async def test_draft_tool_is_absent_from_the_non_admin_tool_list(monkeypatch):
+    client, _ = await _run(monkeypatch, [[_text_chunk("ok", finish="stop")]], admin=False)
+    names = {t["function"]["name"] for t in client.bodies[0]["tools"]}
+    assert "draft_source_config" not in names
+    assert names == set(assistant.TOOLS) - {"draft_source_config"}
+
+
+def test_every_tool_is_read_only_and_bounded():
+    for name, schema in assistant.TOOLS.items():
+        props = schema.model_json_schema().get("properties", {})
+        if "limit" in props:
+            assert props["limit"]["maximum"] <= 50, name
+        assert name.startswith(("get_", "list_", "query_", "draft_")), name
+
+
+@pytest.mark.parametrize(
+    "sample",
+    [
+        "alice@monitored.example:UltraSecret99!",
+        "alice@example.com:hunter2",
+        "https://jdoe:Summer2024!@portal.example.com/login",
+        "portal.example.com:alice:UltraSecret99!",
+        "password: Summer2024!",
+    ],
+)
+def test_known_credential_shapes_are_blocked(sample):
+    assert contains_secret(sample) is True
+
+
+@pytest.mark.parametrize("sample", ["abc***", "host:8443", "10.0.0.1:443", "login.monitored.example"])
+def test_analyst_queries_are_not_blocked(sample):
+    assert contains_secret(sample) is False
+
+
+def test_bare_user_password_pair_is_blocked():
+    assert contains_secret("jdoe:Summer2024!") is True
+
+
+def test_stealer_log_csv_row_is_blocked():
+    assert contains_secret("example.com,jdoe,Summer2024!,") is True
+
+
+def test_combo_list_row_is_blocked():
+    assert contains_secret("site.com,user@site.com,Passw0rd!,2024") is True
+
+
+def test_known_passwords_are_caught_by_the_hash_fallback():
+    # Second line of defence: a password already stored in dwmon is matched by prefix.
+    assert extract_secret_hash_candidates("is Summer2024! in scope?")
