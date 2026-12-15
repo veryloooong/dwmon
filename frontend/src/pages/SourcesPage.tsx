@@ -29,6 +29,7 @@ import type { PipelineRunOut, RunStageOut, SourceOut, TelegramSessionOut } from 
 import { useAuth } from "../auth/AuthContext"
 import { CollectorScriptsModal, useCollectorScripts } from "../components/CollectorScriptsModal"
 import { OathnetUploadModal } from "../components/OathnetUploadModal"
+import { QueryErrorAlert } from "../components/QueryErrorAlert"
 import { StatusPill } from "../components/SeverityPill"
 import { getNextCronRuns } from "../utils/cron"
 
@@ -132,7 +133,7 @@ export function SourcesPage() {
   const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
 
-  const { data: sources, isLoading } = useQuery({
+  const { data: sources, isLoading, isError, error } = useQuery({
     queryKey: ["sources"],
     queryFn: () => apiFetch<SourceOut[]>("/sources"),
   })
@@ -571,6 +572,8 @@ export function SourcesPage() {
         )}
       </Group>
 
+      {isError && <QueryErrorAlert error={error} label="Could not load sources" />}
+
       <div className="dw-table-wrap">
         <table className="dw-table">
           <thead>
@@ -640,7 +643,7 @@ export function SourcesPage() {
                 </td>
               </tr>
             ))}
-            {!isLoading && filteredSources.length === 0 && (
+            {!isLoading && !isError && filteredSources.length === 0 && (
               <tr>
                 <td colSpan={5} style={{ color: "var(--dw-text-muted)" }}>
                   {hasFilters ? "No sources match your filters." : "No sources configured."}

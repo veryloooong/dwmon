@@ -6,6 +6,7 @@ import { Link } from "react-router-dom"
 import { apiFetch } from "../api/client"
 import type { Paginated, PipelineRunOut, SourceOut } from "../api/types"
 import { PaginationBar } from "../components/PaginationBar"
+import { QueryErrorAlert } from "../components/QueryErrorAlert"
 import { StatusPill } from "../components/SeverityPill"
 
 const PAGE_LIMIT = 50
@@ -20,7 +21,7 @@ export function RunsPage() {
   if (sourceId) p.set("source_id", sourceId)
   const qs = `?${p.toString()}`
 
-  const { data: runsData, isLoading } = useQuery({
+  const { data: runsData, isLoading, isError, error } = useQuery({
     queryKey: ["runs", qs],
     queryFn: () => apiFetch<Paginated<PipelineRunOut>>(`/runs${qs}`),
     refetchInterval: 15_000,
@@ -69,6 +70,8 @@ export function RunsPage() {
         />
       </Group>
 
+      {isError && <QueryErrorAlert error={error} label="Could not load runs" />}
+
       <div className="dw-table-wrap">
         <table className="dw-table">
           <thead>
@@ -103,7 +106,7 @@ export function RunsPage() {
                 <td style={{ color: "var(--dw-danger)" }}>{r.error_summary ?? ""}</td>
               </tr>
             ))}
-            {!isLoading && (runsData?.items ?? []).length === 0 && (
+            {!isLoading && !isError && (runsData?.items ?? []).length === 0 && (
               <tr>
                 <td colSpan={7} style={{ color: "var(--dw-text-muted)" }}>
                   No pipeline runs recorded yet.

@@ -28,6 +28,7 @@ import type {
   TelegramSessionOut,
 } from "../api/types"
 import { useAuth } from "../auth/AuthContext"
+import { QueryErrorAlert } from "../components/QueryErrorAlert"
 
 const ALL_KEY_SCOPES = [
   "findings:read", "accounts:read", "findings:reveal", "findings:write", "exports:read", "notifications:write", "admin",
@@ -37,24 +38,34 @@ export function SettingsPage() {
   const { isAdmin } = useAuth()
   const queryClient = useQueryClient()
 
-  const { data: settings } = useQuery({
+  const { data: settings, isError: settingsError, error: settingsErrorObj } = useQuery({
     queryKey: ["settings"],
     queryFn: () => apiFetch<ScopeSettingsOut>("/settings"),
   })
 
-  const { data: apiKeys } = useQuery({
+  const { data: apiKeys, isLoading: apiKeysLoading, isError: apiKeysError, error: apiKeysErrorObj } = useQuery({
     queryKey: ["api-keys"],
     queryFn: () => apiFetch<ApiKeyOut[]>("/auth/api-keys"),
     enabled: isAdmin,
   })
 
-  const { data: scriptCookies } = useQuery({
+  const {
+    data: scriptCookies,
+    isLoading: cookiesLoading,
+    isError: cookiesError,
+    error: cookiesErrorObj,
+  } = useQuery({
     queryKey: ["script-cookies"],
     queryFn: () => apiFetch<ScriptCookieOut[]>("/script-cookies"),
     enabled: isAdmin,
   })
 
-  const { data: tgSessions } = useQuery({
+  const {
+    data: tgSessions,
+    isLoading: tgLoading,
+    isError: tgSessionsError,
+    error: tgSessionsErrorObj,
+  } = useQuery({
     queryKey: ["telegram-sessions"],
     queryFn: () => apiFetch<TelegramSessionOut[]>("/telegram-sessions"),
     enabled: isAdmin,
@@ -380,6 +391,8 @@ export function SettingsPage() {
         Settings
       </Title>
 
+      {settingsError && <QueryErrorAlert error={settingsErrorObj} label="Could not load settings" />}
+
       <Box className="dw-panel" p="md">
         <Stack gap="sm">
           <Textarea
@@ -529,7 +542,7 @@ export function SettingsPage() {
                   </td>
                 </tr>
               ))}
-              {(apiKeys ?? []).length === 0 && (
+              {!apiKeysLoading && !apiKeysError && (apiKeys ?? []).length === 0 && (
                 <tr>
                   <td colSpan={4} style={{ color: "var(--dw-text-muted)" }}>
                     No API keys issued.
@@ -538,6 +551,7 @@ export function SettingsPage() {
               )}
             </tbody>
           </table>
+          {apiKeysError && <QueryErrorAlert error={apiKeysErrorObj} label="Could not load API keys" />}
         </Box>
       )}
 
@@ -599,7 +613,7 @@ export function SettingsPage() {
                   </td>
                 </tr>
               ))}
-              {(scriptCookies ?? []).length === 0 && (
+              {!cookiesLoading && !cookiesError && (scriptCookies ?? []).length === 0 && (
                 <tr>
                   <td colSpan={4} style={{ color: "var(--dw-text-muted)" }}>
                     No scripted collector cookies configured.
@@ -608,6 +622,7 @@ export function SettingsPage() {
               )}
             </tbody>
           </table>
+          {cookiesError && <QueryErrorAlert error={cookiesErrorObj} label="Could not load script cookies" />}
         </Box>
       )}
 
@@ -665,7 +680,7 @@ export function SettingsPage() {
                   </td>
                 </tr>
               ))}
-              {(tgSessions ?? []).length === 0 && (
+              {!tgLoading && !tgSessionsError && (tgSessions ?? []).length === 0 && (
                 <tr>
                   <td colSpan={4} style={{ color: "var(--dw-text-muted)" }}>
                     No Telegram sessions configured.
@@ -674,6 +689,9 @@ export function SettingsPage() {
               )}
             </tbody>
           </table>
+          {tgSessionsError && (
+            <QueryErrorAlert error={tgSessionsErrorObj} label="Could not load Telegram sessions" />
+          )}
         </Box>
       )}
 

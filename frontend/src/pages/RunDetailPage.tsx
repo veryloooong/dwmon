@@ -7,6 +7,7 @@ import { Link, useNavigate, useParams } from "react-router-dom"
 import { ApiError, apiFetch, streamRunLogs, type RunLogLine } from "../api/client"
 import type { FindingOut, Paginated, PipelineRunOut, RunStageOut, SourceOut } from "../api/types"
 import { useAuth } from "../auth/AuthContext"
+import { QueryErrorAlert } from "../components/QueryErrorAlert"
 import { SeverityPill, StatusPill } from "../components/SeverityPill"
 
 function formatDuration(startedAt: string, finishedAt: string | null): string {
@@ -38,7 +39,7 @@ export function RunDetailPage() {
   const [cancelling, setCancelling] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
 
-  const { data: runRecord } = useQuery({
+  const { data: runRecord, isError: runError, error: runErrorObj } = useQuery({
     queryKey: ["run", runId],
     queryFn: () => apiFetch<PipelineRunOut>(`/runs/${runId}`),
     enabled: Boolean(runId),
@@ -56,7 +57,7 @@ export function RunDetailPage() {
     [sources, runRecord],
   )
 
-  const { data: stages, isLoading } = useQuery({
+  const { data: stages, isLoading, isError: stagesError, error: stagesErrorObj } = useQuery({
     queryKey: ["run-stages", runId],
     queryFn: () => apiFetch<RunStageOut[]>(`/runs/${runId}/stages`),
     enabled: Boolean(runId),
@@ -64,7 +65,12 @@ export function RunDetailPage() {
       query.state.data?.some((stage) => stage.status === "running") ? 15_000 : false,
   })
 
-  const { data: runFindings, isLoading: findingsLoading } = useQuery({
+  const {
+    data: runFindings,
+    isLoading: findingsLoading,
+    isError: findingsError,
+    error: findingsErrorObj,
+  } = useQuery({
     queryKey: ["run-findings", runId, runRecord?.status ?? ""],
     queryFn: () => apiFetch<Paginated<FindingOut>>(`/findings?run_id=${runId}&limit=50`),
     enabled: Boolean(runId),
@@ -372,6 +378,8 @@ export function RunDetailPage() {
         </Text>
       )}
 
+      {runError && <QueryErrorAlert error={runErrorObj} label="Could not load run" />}
+
       {actionError && (
         <Text size="xs" c="red">
           {actionError}
@@ -411,7 +419,7 @@ export function RunDetailPage() {
                     </td>
                   </tr>
                 ))}
-                {!isLoading && (stages ?? []).length === 0 && (
+                {!isLoading && !stagesError && (stages ?? []).length === 0 && (
                   <tr>
                     <td colSpan={4} style={{ color: "var(--dw-text-muted)" }}>
                       No stage records found.
@@ -420,6 +428,7 @@ export function RunDetailPage() {
                 )}
               </tbody>
             </table>
+            {stagesError && <QueryErrorAlert error={stagesErrorObj} label="Could not load run stages" />}
           </section>
         </Tabs.Panel>
 
@@ -453,7 +462,7 @@ export function RunDetailPage() {
                     </td>
                   </tr>
                 ))}
-                {!findingsLoading && (runFindings?.items ?? []).length === 0 && (
+                {!findingsLoading && !findingsError && (runFindings?.items ?? []).length === 0 && (
                   <tr>
                     <td colSpan={5} style={{ color: "var(--dw-text-muted)" }}>
                       No new findings recorded in this run.
@@ -462,6 +471,7 @@ export function RunDetailPage() {
                 )}
               </tbody>
             </table>
+            {findingsError && <QueryErrorAlert error={findingsErrorObj} label="Could not load run findings" />}
           </section>
         </Tabs.Panel>
 

@@ -6,6 +6,7 @@ import { Link } from "react-router-dom"
 import { apiFetch } from "../api/client"
 import type { AccountOut, Paginated } from "../api/types"
 import { PaginationBar } from "../components/PaginationBar"
+import { QueryErrorAlert } from "../components/QueryErrorAlert"
 import { SeverityPill } from "../components/SeverityPill"
 
 const PAGE_LIMIT = 50
@@ -37,7 +38,7 @@ export function AccountsPage() {
   if (search.trim()) p.set("search", search.trim())
   const qs = `?${p.toString()}`
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, error } = useQuery({
     queryKey: ["accounts", qs],
     queryFn: () => apiFetch<Paginated<AccountOut>>(`/accounts${qs}`),
   })
@@ -101,6 +102,8 @@ export function AccountsPage() {
         </Group>
       </Group>
 
+      {isError && <QueryErrorAlert error={error} label="Could not load accounts" />}
+
       <div className="dw-table-wrap">
         <table className="dw-table">
           <thead>
@@ -144,7 +147,7 @@ export function AccountsPage() {
                 <td className="dw-mono">{acc.last_seen_at.slice(0, 19).replace("T", " ")}</td>
               </tr>
             ))}
-            {!isLoading && (data?.items ?? []).length === 0 && (
+            {!isLoading && !isError && (data?.items ?? []).length === 0 && (
               <tr>
                 <td colSpan={6} style={{ color: "var(--dw-text-muted)" }}>
                   No accounts found.

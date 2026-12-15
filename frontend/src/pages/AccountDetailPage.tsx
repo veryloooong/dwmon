@@ -8,6 +8,7 @@ import { apiFetch } from "../api/client"
 import type { AccountDetailOut, RevealResponse } from "../api/types"
 import { useAuth } from "../auth/AuthContext"
 import { FindingDrawer } from "../components/FindingDrawer"
+import { QueryErrorAlert } from "../components/QueryErrorAlert"
 import { SeverityPill, StatusPill } from "../components/SeverityPill"
 
 export function AccountDetailPage() {
@@ -18,7 +19,7 @@ export function AccountDetailPage() {
 
   const selectedId = searchParams.get("finding")
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, error } = useQuery({
     queryKey: ["account", accountId],
     queryFn: () => apiFetch<AccountDetailOut>(`/accounts/${accountId}`),
     enabled: Boolean(accountId),
@@ -58,6 +59,10 @@ export function AccountDetailPage() {
     window.addEventListener("keydown", onKeyDown)
     return () => window.removeEventListener("keydown", onKeyDown)
   }, [items, openFinding, selectedId, selectedIndex])
+
+  if (isError) {
+    return <QueryErrorAlert error={error} label="Could not load account" />
+  }
 
   if (isLoading || !data) {
     return (

@@ -5,12 +5,13 @@ import { Group, Stack, Text, Title } from "@mantine/core"
 import { apiFetch } from "../api/client"
 import type { AuditEventOut, Paginated } from "../api/types"
 import { PaginationBar } from "../components/PaginationBar"
+import { QueryErrorAlert } from "../components/QueryErrorAlert"
 
 const PAGE_LIMIT = 100
 
 export function AuditLogPage() {
   const [offset, setOffset] = useState(0)
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, error } = useQuery({
     queryKey: ["audit", offset],
     queryFn: () => apiFetch<Paginated<AuditEventOut>>(`/audit?limit=${PAGE_LIMIT}&offset=${offset}`),
   })
@@ -25,6 +26,8 @@ export function AuditLogPage() {
           Immutable security & admin events
         </Text>
       </Group>
+
+      {isError && <QueryErrorAlert error={error} label="Could not load audit log" />}
 
       <div className="dw-table-wrap">
         <table className="dw-table">
@@ -49,7 +52,7 @@ export function AuditLogPage() {
                 <td className="dw-mono">{JSON.stringify(ev.diff)}</td>
               </tr>
             ))}
-            {!isLoading && (data?.items ?? []).length === 0 && (
+            {!isLoading && !isError && (data?.items ?? []).length === 0 && (
               <tr>
                 <td colSpan={5} style={{ color: "var(--dw-text-muted)" }}>
                   No audit events recorded yet.

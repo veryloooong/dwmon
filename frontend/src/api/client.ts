@@ -16,6 +16,20 @@ export function setStoredToken(token: string | null): void {
   }
 }
 
+type UnauthorizedHandler = () => void
+let unauthorizedHandler: UnauthorizedHandler | null = null
+
+export function registerUnauthorizedHandler(handler: UnauthorizedHandler | null): void {
+  unauthorizedHandler = handler
+}
+
+export function notifyIfUnauthorized(status: number, path?: string): void {
+  if (status !== 401) return
+  if (path && (path.endsWith("/auth/login") || path.endsWith("/auth/logout"))) return
+  setStoredToken(null)
+  unauthorizedHandler?.()
+}
+
 export const apiClient = createClient<paths>({ baseUrl: "" })
 
 apiClient.use({
@@ -25,6 +39,10 @@ apiClient.use({
       request.headers.set("Authorization", `Bearer ${token}`)
     }
     return request
+  },
+  onResponse({ request, response }) {
+    notifyIfUnauthorized(response.status, request.url)
+    return response
   },
 })
 
@@ -70,6 +88,7 @@ export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise
   }
   const resp = await fetch(`/api/v1${path}`, { ...init, headers })
   if (!resp.ok) {
+    notifyIfUnauthorized(resp.status, path)
     let detail = `HTTP ${resp.status}`
     try {
       const payload = (await resp.json()) as { detail?: unknown }
@@ -91,6 +110,7 @@ export async function downloadExport(kind: "csv" | "xlsx" | "xlsx-redacted"): Pr
     headers: token ? { Authorization: `Bearer ${token}` } : {},
   })
   if (!resp.ok) {
+    notifyIfUnauthorized(resp.status, `/exports/${kind}`)
     throw new ApiError(resp.status, `Export failed (HTTP ${resp.status})`)
   }
   const blob = await resp.blob()
@@ -144,6 +164,7 @@ export async function streamRunLogs(
     signal,
   })
   if (!resp.ok || !resp.body) {
+    notifyIfUnauthorized(resp.status, `/runs/${runId}/logs`)
     throw new ApiError(resp.status, `Log stream failed (HTTP ${resp.status})`)
   }
   const reader = resp.body.getReader()

@@ -1,7 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query"
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react"
 
-import { apiClient, apiFetch, getStoredToken, setStoredToken } from "../api/client"
+import { apiClient, apiFetch, getStoredToken, registerUnauthorizedHandler, setStoredToken } from "../api/client"
 import type { TokenResponse, UserOut } from "../api/types"
 
 interface AuthContextValue {
@@ -20,6 +20,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient()
   const [user, setUser] = useState<UserOut | null>(null)
   const [isLoading, setIsLoading] = useState<boolean>(Boolean(getStoredToken()))
+
+  const expireSession = useCallback(() => {
+    setStoredToken(null)
+    queryClient.clear()
+    setUser(null)
+    setIsLoading(false)
+  }, [queryClient])
+
+  useEffect(() => {
+    registerUnauthorizedHandler(expireSession)
+    return () => registerUnauthorizedHandler(null)
+  }, [expireSession])
 
   const loadMe = useCallback(async () => {
     const token = getStoredToken()

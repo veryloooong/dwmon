@@ -8,6 +8,7 @@ import type { NotificationOut, Paginated } from "../api/types"
 import { useAuth } from "../auth/AuthContext"
 import { MarkAllNotificationsButton } from "../components/MarkAllNotificationsButton"
 import { PaginationBar } from "../components/PaginationBar"
+import { QueryErrorAlert } from "../components/QueryErrorAlert"
 import { StatusPill } from "../components/SeverityPill"
 
 const PAGE_LIMIT = 50
@@ -24,7 +25,7 @@ export function NotificationsPage() {
   if (unreadOnly) p.set("unread_only", "true")
   const qs = `?${p.toString()}`
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, error } = useQuery({
     queryKey: ["notifications", user?.id, unreadOnly, offset],
     queryFn: () => apiFetch<Paginated<NotificationOut>>(`/notifications${qs}`),
   })
@@ -70,6 +71,8 @@ export function NotificationsPage() {
         </Group>
       </Group>
 
+      {isError && <QueryErrorAlert error={error} label="Could not load notifications" />}
+
       <div className="dw-table-wrap">
         {items.map((n, idx) => (
           <Box
@@ -104,7 +107,7 @@ export function NotificationsPage() {
             </Group>
           </Box>
         ))}
-        {!isLoading && items.length === 0 && (
+        {!isLoading && !isError && items.length === 0 && (
           <Box p="md">
             <Text size="xs" c="dimmed">
               No notifications match the current view.

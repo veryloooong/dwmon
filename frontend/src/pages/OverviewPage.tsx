@@ -6,10 +6,16 @@ import { Link } from "react-router-dom"
 
 import { apiFetch } from "../api/client"
 import type { OverviewStatsOut, Paginated, PipelineRunOut, SourceOut } from "../api/types"
+import { QueryErrorAlert } from "../components/QueryErrorAlert"
 import { StatusPill } from "../components/SeverityPill"
 
 export function OverviewPage() {
-  const { data: stats } = useQuery({
+  const {
+    data: stats,
+    isLoading: statsLoading,
+    isError: statsError,
+    error: statsErrorObj,
+  } = useQuery({
     queryKey: ["overview", "stats"],
     queryFn: () => apiFetch<OverviewStatsOut>("/overview/stats"),
   })
@@ -19,7 +25,12 @@ export function OverviewPage() {
     queryFn: () => apiFetch<SourceOut[]>("/sources"),
   })
 
-  const { data: runsData } = useQuery({
+  const {
+    data: runsData,
+    isLoading: runsLoading,
+    isError: runsError,
+    error: runsErrorObj,
+  } = useQuery({
     queryKey: ["overview", "runs"],
     queryFn: () => apiFetch<Paginated<PipelineRunOut>>("/runs?limit=10"),
   })
@@ -43,6 +54,8 @@ export function OverviewPage() {
           Passive collection telemetry · Redacted by default
         </Text>
       </Group>
+
+      {statsError && <QueryErrorAlert error={statsErrorObj} label="Could not load overview telemetry" />}
 
       <section aria-label="Findings summary">
         <Grid gutter="sm">
@@ -128,11 +141,11 @@ export function OverviewPage() {
                   </table>
                 </div>
               </>
-            ) : (
+            ) : !statsLoading && !statsError ? (
               <Text size="xs" c="dimmed">
                 No dated findings sampled yet.
               </Text>
-            )}
+            ) : null}
           </Box>
         </Grid.Col>
 
@@ -168,14 +181,16 @@ export function OverviewPage() {
                   </table>
                 </div>
               </>
-            ) : (
+            ) : !statsLoading && !statsError ? (
               <Text size="xs" c="dimmed">
                 No findings sampled yet.
               </Text>
-            )}
+            ) : null}
           </Box>
         </Grid.Col>
       </Grid>
+
+      {runsError && <QueryErrorAlert error={runsErrorObj} label="Could not load recent runs" />}
 
       <Box className="dw-table-wrap">
         <Group px="sm" py="xs" justify="space-between" style={{ borderBottom: "1px solid var(--dw-border)" }}>
@@ -212,7 +227,7 @@ export function OverviewPage() {
                 <td className="dw-mono">{r.started_at.slice(0, 19).replace("T", " ")}</td>
               </tr>
             ))}
-            {(runsData?.items ?? []).length === 0 && (
+            {!runsLoading && !runsError && (runsData?.items ?? []).length === 0 && (
               <tr>
                 <td colSpan={5} style={{ color: "var(--dw-text-muted)" }}>
                   No pipeline runs recorded yet.

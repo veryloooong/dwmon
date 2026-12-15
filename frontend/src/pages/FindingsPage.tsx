@@ -27,6 +27,7 @@ import { useAuth } from "../auth/AuthContext"
 import { FindingDrawer } from "../components/FindingDrawer"
 import { OathnetUploadModal } from "../components/OathnetUploadModal"
 import { PaginationBar } from "../components/PaginationBar"
+import { QueryErrorAlert } from "../components/QueryErrorAlert"
 import { SeverityPill, StatusPill } from "../components/SeverityPill"
 
 const col = createColumnHelper<FindingOut>()
@@ -160,7 +161,7 @@ export function FindingsPage() {
     return p.toString()
   }, [severity, username, domain, identityClass, passwordStatus, verificationStatus, sourceLabel, runId, includeDeleted, sortBy, sortDir, offset])
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, error } = useQuery({
     queryKey: ["findings", queryString],
     queryFn: () => apiFetch<Paginated<FindingOut>>(`/findings?${queryString}`),
   })
@@ -622,6 +623,8 @@ export function FindingsPage() {
         </Group>
       )}
 
+      {isError && <QueryErrorAlert error={error} label="Could not load findings" />}
+
       <div className="dw-table-wrap">
         <table className="dw-table">
           <thead>
@@ -650,7 +653,7 @@ export function FindingsPage() {
                 ))}
               </tr>
             ))}
-            {!isLoading && items.length === 0 && (
+            {!isLoading && !isError && items.length === 0 && (
               <tr>
                 <td colSpan={8} style={{ color: "var(--dw-text-muted)" }}>
                   No findings match the current filters.

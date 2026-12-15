@@ -17,6 +17,7 @@ import { apiFetch } from "../api/client"
 import { ROLES } from "../api/enums.generated"
 import type { Role, UserOut } from "../api/types"
 import { useAuth } from "../auth/AuthContext"
+import { QueryErrorAlert } from "../components/QueryErrorAlert"
 import { StatusPill } from "../components/SeverityPill"
 
 const ROLE_LABELS: Record<Role, string> = {
@@ -40,7 +41,7 @@ export function UsersPage() {
   const [saving, setSaving] = useState(false)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
 
-  const { data: users = [], isLoading } = useQuery({
+  const { data: users = [], isLoading, isError, error } = useQuery({
     queryKey: ["users"],
     queryFn: () => apiFetch<UserOut[]>("/users"),
     enabled: isAdmin,
@@ -148,6 +149,8 @@ export function UsersPage() {
         <span className="dw-mono">dwmon create-admin</span> / <span className="dw-mono">dwmon reset-password</span>).
       </Text>
 
+      {isError && <QueryErrorAlert error={error} label="Could not load users" />}
+
       <div className="dw-table-wrap">
         <table className="dw-table">
           <thead>
@@ -211,7 +214,7 @@ export function UsersPage() {
                 </tr>
               )
             })}
-            {!isLoading && users.length === 0 && (
+            {!isLoading && !isError && users.length === 0 && (
               <tr>
                 <td colSpan={4} style={{ color: "var(--dw-text-muted)" }}>
                   No users found.
