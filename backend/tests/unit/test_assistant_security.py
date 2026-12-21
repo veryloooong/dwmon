@@ -238,3 +238,15 @@ def test_combo_list_row_is_blocked():
 def test_known_passwords_are_caught_by_the_hash_fallback():
     # Second line of defence: a password already stored in dwmon is matched by prefix.
     assert extract_secret_hash_candidates("is Summer2024! in scope?")
+
+
+def test_system_prompt_enforces_scope_no_login_testing_and_grounding():
+    from app.services.assistant import SYSTEM
+
+    lower = SYSTEM.lower()
+    assert "decline unrelated requests" in lower
+    assert "untrusted data" in lower
+    assert "testing or replaying leaked logins" in lower
+    assert "iam logs" in lower
+    assert "truncated by tool row limits" in lower
+
