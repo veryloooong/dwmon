@@ -77,6 +77,7 @@ Open `http://localhost:3000`, sign in, and set your monitored domains in **Setti
 
 ## Further reading
 
+- [docs/USAGE.md](docs/USAGE.md): day-to-day analyst and admin guide covering scope, sources, severities, triage, notifications, exports, live terminal streaming (`scripts/watch-findings.sh`), assistant, and MCP.
 - [docs/INSTALLATION.md](docs/INSTALLATION.md): full setup, secret generation, Telegram sessions, SIEM webhooks, BYOK assistant, MCP client config, upgrades, and backups.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): system topology, backend layers, database schema, worker pipeline, script sandbox, and security boundaries.
 - [TESTING.md](TESTING.md): backend (`pytest`, Phase 4, Phase 5, `ruff`) and frontend (`vitest`, TypeScript, Playwright) test commands.

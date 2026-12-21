@@ -126,8 +126,10 @@ docker compose exec -it api uv run dwmon reset-password --username admin
 Open `http://<host>:3000`. In production, put a TLS-terminating reverse proxy in front of port `3000` and keep port `8000` restricted to localhost or internal networks.
 
 1. In **Settings**, replace the sample entries under **Company domains** with your authorized domains, add any false-positive regexes under **Exclusion patterns**, and set artifact retention (`max MB` and `days`).
-2. Still in **Settings**, toggle Redis Streams publishing or add an HTTPS SIEM webhook (`dwmon`, `ECS`, or `OCSF` schema).
+2. Still in **Settings**, toggle **Redis Streams SIEM event publishing** or enable an HTTPS SIEM webhook (`dwmon`, `ECS`, or `OCSF` schema). To watch collected redacted findings live in a terminal window without exposing Redis on the host, run `./scripts/watch-findings.sh` (it connects to the internal Redis stream through `docker compose exec api`).
 3. In **Users**, add `analyst` or `read_only` accounts for your team.
+
+For day-to-day triage, source management, notifications, and assistant usage, see [USAGE.md](USAGE.md).
 
 ## 7. Optional integrations
 
