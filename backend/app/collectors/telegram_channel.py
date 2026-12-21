@@ -1,5 +1,6 @@
 import asyncio
 import fcntl
+import inspect
 import logging
 import os
 import re
@@ -417,9 +418,10 @@ class _TelegramProgressLogger(logging.Logger):
 
 
 class TelegramChannelCollector:
-    """Telethon channel harvester with --catch-up window and 7z+rg scanning."""
+    """Telethon channel harvester with chunked batch lookback and 7z+rg scanning."""
 
     kind = "telegram_channel"
+    _SCAN_BATCH_SIZE = 50
 
     def __init__(
         self,
@@ -747,6 +749,18 @@ class TelegramChannelCollector:
                 related.extend(other.passwords)
         return related
 
+    @staticmethod
+    def _supports_paged_iter(client: Any) -> bool:
+        iter_fn = getattr(client, "iter_messages", None)
+        if iter_fn is None:
+            return False
+        try:
+            params = inspect.signature(iter_fn).parameters
+        except (TypeError, ValueError):
+            return False
+        has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+        return has_varkw or ("offset_id" in params and "limit" in params)
+
     async def collect(
         self,
         config: dict[str, Any],
@@ -756,9 +770,10 @@ class TelegramChannelCollector:
         scope: CollectionScope,
     ) -> CollectorResult:
         settings = self._settings or get_settings()
-        hours = int(config.get("hours", 24))
-        catch_up = bool(config.get("catch_up", True))
-        max_days = int(config.get("max_catchup_days", 14))
+        raw_lookback = config.get("lookback_days")
+        has_legacy_lookback = any(
+            config.get(key) is not None for key in ("hours", "catch_up", "max_catchup_days")
+        )
         max_bytes = int(float(config.get("max_gb", 4.0)) * (1024**3))
         raw_budget = config.get("max_run_minutes")
         max_run_minutes = float(raw_budget) if raw_budget is not None else 0.0
@@ -770,7 +785,15 @@ class TelegramChannelCollector:
         scratch_dir = Path(settings.scratch_dir)
 
         now = datetime.now(UTC)
-        cutoff = channel_cutoff(checkpoint, now=now, hours=hours, catch_up=catch_up, max_days=max_days)
+        if raw_lookback is not None:
+            cutoff = now - timedelta(days=float(raw_lookback))
+        elif has_legacy_lookback:
+            hours = int(config.get("hours", 24))
+            catch_up = bool(config.get("catch_up", True))
+            max_days = int(config.get("max_catchup_days", 14))
+            cutoff = channel_cutoff(checkpoint, now=now, hours=hours, catch_up=catch_up, max_days=max_days)
+        else:
+            cutoff = now - timedelta(days=14)
         seen_list: list[int] = [int(x) for x in (checkpoint.get("seen") or [])]
         persisted_seen: list[int] = list(seen_list)
         done_ids = set(seen_list)
@@ -819,8 +842,6 @@ class TelegramChannelCollector:
         downloaded = 0
         failed_extractions = 0
         budget_reached = False
-        pending_downloads: list[_PendingDownload] = []
-        scanned_msgs: list[_ScannedMessage] = []
         channel_passwords: list[str] = []
         ch_id = ""
         label = ""
@@ -863,150 +884,221 @@ class TelegramChannelCollector:
             if not dry_run:
                 channel_passwords = await self._fetch_channel_passwords(client, entity, label)
 
-            async for msg in client.iter_messages(entity, offset_date=now):
-                msg_dt = getattr(msg, "date", None)
-                aware_dt = None
-                if msg_dt is not None:
-                    aware_dt = msg_dt.replace(tzinfo=UTC) if msg_dt.tzinfo is None else msg_dt
-                    if aware_dt < cutoff:
-                        break
-                doc = getattr(msg, "document", None)
-                msg_passwords = extract_message_passwords(msg)
-                grouped_id = getattr(msg, "grouped_id", None)
-                reply_to = getattr(msg, "reply_to", None)
-                reply_to_msg_id = (
-                    getattr(msg, "reply_to_msg_id", None)
-                    or getattr(reply_to, "reply_to_msg_id", None)
-                )
-                scanned_msgs.append(
-                    _ScannedMessage(
-                        msg_id=int(msg.id),
-                        msg_dt=aware_dt,
-                        grouped_id=grouped_id,
-                        reply_to_msg_id=int(reply_to_msg_id) if reply_to_msg_id is not None else None,
-                        has_document=(doc is not None),
-                        passwords=msg_passwords,
-                    )
-                )
-                if msg.id in done_ids:
-                    continue
-                if doc is None:
-                    continue
-
-                fname = self.doc_name(msg)
-                matched_kw = should_skip_filename(fname, exclude_keywords)
-                if matched_kw is not None:
-                    filtered += 1
-                    await scope.report(ProgressCode.SKIP_FILTERED, item=msg.id)
-                    if not dry_run:
-                        await _persist_seen(int(msg.id))
-                    continue
-
-                doc_size = int(getattr(doc, "size", 0) or 0)
-
-                if doc_size > max_bytes:
-                    oversized += 1
-                    await scope.report(ProgressCode.SKIP_OVERSIZED, item=msg.id, size=doc_size)
-                    if not dry_run:
-                        await _persist_seen(int(msg.id))
-                    continue
-
-                if dry_run:
-                    candidates += 1
-                    await scope.report(ProgressCode.PREVIEW_FILE, item=msg.id, size=doc_size)
-                    if len(preview_logs) < _MAX_PREVIEW_LOGS:
-                        preview_logs.append(ProgressCode.PREVIEW_FILE.format(item=int(msg.id), size=doc_size)[1])
-                    continue
-
-                pending_downloads.append(
-                    _PendingDownload(
-                        msg_id=int(msg.id),
-                        doc_size=doc_size,
-                        fname=fname,
-                        passwords=msg_passwords,
-                        msg_date=msg_dt.date() if msg_dt is not None else None,
-                        msg=msg,
-                        msg_dt=aware_dt,
-                        grouped_id=grouped_id,
-                        reply_to_msg_id=int(reply_to_msg_id) if reply_to_msg_id is not None else None,
-                    )
-                )
-
-            for item in pending_downloads:
-                neighbor_pws = self._neighbor_passwords(item, scanned_msgs)
-                explicit = _dedupe_passwords([item.passwords, neighbor_pws, config_passwords, channel_passwords])
-                item.passwords = _dedupe_passwords([explicit, [""]] if explicit else [[""]])
-
-            if dry_run or not pending_downloads:
-                await _release_session()
-            else:
-                dl_dir = scratch_dir / "tg_dl"
+            dl_dir = scratch_dir / "tg_dl"
+            if not dry_run:
                 dl_dir.mkdir(parents=True, exist_ok=True)
                 os.chmod(dl_dir, 0o700)
 
-                for idx, item in enumerate(pending_downloads):
-                    if max_run_minutes > 0 and (time.monotonic() - scan_started) >= max_run_minutes * 60:
-                        budget_reached = True
-                        await scope.report(ProgressCode.TIME_BUDGET_REACHED, count=int(round(max_run_minutes)))
-                        break
+            batch_size = max(1, int(self._SCAN_BATCH_SIZE))
+            overlap = _ADJACENT_PW_MAX_ID_DELTA
+            paged = self._supports_paged_iter(client)
+            next_offset_id = 0
+            prev_tail_scanned: list[_ScannedMessage] = []
+            legacy_stream: list[Any] | None = None
+            legacy_pos = 0
 
-                    was_released = active_client is None
-                    client, entity = await _ensure_session()
-                    dl_msg = item.msg
-                    if was_released and hasattr(client, "get_messages"):
-                        refreshed = await client.get_messages(entity, ids=item.msg_id)
-                        if refreshed is not None and getattr(refreshed, "document", None) is not None:
-                            dl_msg = refreshed
-
-                    safe = re.sub(r"[^A-Za-z0-9._-]+", "_", item.fname)
-                    dest = dl_dir / f"{ch_id}_{item.msg_id}_{safe}"
-                    await scope.report(ProgressCode.DOWNLOAD_MESSAGE, item=item.msg_id, size=item.doc_size)
-                    await self._download(client, dl_msg, dest, scope, connections=download_connections)
-                    downloaded += 1
-
-                    # Release session flock before slow archive extraction so other workers can use this account.
-                    if _should_yield_lock(item.fname, item.doc_size) or idx == len(pending_downloads) - 1:
-                        await _release_session()
-
-                    await scope.report(ProgressCode.SCAN_MESSAGE, item=item.msg_id)
-                    pw_arg: str | tuple[str, ...] = (
-                        tuple(item.passwords) if len(item.passwords) > 1 else (item.passwords[0] if item.passwords else "")
+            if not paged:
+                legacy_stream = []
+                async for msg in client.iter_messages(entity, offset_date=now):
+                    msg_dt = getattr(msg, "date", None)
+                    aware_dt = (
+                        (msg_dt.replace(tzinfo=UTC) if msg_dt.tzinfo is None else msg_dt)
+                        if msg_dt is not None
+                        else None
                     )
-                    # Keep a read handle across unlink so scratch cleanup stays unconditional.
-                    retain = scope.on_failed_archive if dest.suffix.lower() in _ARCHIVE_SUFFIXES else None
-                    with dest.open("rb") if retain else nullcontext() as original:
-                        try:
-                            msg_obs = await asyncio.to_thread(
-                                self.extract_and_scan,
-                                dest,
-                                pw_arg,
-                                label,
-                                item.msg_date,
-                                item.msg_id,
-                                rg_pattern,
-                                scope=scope,
-                            )
-                        except (TelegramArchiveExtractionError, TimeoutError, subprocess.TimeoutExpired, RuntimeError) as exc:
-                            failed_extractions += 1
-                            detail = exc.detail if isinstance(exc, TelegramArchiveExtractionError) else str(exc)
-                            await scope.report(ProgressCode.SKIP_EXTRACT_FAILED, item=item.msg_id, detail=detail)
-                            if retain and original is not None:
-                                try:
-                                    saved = await retain(original, item.msg_id, dest.suffix.lower())
-                                    code = ProgressCode.ARCHIVE_RETAINED if saved else ProgressCode.SKIP_ARCHIVE_RETENTION
-                                except OSError:
-                                    code = ProgressCode.SKIP_ARCHIVE_STORAGE
-                                await scope.report(code, item=item.msg_id)
-                            await _persist_extract_failure(item.msg_id)
-                            continue
-                    observations.extend(msg_obs)
-                    extract_failures.pop(str(item.msg_id), None)
-                    if msg_obs:
-                        done_ids.add(item.msg_id)
-                        seen_list.append(item.msg_id)
+                    if aware_dt is not None and aware_dt < cutoff:
+                        break
+                    legacy_stream.append(msg)
+
+            def _to_scanned(m: Any) -> tuple[_ScannedMessage, datetime | None, Any, list[str], Any, int | None]:
+                m_dt = getattr(m, "date", None)
+                m_aware = (
+                    (m_dt.replace(tzinfo=UTC) if m_dt.tzinfo is None else m_dt)
+                    if m_dt is not None
+                    else None
+                )
+                m_doc = getattr(m, "document", None)
+                m_pws = extract_message_passwords(m)
+                m_grp = getattr(m, "grouped_id", None)
+                m_reply = getattr(m, "reply_to", None)
+                m_reply_id = getattr(m, "reply_to_msg_id", None) or getattr(m_reply, "reply_to_msg_id", None)
+                rec = _ScannedMessage(
+                    msg_id=int(m.id),
+                    msg_dt=m_aware,
+                    grouped_id=m_grp,
+                    reply_to_msg_id=int(m_reply_id) if m_reply_id is not None else None,
+                    has_document=(m_doc is not None),
+                    passwords=m_pws,
+                )
+                return rec, m_aware, m_doc, m_pws, m_grp, (int(m_reply_id) if m_reply_id is not None else None)
+
+            while True:
+                if not dry_run and max_run_minutes > 0 and (time.monotonic() - scan_started) >= max_run_minutes * 60:
+                    budget_reached = True
+                    await scope.report(ProgressCode.TIME_BUDGET_REACHED, count=int(round(max_run_minutes)))
+                    break
+
+                raw_batch: list[Any] = []
+                reached_cutoff = False
+                if paged:
+                    client, entity = await _ensure_session()
+                    iter_kwargs: dict[str, Any] = {"limit": batch_size + overlap}
+                    if next_offset_id > 0:
+                        iter_kwargs["offset_id"] = next_offset_id
                     else:
-                        await _persist_seen(item.msg_id)
-                    await scope.report(ProgressCode.SCANNED_MESSAGE, item=item.msg_id, count=len(msg_obs))
+                        iter_kwargs["offset_date"] = now
+                    async for msg in client.iter_messages(entity, **iter_kwargs):
+                        msg_dt = getattr(msg, "date", None)
+                        aware_dt = (
+                            (msg_dt.replace(tzinfo=UTC) if msg_dt.tzinfo is None else msg_dt)
+                            if msg_dt is not None
+                            else None
+                        )
+                        if aware_dt is not None and aware_dt < cutoff:
+                            reached_cutoff = True
+                            break
+                        raw_batch.append(msg)
+                else:
+                    assert legacy_stream is not None
+                    raw_batch = legacy_stream[legacy_pos : legacy_pos + batch_size + overlap]
+                    if legacy_pos + len(raw_batch) >= len(legacy_stream):
+                        reached_cutoff = True
+
+                if not raw_batch:
+                    break
+
+                has_more = (not reached_cutoff) and len(raw_batch) > batch_size
+                process_slice = raw_batch[:batch_size] if has_more else raw_batch
+
+                batch_scanned_all = [_to_scanned(m) for m in raw_batch]
+                neighbor_context = [*prev_tail_scanned, *(entry[0] for entry in batch_scanned_all)]
+                batch_pending: list[_PendingDownload] = []
+
+                for m, (_rec, aware_dt, doc, msg_passwords, grouped_id, reply_to_msg_id) in zip(
+                    process_slice, batch_scanned_all[: len(process_slice)], strict=True
+                ):
+                    if m.id in done_ids or doc is None:
+                        continue
+                    fname = self.doc_name(m)
+                    if should_skip_filename(fname, exclude_keywords) is not None:
+                        filtered += 1
+                        await scope.report(ProgressCode.SKIP_FILTERED, item=m.id)
+                        if not dry_run:
+                            await _persist_seen(int(m.id))
+                        continue
+                    doc_size = int(getattr(doc, "size", 0) or 0)
+                    if doc_size > max_bytes:
+                        oversized += 1
+                        await scope.report(ProgressCode.SKIP_OVERSIZED, item=m.id, size=doc_size)
+                        if not dry_run:
+                            await _persist_seen(int(m.id))
+                        continue
+                    if dry_run:
+                        candidates += 1
+                        await scope.report(ProgressCode.PREVIEW_FILE, item=m.id, size=doc_size)
+                        if len(preview_logs) < _MAX_PREVIEW_LOGS:
+                            preview_logs.append(ProgressCode.PREVIEW_FILE.format(item=int(m.id), size=doc_size)[1])
+                        continue
+                    msg_dt = getattr(m, "date", None)
+                    batch_pending.append(
+                        _PendingDownload(
+                            msg_id=int(m.id),
+                            doc_size=doc_size,
+                            fname=fname,
+                            passwords=msg_passwords,
+                            msg_date=msg_dt.date() if msg_dt is not None else None,
+                            msg=m,
+                            msg_dt=aware_dt,
+                            grouped_id=grouped_id,
+                            reply_to_msg_id=reply_to_msg_id,
+                        )
+                    )
+
+                for item in batch_pending:
+                    neighbor_pws = self._neighbor_passwords(item, neighbor_context)
+                    explicit = _dedupe_passwords([item.passwords, neighbor_pws, config_passwords, channel_passwords])
+                    item.passwords = _dedupe_passwords([explicit, [""]] if explicit else [[""]])
+
+                if not dry_run and batch_pending:
+                    for idx, item in enumerate(batch_pending):
+                        if max_run_minutes > 0 and (time.monotonic() - scan_started) >= max_run_minutes * 60:
+                            budget_reached = True
+                            await scope.report(ProgressCode.TIME_BUDGET_REACHED, count=int(round(max_run_minutes)))
+                            break
+
+                        was_released = active_client is None
+                        client, entity = await _ensure_session()
+                        dl_msg = item.msg
+                        if was_released and hasattr(client, "get_messages"):
+                            refreshed = await client.get_messages(entity, ids=item.msg_id)
+                            if refreshed is not None and getattr(refreshed, "document", None) is not None:
+                                dl_msg = refreshed
+
+                        safe = re.sub(r"[^A-Za-z0-9._-]+", "_", item.fname)
+                        dest = dl_dir / f"{ch_id}_{item.msg_id}_{safe}"
+                        await scope.report(ProgressCode.DOWNLOAD_MESSAGE, item=item.msg_id, size=item.doc_size)
+                        await self._download(client, dl_msg, dest, scope, connections=download_connections)
+                        downloaded += 1
+
+                        # Release session flock before slow archive extraction so other workers can use this account.
+                        if _should_yield_lock(item.fname, item.doc_size) or idx == len(batch_pending) - 1:
+                            await _release_session()
+
+                        await scope.report(ProgressCode.SCAN_MESSAGE, item=item.msg_id)
+                        pw_arg: str | tuple[str, ...] = (
+                            tuple(item.passwords)
+                            if len(item.passwords) > 1
+                            else (item.passwords[0] if item.passwords else "")
+                        )
+                        # Keep a read handle across unlink so scratch cleanup stays unconditional.
+                        retain = scope.on_failed_archive if dest.suffix.lower() in _ARCHIVE_SUFFIXES else None
+                        with dest.open("rb") if retain else nullcontext() as original:
+                            try:
+                                msg_obs = await asyncio.to_thread(
+                                    self.extract_and_scan,
+                                    dest,
+                                    pw_arg,
+                                    label,
+                                    item.msg_date,
+                                    item.msg_id,
+                                    rg_pattern,
+                                    scope=scope,
+                                )
+                            except (TelegramArchiveExtractionError, TimeoutError, subprocess.TimeoutExpired, RuntimeError) as exc:
+                                failed_extractions += 1
+                                detail = exc.detail if isinstance(exc, TelegramArchiveExtractionError) else str(exc)
+                                await scope.report(ProgressCode.SKIP_EXTRACT_FAILED, item=item.msg_id, detail=detail)
+                                if retain and original is not None:
+                                    try:
+                                        saved = await retain(original, item.msg_id, dest.suffix.lower())
+                                        code = (
+                                            ProgressCode.ARCHIVE_RETAINED
+                                            if saved
+                                            else ProgressCode.SKIP_ARCHIVE_RETENTION
+                                        )
+                                    except OSError:
+                                        code = ProgressCode.SKIP_ARCHIVE_STORAGE
+                                    await scope.report(code, item=item.msg_id)
+                                await _persist_extract_failure(item.msg_id)
+                                continue
+                        observations.extend(msg_obs)
+                        extract_failures.pop(str(item.msg_id), None)
+                        if msg_obs:
+                            done_ids.add(item.msg_id)
+                            seen_list.append(item.msg_id)
+                        else:
+                            await _persist_seen(item.msg_id)
+                        await scope.report(ProgressCode.SCANNED_MESSAGE, item=item.msg_id, count=len(msg_obs))
+
+                if budget_reached or not has_more:
+                    break
+
+                prev_tail_scanned = [
+                    entry[0] for entry in batch_scanned_all[max(0, len(process_slice) - overlap) : len(process_slice)]
+                ]
+                next_offset_id = int(process_slice[-1].id)
+                if not paged:
+                    legacy_pos += len(process_slice)
         except TimedOutError:
             raise TimeoutError("Telegram request timed out") from None
         except FloodWaitError as exc:

@@ -99,11 +99,9 @@ const SCHEMA_REFERENCE_BY_KIND: Record<string, Array<{ key: string; type: string
   telegram_channel: [
     { key: "channel", type: "string", def: "@example_channel_1", desc: "Channel @username or numeric chat ID" },
     { key: "session_name", type: "string", def: "auto", desc: "Pin a specific Telegram session slug or omit for automatic pool selection across all sessions" },
-    { key: "hours", type: "number", def: "24", desc: "Default lookback window in hours" },
-    { key: "catch_up", type: "boolean", def: "true", desc: "Resume from checkpoint.last_run with 2h overlap" },
-    { key: "max_catchup_days", type: "number", def: "14", desc: "Max catch-up lookback days" },
+    { key: "lookback_days", type: "number", def: "14", desc: "History lookback floor in days (1–365); messages are fetched in chunked batches" },
     { key: "max_gb", type: "number", def: "4", desc: "Skip attachments larger than this size (GB)" },
-    { key: "max_run_minutes", type: "number", def: "0 (unlimited)", desc: "Soft fetch time budget in minutes; stops cleanly to ingest findings and resumes next run" },
+    { key: "max_run_minutes", type: "number", def: "0 (unlimited)", desc: "Soft fetch time budget in minutes; stops cleanly between batches/files to ingest findings and resumes next run" },
     { key: "download_connections", type: "number", def: "4", desc: "Parallel MTProto download connections per file >= 2 MB (1–4)" },
     { key: "exclude_filename_keywords", type: "string[]", def: "[]", desc: "Case-insensitive filename substrings to skip before download" },
     { key: "archive_passwords", type: "string[]", def: "[]", desc: "Optional fallback passwords tried alongside caption/entity/pinned/neighbor passwords (stored redacted)" },
@@ -395,9 +393,9 @@ export function SourcesPage() {
       if (newKind === "telegram_channel") {
         config = {
           channel: newChannel.trim(),
+          lookback_days: 14,
           max_gb: 4,
           max_run_minutes: 30,
-          catch_up: true,
           ...(newSessionName ? { session_name: newSessionName } : {}),
         }
       } else if (newKind === "web_bs4") {
@@ -866,6 +864,32 @@ export function SourcesPage() {
                   )}
                   {editing.kind === "telegram_channel" && (
                     <Group grow>
+                      <TextInput
+                        label="Lookback (days)"
+                        type="number"
+                        min={1}
+                        max={365}
+                        step="1"
+                        placeholder="14"
+                        value={
+                          draft.config.lookback_days !== undefined && draft.config.lookback_days !== null
+                            ? String(draft.config.lookback_days)
+                            : ""
+                        }
+                        onChange={(e) => {
+                          const raw = e.currentTarget.value.trim()
+                          const nextConfig = { ...draft.config }
+                          if (!raw) {
+                            delete nextConfig.lookback_days
+                          } else {
+                            const num = Number(raw)
+                            if (Number.isFinite(num) && num > 0 && num <= 365) {
+                              nextConfig.lookback_days = num
+                            }
+                          }
+                          updateDraft({ config: nextConfig })
+                        }}
+                      />
                       <TextInput
                         label="Max file size (GB)"
                         type="number"

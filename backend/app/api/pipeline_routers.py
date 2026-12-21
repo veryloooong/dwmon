@@ -72,7 +72,7 @@ _TELEGRAM_BINDING_KEYS = ("channel", "session_name", "api_id", "api_hash")
 _SOURCE_CONFIG_KEYS: dict[str, frozenset[str]] = {
     SourceKind.TELEGRAM_CHANNEL: frozenset({
         "api_hash", "api_id", "archive_passwords", "catch_up", "channel", "download_connections",
-        "exclude_filename_keywords", "hours", "max_catchup_days", "max_gb",
+        "exclude_filename_keywords", "hours", "lookback_days", "max_catchup_days", "max_gb",
         "max_run_minutes", "rg_pattern", "session_name",
     }),
     SourceKind.WEB_BS4: frozenset({
@@ -110,6 +110,10 @@ def _validate_source_config(v: dict[str, Any] | None) -> dict[str, Any] | None:
         budget = v["max_run_minutes"]
         if isinstance(budget, bool) or not isinstance(budget, (int, float)) or budget < 0:
             raise ValueError("config.max_run_minutes must be a non-negative number")
+    if "lookback_days" in v and v["lookback_days"] is not None:
+        lb = v["lookback_days"]
+        if isinstance(lb, bool) or not isinstance(lb, (int, float)) or not (0 < lb <= 365):
+            raise ValueError("config.lookback_days must be a number between 1 and 365")
     if "download_connections" in v and v["download_connections"] is not None:
         conns = v["download_connections"]
         if isinstance(conns, bool) or not isinstance(conns, int) or not (1 <= conns <= 4):

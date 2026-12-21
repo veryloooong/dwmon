@@ -1669,4 +1669,139 @@ def test_rg_failure_includes_stderr_tail(tmp_path: Path) -> None:
     assert "No such file" in msg or "does-not-exist.txt" in msg
 
 
+async def test_telegram_chunked_batch_stops_on_time_budget_and_preserves_boundary_passwords(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    now = datetime.now(UTC)
+    msgs = [
+        SimpleNamespace(id=108, date=now - timedelta(minutes=1), message="intro", document=None, entities=[]),
+        SimpleNamespace(id=107, date=now - timedelta(minutes=2), message="chatter", document=None, entities=[]),
+        SimpleNamespace(
+            id=106,
+            date=now - timedelta(minutes=3),
+            message="",
+            document=SimpleNamespace(size=64, attributes=[SimpleNamespace(file_name="drop1.zip")]),
+            entities=[],
+        ),
+        SimpleNamespace(id=105, date=now - timedelta(minutes=4), raw_text="Password: BoundaryPw99", document=None, entities=[]),
+        SimpleNamespace(
+            id=104,
+            date=now - timedelta(minutes=5),
+            message="",
+            document=SimpleNamespace(size=64, attributes=[SimpleNamespace(file_name="drop2.txt")]),
+            entities=[],
+        ),
+        SimpleNamespace(id=103, date=now - timedelta(minutes=6), message="older", document=None, entities=[]),
+    ]
+
+    fetch_calls: list[tuple[int, int | None]] = []
+    seen_passwords: list[object] = []
+    clock = [0.0]
+
+    class _PagedClient:
+        async def connect(self) -> None:
+            pass
+
+        async def is_user_authorized(self) -> bool:
+            return True
+
+        async def get_entity(self, target):
+            return SimpleNamespace(id=777, username="paged_ch")
+
+        async def iter_messages(self, entity, *, offset_date=None, offset_id: int = 0, limit: int | None = None):
+            fetch_calls.append((offset_id, limit))
+            filtered = [m for m in msgs if offset_id == 0 or m.id < offset_id]
+            if limit is not None:
+                filtered = filtered[:limit]
+            for m in filtered:
+                yield m
+
+        async def download_media(self, msg, file: str, **_kw) -> str:
+            Path(file).write_bytes(b"portal.monitored.example:alice@monitored.example:ValidPass123\n")
+            clock[0] += 120.0  # Exceed 1-minute budget during batch 1 download
+            return file
+
+        async def disconnect(self) -> None:
+            pass
+
+    def _fake_extract(cls, archive: Path, password, *_a, **_kw):
+        seen_passwords.append(password)
+        archive.unlink(missing_ok=True)
+        return []
+
+    monkeypatch.setattr(TelegramChannelCollector, "_SCAN_BATCH_SIZE", 3)
+    monkeypatch.setattr(TelegramChannelCollector, "extract_and_scan", classmethod(_fake_extract))
+    monkeypatch.setattr("app.collectors.telegram_channel.time.monotonic", lambda: clock[0])
+
+    settings = _deployment_settings(tmp_path)
+    Path(f"{settings.tg_session_path}.session").write_bytes(b"s")
+    collector = TelegramChannelCollector(lambda *_: _PagedClient(), settings)
+    result = await collector.collect(
+        {"api_id": 123, "api_hash": "fixture", "lookback_days": 7, "max_run_minutes": 1},
+        {},
+        scope=DEFAULT_SCOPE,
+    )
+    # Batch 1 fetched 3 + 2 overlap = 5 headers; budget expired before batch 2 was ever requested.
+    assert len(fetch_calls) == 1
+    assert fetch_calls[0] == (0, 5)
+    assert result.metrics["downloaded"] == 1
+    assert result.metrics["budget_reached"] is True
+    # Neighbor password from msg 105 (across batch boundary) reached msg 106.
+    assert seen_passwords and "BoundaryPw99" in str(seen_passwords[0])
+
+
+async def test_telegram_lookback_days_limits_history(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    now = datetime.now(UTC)
+    msgs = [
+        SimpleNamespace(
+            id=202,
+            date=now - timedelta(days=1),
+            message="",
+            document=SimpleNamespace(size=64, attributes=[SimpleNamespace(file_name="recent.txt")]),
+            entities=[],
+        ),
+        SimpleNamespace(
+            id=201,
+            date=now - timedelta(days=5),
+            message="",
+            document=SimpleNamespace(size=64, attributes=[SimpleNamespace(file_name="too_old.txt")]),
+            entities=[],
+        ),
+    ]
+
+    class _SimpleClient:
+        async def connect(self) -> None:
+            pass
+
+        async def is_user_authorized(self) -> bool:
+            return True
+
+        async def get_entity(self, target):
+            return SimpleNamespace(id=888, username="lookback_ch")
+
+        async def iter_messages(self, entity, *, offset_date=None, offset_id: int = 0, limit: int | None = None):
+            for m in msgs:
+                if offset_id == 0 or m.id < offset_id:
+                    yield m
+
+        async def disconnect(self) -> None:
+            pass
+
+    settings = _deployment_settings(tmp_path)
+    Path(f"{settings.tg_session_path}.session").write_bytes(b"s")
+    collector = TelegramChannelCollector(lambda *_: _SimpleClient(), settings)
+    result = await collector.collect(
+        {"api_id": 123, "api_hash": "fixture", "lookback_days": 3},
+        {},
+        dry_run=True,
+        scope=DEFAULT_SCOPE,
+    )
+    assert result.metrics["candidates"] == 1
+
+
+
 
