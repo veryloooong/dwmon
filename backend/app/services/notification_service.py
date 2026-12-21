@@ -7,7 +7,7 @@ from app.repositories.protocols import NotificationRepository
 
 
 class NotificationService:
-    """Create and manage in-app UI notifications for P1 candidates and pipeline failures."""
+    """Create and manage in-app UI notifications for new company accounts and pipeline failures."""
 
     def __init__(self, session: AsyncSession, repo: NotificationRepository) -> None:
         self._session = session

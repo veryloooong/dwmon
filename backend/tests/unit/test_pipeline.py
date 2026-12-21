@@ -183,10 +183,10 @@ async def test_pipeline_runner_4_stages_exclusions_hibp_and_siem_output(db_sessi
     assert len(fake_redis.events) == 2
     assert "Password123!" not in str(fake_redis.events)
 
-    # Notification created for P1 candidate
+    # Notification created for new company account
     notifs, total_n = await SqlAlchemyNotificationRepository(db_session).list_notifications(uuid4(), unread_only=True)
     assert total_n == 1
-    assert "p1" in notifs[0][0].title.lower()
+    assert notifs[0][0].title == "New account: alice@monitored.example"
 
     # A fetch exception should leave a failed run with an error summary.
     src_fail = Source(name="failing", kind="fake_fail", enabled=True, config={}, checkpoint={})
@@ -453,7 +453,7 @@ async def test_pipeline_isolates_webhook_output_failure_and_preserves_findings_a
     assert stages["ingest"].status == StageStatus.SUCCEEDED.value
     assert stages["output"].status == StageStatus.FAILED.value
 
-    # Finding, checkpoint, Redis stream event, and P1 alert must all survive the webhook failure.
+    # Finding, checkpoint, Redis stream event, and new-account alert must all survive the webhook failure.
     stored_findings = await SqlAlchemyFindingRepository(db_session).list_all_active()
     assert len(stored_findings) == 1
     assert stored_findings[0].username == "p1user@monitored.example"
@@ -462,7 +462,7 @@ async def test_pipeline_isolates_webhook_output_failure_and_preserves_findings_a
     assert len(fake_redis.events) >= 1
     notifs, total_n = await SqlAlchemyNotificationRepository(db_session).list_notifications(uuid4(), unread_only=True)
     assert total_n >= 2
-    assert any("p1" in n.title.lower() for n, _ in notifs)
+    assert any(n.title == "New account: p1user@monitored.example" for n, _ in notifs)
     assert any("output failed" in n.title.lower() for n, _ in notifs)
 
 
@@ -1505,5 +1505,148 @@ async def test_worker_startup_reaps_stale_runs_without_live_lease(tmp_path: Path
     await worker_tasks.shutdown(ctx)
     assert reap_called == [0]
     await engine.dispose()
+
+
+async def test_pipeline_notifies_for_new_company_accounts_only_once_and_skips_p1_dupes(
+    db_session, tmp_path: Path
+) -> None:
+    src = Source(name="acct-notif-src", kind="fake_test", enabled=True, config={}, checkpoint={})
+    await SqlAlchemySourceRepository(db_session).create(src)
+    scope_repo = SqlAlchemyScopeRepository(db_session)
+    rule = await scope_repo.get_or_create_default()
+    rule.company_domains = ["monitored.example"]
+    rule.exclusion_patterns = []
+    rule.output_settings = {"redis_stream_enabled": False, "webhooks": []}
+    await db_session.commit()
+
+    class _NoopHibp:
+        async def lookup_password(self, source_id, password: str):
+            return None
+
+    run1_obs = [
+        # New company_email (P2 on external site) -> should notify "New account:"
+        RawObservation(
+            domain="forum.example",
+            username="bob@monitored.example",
+            password="ReusedPassword99!",
+            source_label="Telegram: channel drop",
+        ),
+        # New company_local (info / no password) -> should notify "New account:"
+        RawObservation(
+            domain="portal.monitored.example",
+            username="jdoe_local",
+            password="",
+            source_label="Telegram: channel drop",
+        ),
+        # New tenant_variant (P2) -> should notify "New account:"
+        RawObservation(
+            domain="other.example",
+            username="carol@monitored.onmicrosoft.com",
+            password="TenantPassword88!",
+            source_label="Telegram: channel drop",
+        ),
+        # New company_email with BOTH a P2 and a P1 candidate in same run -> ONLY P1 alert, no duplicate "New account:"
+        RawObservation(
+            domain="forum.example",
+            username="alice@monitored.example",
+            password="SharedPassword77!",
+            source_label="Telegram: channel drop",
+        ),
+        RawObservation(
+            domain="sso.monitored.example",
+            username="alice@monitored.example",
+            password="SharedPassword77!",
+            source_label="Telegram: channel drop",
+        ),
+        # New third_party (non-company email on company host) -> must NOT notify
+        RawObservation(
+            domain="portal.monitored.example",
+            username="guest@gmail.com",
+            password="GuestPassword66!",
+            source_label="Telegram: channel drop",
+        ),
+        # New external_site -> must NOT notify
+        RawObservation(
+            domain="random.example",
+            username="outsider@external.example",
+            password="OuterPassword55!",
+            source_label="Telegram: channel drop",
+        ),
+    ]
+
+    col = _FakeCollector(run1_obs)
+    reg = CollectorRegistry()
+    reg.register(col)
+    cipher = FernetPasswordCipher(Fernet.generate_key().decode())
+    runner = PipelineRunner(
+        session=db_session,
+        registry=reg,
+        sources=SqlAlchemySourceRepository(db_session),
+        runs=SqlAlchemyRunRepository(db_session),
+        accounts=SqlAlchemyAccountRepository(db_session),
+        findings=SqlAlchemyFindingRepository(db_session),
+        scope_repo=scope_repo,
+        retention=ArtifactRetentionService(
+            db_session, SqlAlchemyArtifactRepository(db_session), tmp_path, cipher=cipher
+        ),
+        notifications=NotificationService(db_session, SqlAlchemyNotificationRepository(db_session)),
+        publisher=CompositePublisher(),
+        cipher=cipher,
+        hibp=_NoopHibp(),
+    )
+
+    # Dry run must not emit any notifications.
+    dry_run = await runner.run_source(src.id, trigger="manual", dry_run=True)
+    await db_session.commit()
+    assert dry_run.status == RunStatus.SUCCEEDED.value
+    dry_notifs, dry_total = await SqlAlchemyNotificationRepository(db_session).list_notifications(uuid4())
+    assert dry_total == 0
+
+    # Real run 1: expect 4 new-account info alerts (bob, jdoe_local, carol, alice) and zero P1 candidate alerts.
+    run1 = await runner.run_source(src.id, trigger="manual")
+    await db_session.commit()
+    assert run1.status == RunStatus.SUCCEEDED.value
+
+    notifs, total = await SqlAlchemyNotificationRepository(db_session).list_notifications(uuid4(), limit=50)
+    assert total == 4
+    by_title = {n.title: n for n, _ in notifs}
+    assert not any("p1 candidate" in t.lower() for t in by_title)
+    for uname in (
+        "alice@monitored.example",
+        "bob@monitored.example",
+        "jdoe_local",
+        "carol@monitored.onmicrosoft.com",
+    ):
+        n = by_title[f"New account: {uname}"]
+        assert n.level == "info"
+        assert n.run_id == run1.id
+        assert n.finding_id is not None
+        assert "Password" not in n.body
+    assert "p1_candidate" in by_title["New account: alice@monitored.example"].body
+    assert not any("guest@gmail.com" in t or "outsider@external.example" in t for t in by_title)
+
+    # Run 2: new P1 + P2 findings for already-existing company accounts must NOT fire any notification.
+    col._obs = [
+        RawObservation(
+            domain="other-forum.example",
+            username="bob@monitored.example",
+            password="AnotherPassword11!",
+            source_label="Telegram: channel drop",
+        ),
+        RawObservation(
+            domain="sso.monitored.example",
+            username="alice@monitored.example",
+            password="AnotherP1Password22!",
+            source_label="Telegram: channel drop",
+        ),
+    ]
+    run2 = await runner.run_source(src.id, trigger="manual")
+    await db_session.commit()
+    assert run2.status == RunStatus.SUCCEEDED.value
+    assert run2.metrics["new_rows"] == 2
+    assert run2.metrics["p1_candidates"] == 1
+    _, total_after = await SqlAlchemyNotificationRepository(db_session).list_notifications(uuid4(), limit=50)
+    assert total_after == 4
+
 
 

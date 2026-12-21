@@ -31,6 +31,7 @@ from app.domain.classifiers import (
     password_status,
 )
 from app.domain.enums import (
+    IdentityClass,
     PasswordStatus,
     RunStatus,
     Severity,
@@ -88,6 +89,12 @@ _SEVERITY_RANK = {
     Severity.P3.value: 2,
     Severity.INFO.value: 1,
 }
+
+_COMPANY_ACCOUNT_CLASSES = frozenset({
+    IdentityClass.COMPANY_EMAIL.value,
+    IdentityClass.COMPANY_LOCAL.value,
+    IdentityClass.TENANT_VARIANT.value,
+})
 
 
 def _process_observations(
@@ -423,6 +430,7 @@ class PipelineRunner:
         if publish_progress:
             await self._session.commit()
         created_findings: list[Finding] = []
+        new_company_accounts: dict[UUID, Finding] = {}
         dupes = 0
         p1_count = 0
         ingest_errors = 0
@@ -462,6 +470,7 @@ class PipelineRunner:
             try:
                 async with self._session.begin_nested():
                     acc = await self._accounts.get_by_username_lower(uname_lower)
+                    is_new_account = acc is None
                     if acc is None:
                         acc = Account(
                             username_lower=uname_lower,
@@ -522,6 +531,13 @@ class PipelineRunner:
                     await report("WARN", f"Ingest row failed ({norm_dom}): {err_detail}")
                 continue
             created_findings.append(finding)
+            if is_new_account and acc.identity_class in _COMPANY_ACCOUNT_CLASSES:
+                new_company_accounts[acc.id] = finding
+            elif acc.id in new_company_accounts and (
+                _SEVERITY_RANK.get(finding.severity, 0)
+                > _SEVERITY_RANK.get(new_company_accounts[acc.id].severity, 0)
+            ):
+                new_company_accounts[acc.id] = finding
             if sev == Severity.P1_CANDIDATE:
                 p1_count += 1
 
@@ -535,15 +551,14 @@ class PipelineRunner:
 
         publish_output = not dry_run and source.kind != SourceKind.MANUAL_UPLOAD.value
         if publish_output:
-            for f in created_findings:
-                if f.severity == Severity.P1_CANDIDATE.value:
-                    await self._notifications.notify(
-                        level="critical",
-                        title=f"New P1 candidate: {f.username}",
-                        body=f"Exposed plaintext on {f.domain} ({f.source_label})",
-                        run_id=run.id,
-                        finding_id=f.id,
-                    )
+            for f in new_company_accounts.values():
+                await self._notifications.notify(
+                    level="info",
+                    title=f"New account: {f.username}"[:255],
+                    body=f"First seen on {f.domain} ({f.source_label}, {f.severity})",
+                    run_id=run.id,
+                    finding_id=f.id,
+                )
 
         ingest_summary = (
             f"ingest failed ({ingest_errors} errors): {first_ingest_error}" if ingest_errors else None
