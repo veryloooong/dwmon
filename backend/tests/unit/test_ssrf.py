@@ -197,3 +197,37 @@ def test_fetch_policy_rejects_non_public_and_non_canonical_hosts(bad_host: str) 
 
     with pytest.raises(ValueError):
         FetchPolicy(pages={bad_host: ["/"]}, downloads={})
+
+
+def test_dwmon_debug_1_disables_ssrf_gate_and_rejects_other_truthy_forms(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.security import ssrf
+
+    monkeypatch.delenv("DWMON_DEBUG", raising=False)
+    with pytest.raises(ValueError, match="HTTPS"):
+        validate_outbound_url_syntax("http://example.com/hook", require_https=True)
+    with pytest.raises(ValueError):
+        validate_outbound_url_syntax("http://127.0.0.1:9000/hook", require_https=True)
+
+    for non_one in ("true", "True", "TRUE", "yes", "on", "0", ""):
+        monkeypatch.setenv("DWMON_DEBUG", non_one)
+        with pytest.raises(ValueError, match="HTTPS"):
+            validate_outbound_url_syntax("http://example.com/hook", require_https=True)
+        with pytest.raises(ValueError):
+            validate_outbound_url_syntax("http://127.0.0.1:9000/hook", require_https=False)
+
+    monkeypatch.setenv("DWMON_DEBUG", "1")
+    for url in (
+        "http://example.com/hook",
+        "https://example.com/hook",
+        "http://127.0.0.1:9000/hook",
+        "http://10.0.0.5:8080/hook",
+        "http://localhost:9000/hook",
+        "http://host.docker.internal:9000/hook",
+    ):
+        assert validate_outbound_url_syntax(url, require_https=True) == url
+
+    assert ssrf.resolve_pinned_host("127.0.0.1", 9000) == "127.0.0.1"
+    monkeypatch.setattr(ssrf, "_resolve_ips", lambda host, port: ["172.17.0.1"])
+    assert ssrf.resolve_pinned_host("host.docker.internal", 9000) == "172.17.0.1"
+
+

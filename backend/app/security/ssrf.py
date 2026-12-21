@@ -1,4 +1,5 @@
 import ipaddress
+import os
 import re
 import socket
 from typing import Any
@@ -40,10 +41,10 @@ def _normalize_host(raw_host: str | bytes) -> str:
     return host_str.strip().lower().rstrip(".")
 
 
-def _validate_host_literal(host: str) -> str | None:
+def _validate_host_literal(host: str, *, allow_non_public: bool = False) -> str | None:
     """Validate ASCII hostname/IP syntax and reject non-canonical or non-public IP literals.
 
-    Returns the canonical IP string if `host` is a valid public IP literal, else None for DNS names.
+    Returns the canonical IP string if `host` is a valid IP literal, else None for DNS names.
     """
     # Check IPv6 literal first.
     if ":" in host:
@@ -51,7 +52,7 @@ def _validate_host_literal(host: str) -> str | None:
             ip = ipaddress.IPv6Address(host)
         except ValueError as exc:
             raise ValueError(f"Invalid IPv6 outbound host {host!r}") from exc
-        if not _is_public_ip(str(ip)):
+        if not allow_non_public and not _is_public_ip(str(ip)):
             raise ValueError(f"Outbound URL IP {host!r} is not a public address")
         return str(ip)
 
@@ -67,10 +68,15 @@ def _validate_host_literal(host: str) -> str | None:
         canonical = socket.inet_ntoa(packed)
         if host != canonical:
             raise ValueError(f"Non-canonical IPv4 host {host!r} is not allowed")
-        if not _is_public_ip(canonical):
+        if not allow_non_public and not _is_public_ip(canonical):
             raise ValueError(f"Outbound URL IP {canonical!r} is not a public address")
         return canonical
     return None
+
+
+def is_debug_enabled() -> bool:
+    """Return True only when DWMON_DEBUG is set to the exact string '1'."""
+    return os.environ.get("DWMON_DEBUG") == "1"
 
 
 def validate_outbound_url_syntax(
@@ -83,9 +89,11 @@ def validate_outbound_url_syntax(
     if not isinstance(url, str) or not url.strip():
         raise ValueError("Outbound URL must be a non-empty string")
     parsed = urlsplit(url.strip())
-    allowed_schemes = {"https"} if require_https else {"http", "https"}
+    debug = is_debug_enabled()
+    enforce_https = require_https and not debug
+    allowed_schemes = {"https"} if enforce_https else {"http", "https"}
     if parsed.scheme.lower() not in allowed_schemes:
-        expected = "HTTPS" if require_https else "HTTP(S)"
+        expected = "HTTPS" if enforce_https else "HTTP(S)"
         raise ValueError(f"Outbound URL must use {expected}")
     if parsed.username or parsed.password:
         raise ValueError("Outbound URL must not contain embedded credentials")
@@ -98,11 +106,11 @@ def validate_outbound_url_syntax(
     host = _normalize_host(parsed.hostname or "")
     if not host:
         raise ValueError("Outbound URL must include a hostname")
-    if host in _BLOCKED_HOSTNAMES or any(host.endswith(suffix) for suffix in _BLOCKED_SUFFIXES):
+    if not debug and (host in _BLOCKED_HOSTNAMES or any(host.endswith(suffix) for suffix in _BLOCKED_SUFFIXES)):
         raise ValueError(f"Outbound URL host {host!r} is blocked")
     if allowed_hosts is not None and host not in {h.lower() for h in allowed_hosts}:
         raise ValueError(f"Outbound URL host {host!r} is not in the allowlist")
-    _validate_host_literal(host)
+    _validate_host_literal(host, allow_non_public=debug)
     return url.strip()
 
 
@@ -112,22 +120,23 @@ def resolve_pinned_host(
     *,
     allowed_hosts: set[str] | frozenset[str] | None = None,
 ) -> str:
-    """Resolve host once, verify every returned IP is public, and return a pinned IP."""
+    """Resolve host once, verify every returned IP is public (unless DWMON_DEBUG=1), and return a pinned IP."""
     host = _normalize_host(raw_host)
     if not host:
         raise ValueError("Outbound host must not be empty")
-    if host in _BLOCKED_HOSTNAMES or any(host.endswith(suffix) for suffix in _BLOCKED_SUFFIXES):
+    debug = is_debug_enabled()
+    if not debug and (host in _BLOCKED_HOSTNAMES or any(host.endswith(suffix) for suffix in _BLOCKED_SUFFIXES)):
         raise ValueError(f"Outbound URL host {host!r} is blocked")
     if allowed_hosts is not None and host not in {h.lower() for h in allowed_hosts}:
         raise ValueError(f"Outbound URL host {host!r} is not in the allowlist")
-    literal_ip = _validate_host_literal(host)
+    literal_ip = _validate_host_literal(host, allow_non_public=debug)
     if literal_ip is not None:
         return literal_ip
     try:
         addresses = _resolve_ips(host, port)
     except OSError as exc:
         raise ValueError(f"Unable to resolve outbound host {host!r}") from exc
-    if not addresses or any(not _is_public_ip(addr) for addr in addresses):
+    if not addresses or (not debug and any(not _is_public_ip(addr) for addr in addresses)):
         raise ValueError(f"Outbound URL host {host!r} resolves to a non-public address")
     return addresses[0]
 

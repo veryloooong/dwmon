@@ -30,6 +30,7 @@ class Settings(BaseSettings):
     worker_max_jobs: int = 1
     worker_lease_ttl_seconds: int = 120
     worker_lease_renew_seconds: float = 30.0
+    dwmon_debug: str = ""
 
     def resolved_encryption_key(self) -> str:
         key = self.dwmon_encryption_key.strip()
