@@ -13,7 +13,8 @@ from app.domain.enums import IdentityClass, PasswordStatus, Severity
 _logger = logging.getLogger(__name__)
 _BOUNDED_REGEX_FLAGS = regex.IGNORECASE | regex.VERSION0
 _MAX_BOUNDED_REGEX_LEN = 256
-_REGEX_CACHE: dict[tuple[int, str], Any] = {}
+_DEFAULT_REGEX_COMPILE = regex.compile
+_REGEX_CACHE: dict[str, Any] = {}
 _REGEX_CACHE_MAX = 512
 
 DEFAULT_COMPANY_DOMAINS: tuple[str, ...] = (
@@ -97,13 +98,14 @@ def password_sha256_prefix(password: str) -> str | None:
 
 def _compile_bounded(pattern: str) -> Any:
     compile_fn = regex.compile
-    cache_key = (id(compile_fn), pattern)
-    compiled = _REGEX_CACHE.get(cache_key)
+    if compile_fn is not _DEFAULT_REGEX_COMPILE:
+        return compile_fn(pattern, _BOUNDED_REGEX_FLAGS)
+    compiled = _REGEX_CACHE.get(pattern)
     if compiled is None:
         compiled = compile_fn(pattern, _BOUNDED_REGEX_FLAGS)
         if len(_REGEX_CACHE) >= _REGEX_CACHE_MAX:
             _REGEX_CACHE.clear()
-        _REGEX_CACHE[cache_key] = compiled
+        _REGEX_CACHE[pattern] = compiled
     return compiled
 
 

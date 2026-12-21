@@ -155,6 +155,7 @@ def test_exclusion_match_skips_legacy_duplicate_rules(monkeypatch: pytest.Monkey
 
     assert is_excluded_match("example.com", "alice", ("internal", "internal", "alice"))
     assert compiled_patterns == ["internal", "alice"]
+    assert "internal" not in classifiers._REGEX_CACHE
 
 
 def test_classify_severity() -> None:
