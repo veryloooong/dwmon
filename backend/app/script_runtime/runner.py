@@ -134,7 +134,7 @@ class HostRunner:
         if self.sandbox_socket is not None:
             return await self._discover_via_sandbox_socket(code, seen, broker)
         assert self.root is not None
-        with tempfile.TemporaryDirectory(dir=self.scratch) as directory:
+        with tempfile.TemporaryDirectory(dir=self.scratch) as directory, tempfile.TemporaryFile(dir=directory) as stderr_file:
             script = Path(directory) / "collector.py"
             script.write_text(code, encoding="utf-8")
             process = await asyncio.create_subprocess_exec(
@@ -142,7 +142,7 @@ class HostRunner:
                 "--cap-drop", "ALL", "--clearenv", "--ro-bind", str(self.root), "/",
                 "--dev", "/dev", "--tmpfs", "/tmp", "--ro-bind", str(script), "/collector.py",
                 "--chdir", "/tmp", "/usr/local/bin/python3", "-I", "-S", "-B", "/collector.py",
-                stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+                stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=stderr_file,
                 limit=CONTROL_LIMIT,
             )
             assert process.stdin is not None and process.stdout is not None
@@ -151,6 +151,10 @@ class HostRunner:
                 assert process.stdin is not None and process.stdout is not None
                 process.stdin.close()
                 if await process.stdout.read(1) or await process.wait() != 0:
+                    stderr_file.seek(0)
+                    tail = stderr_file.read(4096).decode("utf-8", errors="replace").strip()
+                    if tail:
+                        _logger.warning("Scripted collector stderr: %s", tail[-800:])
                     raise ValueError("Script terminated incorrectly")
 
             async with asyncio.timeout(min(60, broker.remaining_time())):

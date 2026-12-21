@@ -39,7 +39,7 @@ def safe_failure(exc: Exception, *, output: bool = False) -> str:
     if isinstance(exc, CollectorBusyError):
         return "collector runner is busy"
     if isinstance(exc, TelegramArchiveExtractionError):
-        return "Telegram archive extraction failed"
+        return f"Telegram archive extraction failed ({exc.detail})" if exc.detail else "Telegram archive extraction failed"
     if isinstance(exc, TelegramFloodWaitError):
         return f"Telegram rate limit (wait {exc.seconds}s)"
     if isinstance(exc, CollectorSessionError):

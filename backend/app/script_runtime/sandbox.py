@@ -6,6 +6,7 @@ Uses Python standard library only so the sandbox container requires zero third-p
 import argparse
 import asyncio
 import json
+import logging
 import os
 import signal
 import stat
@@ -14,6 +15,7 @@ import tempfile
 from contextlib import suppress
 from pathlib import Path
 
+_logger = logging.getLogger(__name__)
 SCRIPT_LIMIT = 512 * 1024
 CONTROL_LIMIT = 6 * 1024 * 1024
 MAX_TIMEOUT_SECONDS = 600.0
@@ -115,13 +117,13 @@ class SandboxServer:
                     raise ValueError("Invalid sandbox init frame")
                 timeout = float(raw_timeout)
 
-                with tempfile.TemporaryDirectory(dir=self.scratch) as directory:
+                with tempfile.TemporaryDirectory(dir=self.scratch) as directory, tempfile.TemporaryFile(dir=directory) as stderr_file:
                     script_path = Path(directory) / "collector.py"
                     script_path.write_text(code, encoding="utf-8")
                     spawn_kwargs: dict = {
                         "stdin": asyncio.subprocess.PIPE,
                         "stdout": asyncio.subprocess.PIPE,
-                        "stderr": asyncio.subprocess.DEVNULL,
+                        "stderr": stderr_file,
                         "cwd": directory,
                         "env": {},
                         "limit": CONTROL_LIMIT,
@@ -173,6 +175,11 @@ class SandboxServer:
                             with suppress(ProcessLookupError):
                                 process.kill()
                             await process.wait()
+                        if process.returncode not in (0, None):
+                            stderr_file.seek(0)
+                            tail = stderr_file.read(4096).decode("utf-8", errors="replace").strip()
+                            if tail:
+                                _logger.warning("Sandbox script stderr (rc=%s): %s", process.returncode, tail[-800:])
         except Exception:
             with suppress(OSError, TimeoutError):
                 async with asyncio.timeout(2):

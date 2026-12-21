@@ -1621,3 +1621,52 @@ async def test_parallel_download_raises_telegram_flood_wait_when_above_threshold
     assert fallback_called is False
 
 
+async def test_7z_extract_failure_tails_stderr_into_run_log_and_redacts_password_flag(tmp_path: Path) -> None:
+    from app.collectors.base import sanitize_stderr_tail
+    from app.collectors.telegram_channel import TelegramArchiveExtractionError, TelegramChannelCollector
+    from app.domain.run_logs import ProgressCode
+
+    # Password flags must never survive into stderr tails.
+    assert "-p***" in sanitize_stderr_tail("7z x -pSuperSecret99! archive.7z\nERROR: Wrong password")
+    assert "SuperSecret99!" not in sanitize_stderr_tail("7z x -pSuperSecret99! archive.7z\nERROR: Wrong password")
+
+    if shutil.which("7z") is not None:
+        bad_zip = tmp_path / "corrupt.zip"
+        bad_zip.write_bytes(b"not a real zip archive")
+        ext_dir = tmp_path / "out"
+        ext_dir.mkdir()
+        cmd = ["7z", "x", "-y", "-snl-", "-p", f"-o{ext_dir}", "--", str(bad_zip)]
+        with pytest.raises(TelegramArchiveExtractionError) as exc_info:
+            TelegramChannelCollector._run_7z_extract_bounded(
+                cmd, ext_dir, max_bytes=1024 * 1024, max_members=100
+            )
+        assert "7z rc=" in exc_info.value.detail
+        assert exc_info.value.detail != "7z rc=2"  # includes actual stderr text from 7z
+
+        logged: list[tuple[str, str]] = []
+
+        async def _capture(level: str, msg: str) -> None:
+            logged.append((level, msg))
+
+        scope = CollectionScope(DEFAULT_SCOPE.company_domains, (), on_progress=_capture)
+        await scope.report(ProgressCode.SKIP_EXTRACT_FAILED, item=5649, detail=exc_info.value.detail)
+        assert len(logged) == 1
+        assert logged[0][0] == "WARN"
+        assert "5649" in logged[0][1]
+        assert "7z rc=" in logged[0][1]
+
+
+def test_rg_failure_includes_stderr_tail(tmp_path: Path) -> None:
+    if shutil.which("rg") is None:
+        pytest.skip("rg not installed")
+    from app.collectors.base import scan_scope_lines
+
+    missing = tmp_path / "does-not-exist.txt"
+    with pytest.raises(RuntimeError) as exc_info:
+        list(scan_scope_lines(missing, DEFAULT_SCOPE))
+    msg = str(exc_info.value)
+    assert "rc=2" in msg
+    assert "No such file" in msg or "does-not-exist.txt" in msg
+
+
+

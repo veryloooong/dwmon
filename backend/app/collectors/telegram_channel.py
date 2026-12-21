@@ -10,7 +10,7 @@ from contextlib import AsyncExitStack, asynccontextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, TemporaryFile
 from typing import Any
 
 from telethon.errors import (
@@ -36,6 +36,8 @@ from app.collectors.base import (
     RawObservation,
     inspect_archive_limits,
     parse_ulp_line,
+    read_stderr_tail,
+    sanitize_stderr_tail,
     scan_scope_lines,
 )
 from app.config import Settings, get_settings
@@ -91,6 +93,10 @@ class TelegramSessionBusy(CollectorBusyError):
 
 class TelegramArchiveExtractionError(CollectorRuntimeError):
     """Telegram archive extraction failed before the file could be scanned."""
+
+    def __init__(self, message: str = "Telegram archive extraction failed", *, detail: str = "") -> None:
+        self.detail = detail
+        super().__init__(f"{message}: {detail}" if detail else message)
 
 
 class TelegramFloodWaitError(CollectorRuntimeError):
@@ -550,33 +556,40 @@ class TelegramChannelCollector:
         max_bytes: int,
         max_members: int,
     ) -> bool:
+        stderr_tail = ""
         if not hasattr(subprocess, "Popen"):
             completed = subprocess.run(cmd, capture_output=True, text=True, timeout=_ARCHIVE_EXTRACT_TIMEOUT_SECONDS)
             returncode = completed.returncode
+            if returncode not in (0, 1):
+                stderr_tail = sanitize_stderr_tail(completed.stderr)
         else:
             deadline = time.monotonic() + _ARCHIVE_EXTRACT_TIMEOUT_SECONDS
-            proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            try:
-                while (returncode := proc.poll()) is None:
-                    if time.monotonic() >= deadline:
-                        raise TimeoutError("Telegram archive extraction timed out")
-                    _, _, exceeded = cls._scan_extracted_tree(
-                        ext_dir, max_bytes=max_bytes, max_members=max_members, scrub=False
-                    )
-                    if exceeded:
+            with TemporaryFile(dir=ext_dir.parent) as stderr_file:
+                proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=stderr_file)
+                try:
+                    while (returncode := proc.poll()) is None:
+                        if time.monotonic() >= deadline:
+                            raise TimeoutError("Telegram archive extraction timed out")
+                        _, _, exceeded = cls._scan_extracted_tree(
+                            ext_dir, max_bytes=max_bytes, max_members=max_members, scrub=False
+                        )
+                        if exceeded:
+                            proc.kill()
+                            proc.wait()
+                            return False
+                        time.sleep(_ARCHIVE_WATCHDOG_POLL_SECONDS)
+                except BaseException:
+                    if proc.poll() is None:
                         proc.kill()
                         proc.wait()
-                        return False
-                    time.sleep(_ARCHIVE_WATCHDOG_POLL_SECONDS)
-            except BaseException:
-                if proc.poll() is None:
-                    proc.kill()
-                    proc.wait()
-                raise
+                    raise
+                if returncode not in (0, 1):
+                    stderr_tail = read_stderr_tail(stderr_file)
         if returncode == 1:
             logging.getLogger(__name__).warning("7z reported non-fatal warning (rc=1); scanning extracted files")
         elif returncode:
-            raise TelegramArchiveExtractionError("Telegram archive extraction failed")
+            detail = f"7z rc={returncode}: {stderr_tail}" if stderr_tail else f"7z rc={returncode}"
+            raise TelegramArchiveExtractionError("Telegram archive extraction failed", detail=detail)
         return True
 
     @classmethod
@@ -973,9 +986,10 @@ class TelegramChannelCollector:
                                 rg_pattern,
                                 scope=scope,
                             )
-                        except (TelegramArchiveExtractionError, TimeoutError, subprocess.TimeoutExpired, RuntimeError):
+                        except (TelegramArchiveExtractionError, TimeoutError, subprocess.TimeoutExpired, RuntimeError) as exc:
                             failed_extractions += 1
-                            await scope.report(ProgressCode.SKIP_EXTRACT_FAILED, item=item.msg_id)
+                            detail = exc.detail if isinstance(exc, TelegramArchiveExtractionError) else str(exc)
+                            await scope.report(ProgressCode.SKIP_EXTRACT_FAILED, item=item.msg_id, detail=detail)
                             if retain and original is not None:
                                 try:
                                     saved = await retain(original, item.msg_id, dest.suffix.lower())

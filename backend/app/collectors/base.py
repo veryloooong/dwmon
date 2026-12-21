@@ -1,5 +1,6 @@
 import re
 import subprocess
+import tempfile
 import threading
 import time
 from collections.abc import Awaitable, Callable, Iterator
@@ -10,6 +11,36 @@ from typing import Any, BinaryIO, Protocol
 
 from app.domain.classifiers import normalize_domain_and_url
 from app.domain.run_logs import ProgressCode
+
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+_SEVENZIP_PW_FLAG_RE = re.compile(r"-p\S+")
+_STDERR_TAIL_MAX_CHARS = 800
+_STDERR_READ_TAIL_BYTES = 16 * 1024
+
+
+def sanitize_stderr_tail(raw: bytes | str | None, *, max_chars: int = _STDERR_TAIL_MAX_CHARS) -> str:
+    """Return a clean, bounded tail of subprocess stderr safe for run logs."""
+    if not raw:
+        return ""
+    text = raw.decode("utf-8", errors="replace") if isinstance(raw, (bytes, bytearray)) else str(raw)
+    text = _ANSI_RE.sub("", text).replace("\r\n", "\n").replace("\r", "\n")
+    text = _SEVENZIP_PW_FLAG_RE.sub("-p***", text)
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    joined = " | ".join(lines)
+    if len(joined) > max_chars:
+        return "..." + joined[-(max_chars - 3) :]
+    return joined
+
+
+def read_stderr_tail(handle: BinaryIO, *, max_chars: int = _STDERR_TAIL_MAX_CHARS) -> str:
+    """Read the last bytes of a seekable stderr file handle and return a sanitized tail."""
+    try:
+        handle.seek(0, 2)
+        size = handle.tell()
+        handle.seek(max(0, size - _STDERR_READ_TAIL_BYTES))
+        return sanitize_stderr_tail(handle.read(), max_chars=max_chars)
+    except OSError:
+        return ""
 
 
 class CollectorSessionError(RuntimeError):
@@ -34,9 +65,21 @@ class CollectionScope:
         default=None, repr=False, compare=False
     )
 
-    async def report(self, code: ProgressCode, *, item: int = 0, size: int = 0, count: int = 0) -> None:
+    async def report(
+        self,
+        code: ProgressCode,
+        *,
+        item: int = 0,
+        size: int = 0,
+        count: int = 0,
+        detail: str | None = None,
+    ) -> None:
         if self.on_progress is not None:
-            await self.on_progress(*ProgressCode(code).format(item=item, size=size, count=count))
+            level, message = ProgressCode(code).format(item=item, size=size, count=count)
+            clean_detail = sanitize_stderr_tail(detail) if detail else ""
+            if clean_detail:
+                message = f"{message} ({clean_detail})"
+            await self.on_progress(level, message)
 
     async def save_checkpoint(self, checkpoint: dict[str, Any]) -> None:
         if self.on_checkpoint is not None:
@@ -200,7 +243,8 @@ def scan_scope_lines(
     full_cmd = [*command, "--", str(target)]
 
     def _stream() -> Iterator[str]:
-        proc = subprocess.Popen(full_cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        stderr_file = tempfile.SpooledTemporaryFile(max_size=65_536, mode="w+b")
+        proc = subprocess.Popen(full_cmd, stdout=subprocess.PIPE, stderr=stderr_file, text=True)
         timed_out = False
         finished = False
         deadline = time.monotonic() + timeout
@@ -221,16 +265,19 @@ def scan_scope_lines(
             remaining = max(0.0, deadline - time.monotonic())
             rc = proc.wait(timeout=remaining)
             finished = True
+            stderr_tail = read_stderr_tail(stderr_file) if rc not in (0, 1) else ""
         finally:
             timer.cancel()
             if proc.stdout is not None:
                 proc.stdout.close()
             if not finished:
                 proc.kill()
+            stderr_file.close()
         if timed_out:
             raise subprocess.TimeoutExpired(full_cmd, timeout)
         if rc not in (0, 1):
-            raise RuntimeError("ripgrep scope scan failed")
+            msg = f"ripgrep scope scan failed (rc={rc}): {stderr_tail}" if stderr_tail else f"ripgrep scope scan failed (rc={rc})"
+            raise RuntimeError(msg)
 
     return _stream()
 
