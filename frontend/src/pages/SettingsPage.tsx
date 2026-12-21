@@ -431,19 +431,20 @@ export function SettingsPage() {
             />
           </Group>
 
-          <Switch
-            label="Redis Streams SIEM event publishing"
-            checked={redisStreams}
-            onChange={(e) => setRedisStreams(e.currentTarget.checked)}
-            disabled={!isAdmin}
-          />
-
-          <Checkbox
-            label="Enable SIEM webhook"
-            checked={webhookEnabled}
-            onChange={(e) => setWebhookEnabled(e.currentTarget.checked)}
-            disabled={!isAdmin}
-          />
+          <Group gap="lg" wrap="wrap">
+            <Switch
+              label="Redis Streams SIEM event publishing"
+              checked={redisStreams}
+              onChange={(e) => setRedisStreams(e.currentTarget.checked)}
+              disabled={!isAdmin}
+            />
+            <Switch
+              label="Enable SIEM webhook"
+              checked={webhookEnabled}
+              onChange={(e) => setWebhookEnabled(e.currentTarget.checked)}
+              disabled={!isAdmin}
+            />
+          </Group>
 
           <Group grow>
             <TextInput
