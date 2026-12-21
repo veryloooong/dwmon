@@ -93,6 +93,14 @@ class TelegramArchiveExtractionError(CollectorRuntimeError):
     """Telegram archive extraction failed before the file could be scanned."""
 
 
+class TelegramFloodWaitError(CollectorRuntimeError):
+    """Telegram rate-limited the session and asked us to wait before retrying."""
+
+    def __init__(self, seconds: int) -> None:
+        self.seconds = max(0, int(seconds))
+        super().__init__(f"Telegram rate limit (wait {self.seconds}s)")
+
+
 class _TelegramSessionUnauthorized(CollectorSessionError):
     """The Telegram session needs to sign in again."""
 
@@ -987,6 +995,8 @@ class TelegramChannelCollector:
                     await scope.report(ProgressCode.SCANNED_MESSAGE, item=item.msg_id, count=len(msg_obs))
         except TimedOutError:
             raise TimeoutError("Telegram request timed out") from None
+        except FloodWaitError as exc:
+            raise TelegramFloodWaitError(int(getattr(exc, "seconds", 0) or 0)) from None
         finally:
             await _release_session()
 
@@ -1019,8 +1029,8 @@ class TelegramChannelCollector:
         )
 
     @staticmethod
-    async def _open_parallel_sender(client: Any, dc_id: int) -> Any:
-        if dc_id != client.session.dc_id:
+    async def _open_parallel_sender(client: Any, dc_id: int, *, auth_key: Any | None = None) -> Any:
+        if dc_id != client.session.dc_id and auth_key is None:
             return await client._create_exported_sender(dc_id)
         from telethon.network import MTProtoSender
         from telethon.tl.alltlobjects import LAYER
@@ -1028,7 +1038,7 @@ class TelegramChannelCollector:
         from telethon.tl.functions.help import GetConfigRequest
 
         dc = await client._get_dc(dc_id)
-        sender = MTProtoSender(client.session.auth_key, loggers=client._log)
+        sender = MTProtoSender(auth_key or client.session.auth_key, loggers=client._log)
         await sender.connect(
             client._connection(
                 dc.ip_address,
@@ -1092,9 +1102,13 @@ class TelegramChannelCollector:
         fd: int | None = None
         received = 0
         last_reported = 0
+        flood_threshold = int(getattr(client, "flood_sleep_threshold", 60) or 60)
         try:
-            for _ in range(worker_count):
-                senders.append(await cls._open_parallel_sender(client, int(dc_id)))
+            first_sender = await cls._open_parallel_sender(client, int(dc_id))
+            senders.append(first_sender)
+            shared_auth_key = getattr(first_sender, "auth_key", None)
+            for _ in range(worker_count - 1):
+                senders.append(await cls._open_parallel_sender(client, int(dc_id), auth_key=shared_auth_key))
             fd = os.open(str(dest), os.O_CREAT | os.O_TRUNC | os.O_WRONLY, 0o600)
 
             async def _worker(sender: Any) -> None:
@@ -1112,7 +1126,10 @@ class TelegramChannelCollector:
                                 )
                                 break
                             except FloodWaitError as exc:
-                                await asyncio.sleep(int(exc.seconds) + 1)
+                                wait_s = int(getattr(exc, "seconds", 0) or 0)
+                                if wait_s > flood_threshold:
+                                    raise TelegramFloodWaitError(wait_s) from None
+                                await asyncio.sleep(wait_s + 1)
                         chunk = getattr(result, "bytes", b"")
                         if not chunk:
                             raise RuntimeError("Empty chunk returned from Telegram")
@@ -1139,11 +1156,6 @@ class TelegramChannelCollector:
                 raise RuntimeError(f"Short parallel download: wrote={received} size={actual_size} expected={doc_size}")
             return True
         except Exception as exc:
-            logging.getLogger(__name__).warning(
-                "Parallel Telegram download failed for msg=%s (%s); falling back to sequential",
-                msg.id,
-                type(exc).__name__,
-            )
             for task in tasks:
                 if not task.done():
                     task.cancel()
@@ -1154,6 +1166,22 @@ class TelegramChannelCollector:
                 os.close(fd)
                 fd = None
             dest.unlink(missing_ok=True)
+            if isinstance(exc, TelegramFloodWaitError):
+                raise
+            if isinstance(exc, FloodWaitError):
+                wait_s = int(getattr(exc, "seconds", 0) or 0)
+                if wait_s > flood_threshold:
+                    raise TelegramFloodWaitError(wait_s) from None
+            detail = (
+                f"{type(exc).__name__} {int(getattr(exc, 'seconds', 0) or 0)}s"
+                if isinstance(exc, FloodWaitError)
+                else type(exc).__name__
+            )
+            logging.getLogger(__name__).warning(
+                "Parallel Telegram download failed for msg=%s (%s); falling back to sequential",
+                msg.id,
+                detail,
+            )
             return False
         finally:
             for task in tasks:

@@ -1514,3 +1514,110 @@ async def test_telegram_ripgrep_failures_are_isolated_per_message(tmp_path, monk
     assert 102 in result.updated_checkpoint["seen"]
     assert 101 not in result.updated_checkpoint["seen"]
 
+
+def test_safe_failure_reports_telegram_flood_wait_seconds() -> None:
+    from app.collectors.telegram_channel import TelegramFloodWaitError
+    from app.services.run_log_failures import safe_failure
+
+    assert safe_failure(TelegramFloodWaitError(1842)) == "Telegram rate limit (wait 1842s)"
+
+
+async def test_parallel_download_exports_auth_once_for_cross_dc(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    from app.collectors.telegram_channel import TelegramChannelCollector
+
+    payload = b"A" * (2 * 1024 * 1024 + 123)
+    chunk_size = 512 * 1024
+    exported_calls: list[int] = []
+    reused_keys: list[object] = []
+
+    class _FakeSender:
+        def __init__(self, auth_key: object) -> None:
+            self.auth_key = auth_key
+            self.disconnected = False
+
+        async def send(self, req: Any) -> Any:
+            offset = int(req.offset)
+            limit = int(req.limit)
+            return SimpleNamespace(bytes=payload[offset : offset + limit])
+
+        async def disconnect(self) -> None:
+            self.disconnected = True
+
+    class _FakeClient:
+        session = SimpleNamespace(dc_id=1, auth_key=object())
+        flood_sleep_threshold = 60
+
+        async def _create_exported_sender(self, dc_id: int) -> _FakeSender:
+            exported_calls.append(dc_id)
+            return _FakeSender(auth_key="exported-dc5-key")
+
+    real_open = TelegramChannelCollector._open_parallel_sender
+
+    async def _recording_open(client: Any, dc_id: int, *, auth_key: Any | None = None) -> _FakeSender:
+        if auth_key is not None:
+            reused_keys.append(auth_key)
+            return _FakeSender(auth_key=auth_key)
+        return await real_open(client, dc_id)
+
+    monkeypatch.setattr(TelegramChannelCollector, "_open_parallel_sender", staticmethod(_recording_open))
+
+    msg = SimpleNamespace(
+        id=5649,
+        document=SimpleNamespace(
+            size=len(payload),
+            dc_id=5,
+            id=999,
+            access_hash=12345,
+            file_reference=b"ref",
+        ),
+    )
+    dest = tmp_path / "dl.bin"
+    ok = await TelegramChannelCollector._download_parallel(
+        _FakeClient(), msg, dest, DEFAULT_SCOPE, connections=4, chunk_size=chunk_size
+    )
+    assert ok is True
+    assert dest.read_bytes() == payload
+    assert exported_calls == [5]
+    assert reused_keys == ["exported-dc5-key", "exported-dc5-key", "exported-dc5-key"]
+
+
+async def test_parallel_download_raises_telegram_flood_wait_when_above_threshold(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    from telethon.errors import FloodWaitError
+
+    from app.collectors.telegram_channel import TelegramChannelCollector, TelegramFloodWaitError
+
+    fallback_called = False
+
+    class _FloodedClient:
+        session = SimpleNamespace(dc_id=1, auth_key=object())
+        flood_sleep_threshold = 60
+
+        async def _create_exported_sender(self, dc_id: int):
+            exc = FloodWaitError(request=None, capture=1800)
+            raise exc
+
+        async def download_media(self, *args, **kwargs):
+            nonlocal fallback_called
+            fallback_called = True
+
+    msg = SimpleNamespace(
+        id=5649,
+        document=SimpleNamespace(
+            size=3 * 1024 * 1024,
+            dc_id=5,
+            id=999,
+            access_hash=12345,
+            file_reference=b"ref",
+        ),
+    )
+    dest = tmp_path / "dl.bin"
+    with pytest.raises(TelegramFloodWaitError) as exc_info:
+        await TelegramChannelCollector._download(_FloodedClient(), msg, dest, DEFAULT_SCOPE, connections=4)
+    assert exc_info.value.seconds == 1800
+    assert fallback_called is False
+
+

@@ -7,6 +7,7 @@ from app.collectors.base import CollectorBusyError, CollectorRuntimeError, Colle
 from app.collectors.telegram_channel import (
     TelegramArchiveExtractionError,
     TelegramChannelUnavailable,
+    TelegramFloodWaitError,
     TelegramSessionBusy,
 )
 from app.services.collector_scripts import UnapprovedScriptError
@@ -39,6 +40,8 @@ def safe_failure(exc: Exception, *, output: bool = False) -> str:
         return "collector runner is busy"
     if isinstance(exc, TelegramArchiveExtractionError):
         return "Telegram archive extraction failed"
+    if isinstance(exc, TelegramFloodWaitError):
+        return f"Telegram rate limit (wait {exc.seconds}s)"
     if isinstance(exc, CollectorSessionError):
         return "collector session unavailable"
     if isinstance(exc, CollectorRuntimeError):
