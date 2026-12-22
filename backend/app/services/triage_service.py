@@ -79,6 +79,9 @@ class TriageService:
             finding.admin_notes = admin_notes
 
         if diff:
+            if "severity" in diff:
+                await self._session.flush()
+                await self._sync_account_stats(finding.account_id)
             action = "finding.edit_notes" if list(diff.keys()) == ["admin_notes"] else "finding.update_status"
             await self._audit.add(
                 AuditEvent(

@@ -1649,4 +1649,70 @@ async def test_pipeline_notifies_for_new_company_accounts_only_once_and_skips_p1
     assert total_after == 4
 
 
+async def test_pipeline_promotes_account_identity_class_on_higher_ranked_finding(db_session, tmp_path: Path) -> None:
+    from app.domain.enums import IdentityClass
+
+    src = Source(
+        name="id-promo-source",
+        kind="fake_test",
+        enabled=True,
+        config={},
+        checkpoint={},
+    )
+    await SqlAlchemySourceRepository(db_session).create(src)
+    scope_repo = SqlAlchemyScopeRepository(db_session)
+    rule = await scope_repo.get_or_create_default()
+    rule.company_domains = ["monitored.example"]
+    await scope_repo.save(rule)
+
+    col = _FakeCollector([
+        RawObservation(
+            domain="external-site.example",
+            username="jdoe_promo",
+            password="ExternalPassword1!",
+            source_label="Telegram: channel drop",
+        ),
+        RawObservation(
+            domain="portal.monitored.example",
+            username="jdoe_promo",
+            password="CompanyPassword2!",
+            source_label="Telegram: channel drop",
+        ),
+    ])
+    reg = CollectorRegistry()
+    reg.register(col)
+
+    class _NoopHibp:
+        async def lookup_password(self, _password: str) -> int | None:
+            return None
+
+    runner = PipelineRunner(
+        session=db_session,
+        registry=reg,
+        sources=SqlAlchemySourceRepository(db_session),
+        runs=SqlAlchemyRunRepository(db_session),
+        accounts=SqlAlchemyAccountRepository(db_session),
+        findings=SqlAlchemyFindingRepository(db_session),
+        scope_repo=scope_repo,
+        retention=ArtifactRetentionService(
+            db_session, SqlAlchemyArtifactRepository(db_session), tmp_path,
+            cipher=FernetPasswordCipher(Fernet.generate_key().decode()),
+        ),
+        notifications=NotificationService(db_session, SqlAlchemyNotificationRepository(db_session)),
+        publisher=CompositePublisher(redis_publisher=None, webhook_publisher=None),
+        cipher=FernetPasswordCipher(Fernet.generate_key().decode()),
+        hibp=_NoopHibp(),
+    )
+
+    run = await runner.run_source(src.id, trigger="manual")
+    await db_session.commit()
+    assert run.status == RunStatus.SUCCEEDED.value
+
+    acc = await SqlAlchemyAccountRepository(db_session).get_by_username_lower("jdoe_promo")
+    assert acc is not None
+    assert acc.identity_class == IdentityClass.COMPANY_LOCAL.value
+    assert acc.finding_count == 2
+
+
+
 

@@ -897,6 +897,35 @@ async def test_plaintext_exports_require_reveal_scope_while_redacted_allows_expo
     assert (await api_client.get("/api/v1/exports/xlsx", headers=both_h)).status_code == 200
     assert (await api_client.get("/api/v1/exports/xlsx-redacted", headers=both_h)).status_code == 200
 
+    # admin-scoped and findings:read-scoped API keys and read_only users can download redacted XLSX,
+    # while plaintext CSV/XLSX remain restricted to admin or exports:read+findings:reveal.
+    admin_key = await api_client.post(
+        "/api/v1/auth/api-keys",
+        headers=admin_h,
+        json={"name": "admin-scope-key", "scopes": ["admin"]},
+    )
+    assert admin_key.status_code == 201
+    admin_key_h = {"Authorization": f"Bearer {admin_key.json()['api_key']}"}
+    assert (await api_client.get("/api/v1/exports/xlsx-redacted", headers=admin_key_h)).status_code == 200
+    assert (await api_client.get("/api/v1/exports/csv", headers=admin_key_h)).status_code == 200
+    assert (await api_client.get("/api/v1/exports/xlsx", headers=admin_key_h)).status_code == 200
+
+    findings_key = await api_client.post(
+        "/api/v1/auth/api-keys",
+        headers=admin_h,
+        json={"name": "findings-read-key", "scopes": ["findings:read"]},
+    )
+    assert findings_key.status_code == 201
+    findings_key_h = {"Authorization": f"Bearer {findings_key.json()['api_key']}"}
+    assert (await api_client.get("/api/v1/exports/xlsx-redacted", headers=findings_key_h)).status_code == 200
+    assert (await api_client.get("/api/v1/exports/csv", headers=findings_key_h)).status_code == 403
+    assert (await api_client.get("/api/v1/exports/xlsx", headers=findings_key_h)).status_code == 403
+
+    viewer_h = await login_as("viewer")
+    assert (await api_client.get("/api/v1/exports/xlsx-redacted", headers=viewer_h)).status_code == 200
+    assert (await api_client.get("/api/v1/exports/csv", headers=viewer_h)).status_code == 403
+    assert (await api_client.get("/api/v1/exports/xlsx", headers=viewer_h)).status_code == 403
+
 
 async def test_login_runs_password_hash_verification_for_unknown_and_inactive_users(
     api_app, api_client, monkeypatch,

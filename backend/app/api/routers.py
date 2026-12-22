@@ -785,7 +785,9 @@ async def export_xlsx_full(
 @router.get("/exports/xlsx-redacted")
 async def export_xlsx_redacted(
     request: Request,
-    user: User = Depends(require_roles(Role.ADMIN, Role.ANALYST, scope="exports:read")),
+    user: User = Depends(
+        require_roles(Role.ADMIN, Role.ANALYST, Role.READ_ONLY, scope=("exports:read", "findings:read", "admin"))
+    ),
     session: AsyncSession = Depends(get_session),
     cipher: FernetPasswordCipher = Depends(get_cipher),
 ) -> Response:

@@ -17,7 +17,7 @@ from app.domain.classifiers import (
     password_sha256_prefix,
     password_status,
 )
-from app.domain.enums import Severity, VerificationStatus
+from app.domain.enums import IdentityClass, Severity, VerificationStatus
 from app.domain.legacy_parser import LegacyNoteParser
 from app.repositories.protocols import AccountRepository, FindingRepository, ScopeRepository
 from app.security.crypto import PasswordCipher
@@ -28,6 +28,14 @@ _SEVERITY_RANK = {
     Severity.P2.value: 3,
     Severity.P3.value: 2,
     Severity.INFO.value: 1,
+}
+
+_IDENTITY_RANK = {
+    IdentityClass.COMPANY_EMAIL.value: 5,
+    IdentityClass.COMPANY_LOCAL.value: 4,
+    IdentityClass.TENANT_VARIANT.value: 3,
+    IdentityClass.THIRD_PARTY.value: 2,
+    IdentityClass.EXTERNAL_SITE.value: 1,
 }
 
 
@@ -155,6 +163,8 @@ class MigrationService:
             acc.finding_count += 1
             if _SEVERITY_RANK.get(sev.value, 0) > _SEVERITY_RANK.get(acc.highest_severity, 0):
                 acc.highest_severity = sev.value
+            if _IDENTITY_RANK.get(ic.value, 0) > _IDENTITY_RANK.get(acc.identity_class, 0):
+                acc.identity_class = ic.value
 
             finding = Finding(
                 dedupe_key=dedupe_key,

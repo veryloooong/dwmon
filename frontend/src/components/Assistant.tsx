@@ -158,7 +158,7 @@ function Chat({ admin, close }: { admin: boolean; close: () => void }) {
     if (log.current) log.current.scrollTop = log.current.scrollHeight
   }, [history])
 
-  async function run(action: (signal: AbortSignal) => Promise<void>) {
+  async function run(action: (signal: AbortSignal) => Promise<void>, onError?: () => void) {
     const controller = new AbortController()
     active.current = controller
     setBusy(true)
@@ -167,6 +167,7 @@ function Chat({ admin, close }: { admin: boolean; close: () => void }) {
     try {
       await action(controller.signal)
     } catch (err) {
+      onError?.()
       setError(err instanceof Error ? err.message : "Request failed")
     } finally {
       setBusy(false)
@@ -176,12 +177,28 @@ function Chat({ admin, close }: { admin: boolean; close: () => void }) {
   function send() {
     const question = message.trim()
     if (!question || busy) return
+    let receivedDelta = false
     setMessage("")
     setDraft(undefined)
     setHistory(rows => [...rows.slice(-49), { message: question, reply: "" }])
-    void run(signal => streamChat(question, signal, text => {
-      setHistory(rows => rows.map((row, i) => i === rows.length - 1 ? { ...row, reply: row.reply + text } : row))
-    }, setDraft))
+    void run(
+      signal => streamChat(question, signal, text => {
+        receivedDelta = true
+        setHistory(rows => rows.map((row, i) => i === rows.length - 1 ? { ...row, reply: row.reply + text } : row))
+      }, setDraft),
+      () => {
+        if (!receivedDelta) {
+          setHistory(rows => {
+            const last = rows[rows.length - 1]
+            if (last && last.message === question && last.reply === "") {
+              return rows.slice(0, -1)
+            }
+            return rows
+          })
+          setMessage(prev => prev || question)
+        }
+      },
+    )
   }
 
   return <Stack gap="sm">

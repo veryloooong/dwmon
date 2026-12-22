@@ -83,6 +83,7 @@ export function FindingDrawer({
   const [deleteReason, setDeleteReason] = useState("")
   const [saving, setSaving] = useState(false)
   const [triageMessage, setTriageMessage] = useState<string | null>(null)
+  const [triageError, setTriageError] = useState<string | null>(null)
 
   const activeIdRef = useRef(finding.id)
   const requestSeqRef = useRef(0)
@@ -104,14 +105,18 @@ export function FindingDrawer({
     setRevealing(false)
     setRevealError(null)
     setCopied(false)
-    setSeverity(finding.severity ?? "p2")
-    setVerificationStatus(finding.verification_status ?? "unverified")
-    setAdminNotes(finding.admin_notes ?? "")
     setDeleteReason("")
     setTriageMessage(null)
+    setTriageError(null)
     return () => {
       clearTimer()
     }
+  }, [finding.id])
+
+  useEffect(() => {
+    setSeverity(finding.severity ?? "p2")
+    setVerificationStatus(finding.verification_status ?? "unverified")
+    setAdminNotes(finding.admin_notes ?? "")
   }, [finding.id, finding.severity, finding.verification_status, finding.admin_notes])
 
   const isRevealed = revealedForId === finding.id && revealedText !== null
@@ -166,6 +171,7 @@ export function FindingDrawer({
     if (!onUpdate || !canTriage) return
     setSaving(true)
     setTriageMessage(null)
+    setTriageError(null)
     try {
       await onUpdate(finding.id, {
         severity,
@@ -173,6 +179,8 @@ export function FindingDrawer({
         admin_notes: adminNotes.trim() ? adminNotes.trim() : null,
       })
       setTriageMessage("Saved")
+    } catch (err) {
+      setTriageError(err instanceof Error ? err.message : "Failed to save changes")
     } finally {
       setSaving(false)
     }
@@ -181,9 +189,13 @@ export function FindingDrawer({
   const handleDelete = async () => {
     if (!onDelete || !canTriage || !deleteReason.trim()) return
     setSaving(true)
+    setTriageMessage(null)
+    setTriageError(null)
     try {
       await onDelete(finding.id, deleteReason.trim())
       onClose()
+    } catch (err) {
+      setTriageError(err instanceof Error ? err.message : "Failed to delete finding")
     } finally {
       setSaving(false)
     }
@@ -192,9 +204,13 @@ export function FindingDrawer({
   const handleRestore = async () => {
     if (!onRestore || !canTriage) return
     setSaving(true)
+    setTriageMessage(null)
+    setTriageError(null)
     try {
       await onRestore(finding.id)
       setTriageMessage("Restored")
+    } catch (err) {
+      setTriageError(err instanceof Error ? err.message : "Failed to restore finding")
     } finally {
       setSaving(false)
     }
@@ -399,6 +415,11 @@ export function FindingDrawer({
                 </span>
               )}
             </div>
+            {triageError && (
+              <div role="alert" style={{ fontSize: 12, color: "var(--dw-danger)" }}>
+                {triageError}
+              </div>
+            )}
 
             {!finding.deleted_at ? (
               <div style={{ display: "flex", gap: 8, marginTop: 6, borderTop: "1px solid var(--dw-border)", paddingTop: 10 }}>

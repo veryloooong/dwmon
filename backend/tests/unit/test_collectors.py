@@ -101,6 +101,39 @@ async def test_web_bs4_collector_parses_cards_and_skips_vip() -> None:
     assert datetime.strptime(res.updated_checkpoint["last_run"], "%Y-%m-%d %H:%M:%S")
 
 
+async def test_web_bs4_collector_seen_ids_evicts_oldest_in_order() -> None:
+    html = """
+    <html><body>
+      <div class="file-item" data-file-id="newest">
+        <a class="view-file-btn">Newest Dump</a>
+        <pre class="lines">https://identity.monitored.example/adfs/ls:alice@monitored.example:StrongPass99</pre>
+      </div>
+    </body></html>
+    """
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, text=html)
+
+    prior = [f"id-{i}" for i in range(2000)]
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    collector = WebBs4Collector(client=client)
+    res = await collector.collect(
+        config={
+            "base_url": "https://example.invalid/",
+            "pagination": {"param": "page", "max_pages": 1},
+            "item_selector": "div.file-item[data-file-id]",
+            "fields": {"id": "@data-file-id", "title": ".view-file-btn", "lines": "pre.lines"},
+            "source_label": "WebBS4: example",
+        },
+        checkpoint={"seen_ids": prior},
+        scope=DEFAULT_SCOPE,
+    )
+    await client.aclose()
+
+    assert res.updated_checkpoint is not None
+    assert res.updated_checkpoint["seen_ids"] == [*prior[1:], "newest"]
+
+
 def test_manual_upload_oathnet_html_parser() -> None:
     html = """
     <html><body>

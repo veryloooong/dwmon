@@ -225,7 +225,15 @@ export function UsersPage() {
         </table>
       </div>
 
-      <Modal opened={createOpen} onClose={() => setCreateOpen(false)} title="New user" size="sm">
+      <Modal
+        opened={createOpen}
+        onClose={() => {
+          setErrorMsg(null)
+          setCreateOpen(false)
+        }}
+        title="New user"
+        size="sm"
+      >
         <Stack gap="sm">
           <TextInput
             label="Username"
@@ -251,7 +259,13 @@ export function UsersPage() {
             </Text>
           )}
           <Group justify="flex-end">
-            <Button variant="default" onClick={() => setCreateOpen(false)}>
+            <Button
+              variant="default"
+              onClick={() => {
+                setErrorMsg(null)
+                setCreateOpen(false)
+              }}
+            >
               Cancel
             </Button>
             <Button
@@ -268,7 +282,10 @@ export function UsersPage() {
 
       <Modal
         opened={Boolean(resetTarget)}
-        onClose={() => setResetTarget(null)}
+        onClose={() => {
+          setErrorMsg(null)
+          setResetTarget(null)
+        }}
         title={resetTarget ? `Reset password: ${resetTarget.username}` : "Reset password"}
         size="sm"
       >
@@ -285,7 +302,13 @@ export function UsersPage() {
             </Text>
           )}
           <Group justify="flex-end">
-            <Button variant="default" onClick={() => setResetTarget(null)}>
+            <Button
+              variant="default"
+              onClick={() => {
+                setErrorMsg(null)
+                setResetTarget(null)
+              }}
+            >
               Cancel
             </Button>
             <Button

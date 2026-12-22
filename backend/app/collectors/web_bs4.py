@@ -63,10 +63,10 @@ class WebBs4Collector:
         source_label = str(config.get("source_label") or f"WebBS4: {base_url}")
         headers = dict(config.get("headers") or {})
 
-        seen_ids = set(checkpoint.get("seen_ids") or [])
+        new_seen = list(dict.fromkeys(checkpoint.get("seen_ids") or []))
+        seen_ids = set(new_seen)
         observations: list[RawObservation] = []
         logs: list[str] = []
-        new_seen = list(seen_ids)
 
         for page_num in range(1, max_pages + 1):
             await scope.report(ProgressCode.FETCH_PAGE, item=page_num)

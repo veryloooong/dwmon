@@ -90,6 +90,7 @@ export function SettingsPage() {
   const [keyCopied, setKeyCopied] = useState(false)
   const [keySaving, setKeySaving] = useState(false)
   const [deletingKeyId, setDeletingKeyId] = useState<string | null>(null)
+  const [keyError, setKeyError] = useState<string | null>(null)
   const [keyStatus, setKeyStatus] = useState<string | null>(null)
 
   // Scripted collector cookie state
@@ -177,7 +178,12 @@ export function SettingsPage() {
     setStatusMsg(null)
     try {
       const res = await apiFetch<{ updated_findings: number }>("/settings/reclassify", { method: "POST" })
+      await queryClient.invalidateQueries({ queryKey: ["findings"] })
+      await queryClient.invalidateQueries({ queryKey: ["accounts"] })
+      await queryClient.invalidateQueries({ queryKey: ["overview"] })
       setStatusMsg(`Reclassified ${res.updated_findings} findings`)
+    } catch (err) {
+      setStatusMsg(`Reclassify failed: ${err instanceof Error ? err.message : "error"}`)
     } finally {
       setSaving(false)
     }
@@ -190,6 +196,7 @@ export function SettingsPage() {
   const handleCreateKey = async () => {
     if (!keyName.trim() || keyScopes.length === 0) return
     setKeySaving(true)
+    setKeyError(null)
     setKeyStatus(null)
     try {
       const created = await apiFetch<ApiKeyCreatedOut>("/auth/api-keys", {
@@ -198,6 +205,8 @@ export function SettingsPage() {
       })
       setCreatedKey(created)
       await queryClient.invalidateQueries({ queryKey: ["api-keys"] })
+    } catch (err) {
+      setKeyError(err instanceof Error ? err.message : "Failed to create API key")
     } finally {
       setKeySaving(false)
     }
@@ -224,6 +233,7 @@ export function SettingsPage() {
     setKeyName("")
     setKeyScopes(["findings:read"])
     setKeyCopied(false)
+    setKeyError(null)
   }
 
   const openCookieModal = (host = "") => {
@@ -502,6 +512,7 @@ export function SettingsPage() {
                 setKeyName("")
                 setKeyScopes(["findings:read"])
                 setKeyCopied(false)
+                setKeyError(null)
                 setKeyModalOpen(true)
               }}
             >
@@ -857,6 +868,11 @@ export function SettingsPage() {
                 />
               ))}
             </Stack>
+            {keyError && (
+              <Text size="xs" c="red" role="alert">
+                {keyError}
+              </Text>
+            )}
             <Group justify="flex-end">
               <Button variant="default" onClick={closeKeyModal}>
                 Cancel

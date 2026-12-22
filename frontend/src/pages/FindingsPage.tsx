@@ -22,7 +22,7 @@ import { useNavigate, useSearchParams } from "react-router-dom"
 
 import { apiFetch, downloadExport } from "../api/client"
 import { SEVERITIES, VERIFICATION_STATUSES } from "../api/enums.generated"
-import type { FindingOut, Paginated, RevealResponse, SourceOut } from "../api/types"
+import type { FindingOut, OverviewStatsOut, Paginated, RevealResponse } from "../api/types"
 import { useAuth } from "../auth/AuthContext"
 import { FindingDrawer } from "../components/FindingDrawer"
 import { OathnetUploadModal } from "../components/OathnetUploadModal"
@@ -170,25 +170,25 @@ export function FindingsPage() {
     queryFn: () => apiFetch<Paginated<FindingOut>>(`/findings?${queryString}`),
   })
 
-  const { data: sourcesList } = useQuery({
-    queryKey: ["sources"],
-    queryFn: () => apiFetch<SourceOut[]>("/sources"),
+  const { data: overviewStats } = useQuery({
+    queryKey: ["overview", "stats"],
+    queryFn: () => apiFetch<OverviewStatsOut>("/overview/stats"),
   })
 
   const sourceOptions = useMemo(() => {
     const seen = new Set<string>()
     const opts = [{ value: "", label: "All sources" }]
-    for (const s of sourcesList ?? []) {
-      if (s.name && !seen.has(s.name)) {
-        seen.add(s.name)
-        opts.push({ value: s.name, label: s.name })
+    for (const r of overviewStats?.findings_by_source ?? []) {
+      if (r.source_label && !seen.has(r.source_label)) {
+        seen.add(r.source_label)
+        opts.push({ value: r.source_label, label: r.source_label })
       }
     }
     if (sourceLabel && !seen.has(sourceLabel)) {
       opts.push({ value: sourceLabel, label: sourceLabel })
     }
     return opts
-  }, [sourcesList, sourceLabel])
+  }, [overviewStats, sourceLabel])
 
   const items = useMemo(() => data?.items ?? [], [data])
   const selectedIndex = useMemo(

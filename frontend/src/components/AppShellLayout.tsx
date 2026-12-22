@@ -68,6 +68,7 @@ const NAV_SECTIONS = [
 export function AppShellLayout({ children }: { children: ReactNode }) {
   const [opened, { toggle }] = useDisclosure(true)
   const [bellOpen, setBellOpen] = useState(false)
+  const [markReadError, setMarkReadError] = useState(false)
   const { colorScheme, setColorScheme } = useMantineColorScheme()
   const { user, logout, isAdmin, canTriage } = useAuth()
   const [signingOut, setSigningOut] = useState(false)
@@ -108,8 +109,13 @@ export function AppShellLayout({ children }: { children: ReactNode }) {
   const toggleLabel = colorScheme === "dark" ? "Switch to light mode" : "Switch to dark mode"
 
   const markReadInPlace = async (id: string) => {
-    await apiFetch(`/notifications/${id}/read`, { method: "PATCH" })
-    await queryClient.invalidateQueries({ queryKey: ["notifications", user?.id] })
+    setMarkReadError(false)
+    try {
+      await apiFetch(`/notifications/${id}/read`, { method: "PATCH" })
+      await queryClient.invalidateQueries({ queryKey: ["notifications", user?.id] })
+    } catch {
+      setMarkReadError(true)
+    }
   }
 
   const visibleNavSections = NAV_SECTIONS.map((section) => ({
@@ -210,7 +216,16 @@ export function AppShellLayout({ children }: { children: ReactNode }) {
               </Button>
 
               {canTriage && <Assistant key={user?.id} admin={isAdmin} />}
-              <Popover opened={bellOpen} onChange={setBellOpen} width={340} position="bottom-end" shadow="md">
+              <Popover
+                opened={bellOpen}
+                onChange={(next) => {
+                  setBellOpen(next)
+                  if (!next) setMarkReadError(false)
+                }}
+                width={340}
+                position="bottom-end"
+                shadow="md"
+              >
                 <Popover.Target>
                   <Tooltip label="Notification bell">
                     <Indicator label={unreadCount} size={14} disabled={unreadCount === 0} color="cyan">
@@ -244,6 +259,11 @@ export function AppShellLayout({ children }: { children: ReactNode }) {
                         </Button>
                       </Group>
                     </Group>
+                    {markReadError && (
+                      <Text role="alert" size="xs" c="red">
+                        Could not mark notification as read. Try again.
+                      </Text>
+                    )}
                     {unreadItems.length === 0 ? (
                       <Text size="xs" c="dimmed">
                         All caught up.

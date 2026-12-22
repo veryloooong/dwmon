@@ -730,7 +730,9 @@ export function SourcesPage() {
                 value={newCollectionSchema}
                 onChange={(e) => setNewCollectionSchema(e.currentTarget.value)}
                 className="dw-mono"
+                autosize
                 minRows={5}
+                maxRows={14}
               />
             </>
           )}
@@ -834,7 +836,7 @@ export function SourcesPage() {
                       onChange={(value) => { if (value) updateDraft({ config: { version_id: value } }) }}
                     />
                   )}
-                  {editing.kind === "telegram_channel" ? (
+                  {editing.kind === "telegram_channel" && (
                     <Group grow>
                       <TextInput
                         label="Channel"
@@ -864,7 +866,8 @@ export function SourcesPage() {
                         }}
                       />
                     </Group>
-                  ) : (
+                  )}
+                  {(editing.kind === "web_bs4" || editing.kind === "rest_api") && (
                     <TextInput
                       label="Target URL"
                       value={String(draft.config[editing.kind === "rest_api" ? "url" : "base_url"] ?? "")}
@@ -901,26 +904,23 @@ export function SourcesPage() {
                           updateDraft({ config: nextConfig })
                         }}
                       />
-                      <TextInput
+                      <NumberInput
                         label="Max file size (GB)"
-                        type="number"
                         min={0.1}
-                        step="0.5"
+                        step={0.5}
+                        decimalScale={2}
+                        clampBehavior="blur"
                         value={
-                          draft.config.max_gb !== undefined && draft.config.max_gb !== null
-                            ? String(draft.config.max_gb)
+                          typeof draft.config.max_gb === "number" && Number.isFinite(draft.config.max_gb)
+                            ? draft.config.max_gb
                             : ""
                         }
-                        onChange={(e) => {
-                          const raw = e.currentTarget.value.trim()
+                        onChange={(value) => {
                           const nextConfig = { ...draft.config }
-                          if (!raw) {
+                          if (value === "") {
                             delete nextConfig.max_gb
-                          } else {
-                            const num = Number(raw)
-                            if (Number.isFinite(num) && num > 0) {
-                              nextConfig.max_gb = num
-                            }
+                          } else if (typeof value === "number" && Number.isFinite(value) && value > 0) {
+                            nextConfig.max_gb = value
                           }
                           updateDraft({ config: nextConfig })
                         }}
@@ -1010,7 +1010,9 @@ export function SourcesPage() {
                       onChange={(e) => updateCollectionSchema(e.currentTarget.value)}
                       error={collectionSchemaError}
                       className="dw-mono"
+                      autosize
                       minRows={5}
+                      maxRows={14}
                     />
                   )}
                   <Group>

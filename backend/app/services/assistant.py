@@ -129,7 +129,7 @@ def context(history: list[dict], revision: UUID, message: str) -> list[dict]:
         if exchange["revision"] == str(revision)
         for role, key in (("user", "message"), ("assistant", "reply"))
     ]
-    return [{"role": "system", "content": SYSTEM}, *previous[-5:], {"role": "user", "content": message}]
+    return [{"role": "system", "content": SYSTEM}, *previous, {"role": "user", "content": message}]
 
 
 def _estimate_tokens(chars: int) -> int:

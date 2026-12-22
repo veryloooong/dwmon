@@ -481,3 +481,93 @@ async def test_migration_truncates_oversized_fields_and_validates_in_dry_run(db_
     assert len(stored_acc.display_username) <= 320
     assert len(stored_acc.email_domain) <= 255
 
+
+@pytest.mark.asyncio
+async def test_update_finding_syncs_account_highest_severity(db_session) -> None:
+    from datetime import UTC, datetime
+
+    from app.db.models import Account, Finding
+
+    cipher = FernetPasswordCipher(Fernet.generate_key().decode())
+    accounts = SqlAlchemyAccountRepository(db_session)
+    findings = SqlAlchemyFindingRepository(db_session)
+    audit_repo = SqlAlchemyAuditRepository(db_session)
+    triage = TriageService(session=db_session, findings=findings, audit=audit_repo, cipher=cipher)
+
+    now = datetime.now(UTC)
+    acc = Account(
+        username_lower="alice@monitored.example",
+        display_username="alice@monitored.example",
+        email_domain="monitored.example",
+        identity_class=IdentityClass.COMPANY_EMAIL.value,
+        finding_count=2,
+        highest_severity=Severity.P2.value,
+        first_seen_at=now,
+        last_seen_at=now,
+    )
+    await accounts.upsert(acc)
+
+    f1 = await findings.add(
+        Finding(
+            dedupe_key="triage-sev-1",
+            account_id=acc.id,
+            domain="login.monitored.example",
+            login_host="login.monitored.example",
+            username="alice@monitored.example",
+            username_lower="alice@monitored.example",
+            email_domain="monitored.example",
+            identity_class=IdentityClass.COMPANY_EMAIL.value,
+            password_status="leaked",
+            password_length=12,
+            password_masked="Sec*********",
+            password_encrypted=cipher.encrypt("SecretPass12"),
+            password_sha256_prefix="000000000000",
+            retrieved_at=now,
+            source_label="OathNet: stealer log",
+            severity=Severity.P2.value,
+        )
+    )
+    f2 = await findings.add(
+        Finding(
+            dedupe_key="triage-sev-2",
+            account_id=acc.id,
+            domain="portal.monitored.example",
+            login_host="portal.monitored.example",
+            username="alice@monitored.example",
+            username_lower="alice@monitored.example",
+            email_domain="monitored.example",
+            identity_class=IdentityClass.COMPANY_EMAIL.value,
+            password_status="leaked",
+            password_length=12,
+            password_masked="Sec*********",
+            password_encrypted=cipher.encrypt("SecretPass34"),
+            password_sha256_prefix="111111111111",
+            retrieved_at=now,
+            source_label="OathNet: stealer log",
+            severity=Severity.P3.value,
+        )
+    )
+    await db_session.commit()
+
+    # Escalate f1 to P1_CONFIRMED -> account.highest_severity must reflect P1_CONFIRMED
+    await triage.update_finding(f1.id, actor="sec_admin", severity=Severity.P1_CONFIRMED)
+    await db_session.commit()
+    refreshed = await accounts.get_by_id(acc.id)
+    assert refreshed is not None
+    assert refreshed.highest_severity == Severity.P1_CONFIRMED.value
+
+    # Downgrade f1 to INFO -> account.highest_severity must drop to f2's P3
+    await triage.update_finding(f1.id, actor="sec_admin", severity=Severity.INFO)
+    await db_session.commit()
+    refreshed = await accounts.get_by_id(acc.id)
+    assert refreshed is not None
+    assert refreshed.highest_severity == Severity.P3.value
+
+    # Downgrade f2 to INFO -> account.highest_severity must drop to INFO
+    await triage.update_finding(f2.id, actor="sec_admin", severity=Severity.INFO)
+    await db_session.commit()
+    refreshed = await accounts.get_by_id(acc.id)
+    assert refreshed is not None
+    assert refreshed.highest_severity == Severity.INFO.value
+
+

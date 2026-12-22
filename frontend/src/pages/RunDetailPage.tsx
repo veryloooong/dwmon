@@ -259,7 +259,7 @@ export function RunDetailPage() {
         queryClient.invalidateQueries({ queryKey: ["run", runId] }),
         queryClient.invalidateQueries({ queryKey: ["run-stages", runId] }),
         queryClient.invalidateQueries({ queryKey: ["runs"] }),
-        queryClient.invalidateQueries({ queryKey: ["overview-stats"] }),
+        queryClient.invalidateQueries({ queryKey: ["overview"] }),
       ])
     } catch (err) {
       setActionError(err instanceof Error ? err.message : "Failed to cancel run")

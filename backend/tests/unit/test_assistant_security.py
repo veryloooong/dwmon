@@ -250,3 +250,23 @@ def test_system_prompt_enforces_scope_no_login_testing_and_grounding():
     assert "iam logs" in lower
     assert "truncated by tool row limits" in lower
 
+
+def test_context_preserves_three_complete_pairs_without_orphaned_assistant():
+    rev = uuid4()
+    history = [
+        {"revision": str(rev), "message": f"q{i}", "reply": f"a{i}"}
+        for i in range(1, 5)
+    ]
+    messages = assistant.context(history, rev, "q5")
+    assert [m["role"] for m in messages] == [
+        "system",
+        "user",
+        "assistant",
+        "user",
+        "assistant",
+        "user",
+        "assistant",
+        "user",
+    ]
+    assert [m["content"] for m in messages[1:]] == ["q2", "a2", "q3", "a3", "q4", "a4", "q5"]
+

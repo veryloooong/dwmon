@@ -19,6 +19,18 @@ export async function streamChat(
     throw new Error("Session expired. Sign in again.")
   }
   if (response.status === 409) throw new Error("An administrator must configure the assistant in Settings.")
+  if (response.status === 422) {
+    let detail = "Could not start chat."
+    try {
+      const payload = (await response.json()) as { detail?: unknown }
+      if (typeof payload?.detail === "string" && payload.detail.trim()) {
+        detail = payload.detail
+      }
+    } catch {
+      // keep fallback message
+    }
+    throw new Error(detail)
+  }
   if (response.status === 429) throw new Error("Too many requests. Try again in a minute.")
   if (!response.ok || !response.body) throw new Error("Could not start chat.")
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
@@ -59,6 +71,6 @@ export async function streamChat(
       }
     }
   } finally {
-    await reader.cancel()
+    await reader.cancel().catch(() => {})
   }
 }
