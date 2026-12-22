@@ -122,6 +122,167 @@ Run `scripts/webhook-receiver.py` on the host. It listens on the `dwmon_default`
 python3 scripts/webhook-receiver.py
 ```
 
+### Event payload reference
+
+Each event contains redacted fields only. It never includes plaintext or encrypted passwords.
+
+**Transport format**
+
+- **Redis Streams:** `dwmon` writes to `dwmon:events:findings` and `dwmon:events:runs` with `maxlen=50000`. Each entry has two string fields: `event_type` and `payload` (the JSON string below). For `ECS` events, `event_type` falls back to `"event"`. For `OCSF` findings, `event_type` uses `type_name`.
+- **HTTP Webhook:** `dwmon` sends a `POST` request with `Content-Type: application/json` and the JSON object directly as the body. It uses a 15-second timeout and expects a `2xx` response.
+
+**`dwmon` schema (v1.0)**
+
+Finding event (`dwmon.finding.created`):
+
+```json
+{
+  "event_id": "11111111-1111-4111-8111-111111111111",
+  "event_type": "dwmon.finding.created",
+  "schema_version": "1.0",
+  "timestamp": "2026-01-15T12:00:00+00:00",
+  "run_id": "22222222-2222-4222-8222-222222222222",
+  "finding": {
+    "id": "33333333-3333-4333-8333-333333333333",
+    "account_id": "44444444-4444-4444-8444-444444444444",
+    "domain": "monitored.example",
+    "login_host": "login.monitored.example",
+    "source_url": "https://login.monitored.example/",
+    "username": "alice@monitored.example",
+    "email_domain": "monitored.example",
+    "identity_class": "company_email",
+    "password_status": "leaked",
+    "password_masked": "Sup*********",
+    "hibp_pwned_count": 42,
+    "occurred_date": "2026-01-10",
+    "retrieved_at": "2026-01-15T11:59:58+00:00",
+    "source_label": "Telegram: channel drop",
+    "raw_source_file": "channel_2026-01-10_101",
+    "verification_status": "unverified",
+    "severity": "p1_candidate",
+    "admin_notes": null
+  }
+}
+```
+
+Run event (`dwmon.run.completed`):
+
+```json
+{
+  "event_id": "55555555-5555-4555-8555-555555555555",
+  "event_type": "dwmon.run.completed",
+  "schema_version": "1.0",
+  "timestamp": "2026-01-15T12:00:01+00:00",
+  "run_id": "22222222-2222-4222-8222-222222222222",
+  "source_name": "example-channel",
+  "status": "succeeded",
+  "metrics": {
+    "fetched": 10,
+    "rejected": 2,
+    "new_rows": 1,
+    "dupes": 7,
+    "p1_candidates": 1
+  },
+  "error_summary": null
+}
+```
+
+**`ECS` schema (8.11)**
+
+Finding event:
+
+```json
+{
+  "@timestamp": "2026-01-15T11:59:58+00:00",
+  "ecs": {"version": "8.11"},
+  "event": {
+    "kind": "alert",
+    "category": ["threat", "authentication"],
+    "type": ["info"],
+    "action": "dwmon.finding.created"
+  },
+  "user": {
+    "name": "alice@monitored.example",
+    "email": "alice@monitored.example",
+    "domain": "monitored.example"
+  },
+  "url": {
+    "domain": "monitored.example",
+    "full": "https://login.monitored.example/"
+  },
+  "dwmon": {
+    "finding_id": "33333333-3333-4333-8333-333333333333",
+    "identity_class": "company_email",
+    "password_status": "leaked",
+    "password_masked": "Sup*********",
+    "hibp_pwned_count": 42,
+    "severity": "p1_candidate",
+    "verification_status": "unverified",
+    "source_label": "Telegram: channel drop"
+  }
+}
+```
+
+Run event:
+
+```json
+{
+  "@timestamp": "2026-01-15T12:00:01+00:00",
+  "ecs": {"version": "8.11"},
+  "event": {
+    "kind": "event",
+    "action": "dwmon.run.completed",
+    "outcome": "succeeded"
+  },
+  "dwmon": {
+    "run_id": "22222222-2222-4222-8222-222222222222",
+    "source_name": "example-channel",
+    "metrics": {
+      "fetched": 10,
+      "rejected": 2,
+      "new_rows": 1,
+      "dupes": 7,
+      "p1_candidates": 1
+    }
+  }
+}
+```
+
+**`OCSF` schema (Detection Finding `class_uid: 2004`)**
+
+Finding event (`severity_id`: `p1_confirmed=5`, `p1_candidate=4`, `p2=3`, `p3=2`, `info=1`):
+
+```json
+{
+  "class_uid": 2004,
+  "category_uid": 2,
+  "activity_id": 1,
+  "type_name": "dwmon.finding.created",
+  "time": 1768478398000,
+  "severity_id": 4,
+  "finding_info": {
+    "uid": "33333333-3333-4333-8333-333333333333",
+    "title": "Exposed credential for alice@monitored.example on monitored.example"
+  },
+  "actor": {
+    "user": {
+      "name": "alice@monitored.example",
+      "email_addr": "alice@monitored.example"
+    }
+  },
+  "unmapped": {
+    "identity_class": "company_email",
+    "password_status": "leaked",
+    "password_masked": "Sup*********",
+    "hibp_pwned_count": 42,
+    "source_label": "Telegram: channel drop",
+    "verification_status": "unverified"
+  }
+}
+```
+
+Run event: uses the `dwmon` v1.0 run event format shown above.
+
 ## 8. Use the AI assistant and MCP
 
 ### Built-in assistant
