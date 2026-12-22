@@ -63,7 +63,7 @@ PostgreSQL stores 16 tables managed by Alembic (`backend/alembic/versions/0001` 
 | Configuration | `scope_rules`, `sources`, `collector_scripts` | Monitored domains, exclusion regexes, retention and SIEM settings, source schedules and checkpoints, and approved collector scripts. |
 | Execution | `pipeline_runs`, `run_stages`, `run_log_events`, `artifacts` | Per-run status and metrics, four stage records, timestamped redacted logs, and encrypted artifact metadata with TTLs. |
 | Findings | `accounts`, `findings` | Exposed accounts and deduplicated credential findings (`password_encrypted`, `password_masked`, `password_sha256_prefix`, `hibp_pwned_count`, `verification_status`, `severity`, `deleted_at`). |
-| Alerts and audit | `notifications`, `notification_reads`, `audit_events` | P1 and error alerts with per-user read state, plus the immutable audit trail. |
+| Alerts and audit | `notifications`, `notification_reads`, `audit_events` | New company-account and error alerts with per-user read state, plus the immutable audit trail. |
 | AI assistant | `assistant_settings`, `assistant_history` | Fernet-encrypted BYOK provider credentials (`endpoint_url`, `model`, `key_encrypted`, `revision`) and per-user encrypted chat history (last 50 exchanges). |
 
 Two schema rules apply everywhere in the codebase:
@@ -77,14 +77,15 @@ Every scheduled or manual run moves through `PipelineRunner` in four stages:
 
 1. `fetch`: Acquires a per-source PostgreSQL advisory lock (`source_run_session`), runs the registered collector with the source config, checkpoint, and `scope_rules`, and stores small raw artifacts encrypted at mode `0600`.
 2. `process`: Normalizes domains and URLs and drops entries that match exclusion patterns within a bounded per-observation budget (failing closed on timeout). It deduplicates by SHA-256 key and assigns `password_status`, `identity_class`, and initial `severity`.
-3. `ingest`: Upserts `accounts` and inserts new `findings` inside per-row savepoints so one bad row does not roll back the batch. It runs free HIBP k-anonymity lookups within daily quotas and writes `critical` notifications for new `p1_candidate` hits.
+3. `ingest`: Upserts `accounts` and inserts new `findings` inside per-row savepoints so one bad row does not roll back the batch. It promotes `accounts.identity_class` and `accounts.highest_severity` when a higher-ranked finding arrives. It runs free HIBP k-anonymity lookups within daily quotas and writes `info` notifications for newly seen company accounts (not per-finding P1 alerts).
 4. `output`: Sends redacted finding and run summaries to enabled Redis Streams and SIEM webhooks. Sink failures mark the run `partial` and keep all ingested findings.
 
-Workers handle long jobs in four ways:
+Workers and the API handle long or interrupted jobs in five ways:
 
 - Workers run jobs with a 30-day ARQ ceiling and renew Redis in-progress and cancel leases every 30 seconds (`120s` TTL).
+- On API startup, `reap_orphaned_api_runs` marks orphaned `manual` and `dry_run` runs (and their `running` stages) as `failed` with `API restarted before completion` without touching `scheduled` worker runs.
 - `POST /api/v1/runs/{id}/cancel` signals ARQ abort for queued or worker jobs and cancels tracked manual tasks on `api`. `PipelineRunner` checks cancellation between stages and before commits.
-- `TelegramChannelCollector` coordinates multi-account `.session` files with `fcntl.flock` and releases the lock during `7z` extraction and batched `rg` scans. It enforces zip-bomb caps (`20 GiB` and `50k` members) and searches captions, entities, replies, pinned posts, channel descriptions, and config for archive passwords. It isolates `7z` errors, timeouts, and `rg` failures (`RuntimeError`, `subprocess.TimeoutExpired`) per message, retries once before marking seen, and retains failed archives with chunked Fernet encryption.
+- `TelegramChannelCollector` scans channels in chunked header batches using `lookback_days` (default `14`), coordinates multi-account `.session` files with `fcntl.flock`, and releases the lock during `7z` extraction (with `7zip-rar` for RAR5) and batched `rg` scans. It enforces zip-bomb caps (`20 GiB` and `50k` members). It searches captions, entities, replies, pinned posts, channel descriptions, and config for archive passwords. On extraction failures, it appends sanitized `7z`/`rg` stderr tails into run logs. It isolates `7z` errors, timeouts, and `rg` failures (`RuntimeError`, `subprocess.TimeoutExpired`) per message, retries once before marking seen, and retains failed archives with chunked Fernet encryption.
 - Admins clear seen IDs (and optionally `last_run`) per source through `POST /api/v1/sources/{id}/reset-checkpoint`. That endpoint acquires the source run lock and returns `409 Conflict` while a run is active.
 
 ## Scripted collector isolation
@@ -94,8 +95,8 @@ Custom Python collectors never run inside `api` or `worker` and never receive di
 1. One admin uploads a script version, and a second admin approves it (`collector_scripts`).
 2. During a run or dry-run, `HostRunner` connects over `script_runner_sock` to `script-broker`.
 3. `script-broker` sends the script over `script_sandbox_sock` to `script-sandbox`.
-4. `script-sandbox` runs with `network_mode: none`, `read_only: true`, `init: true`, `pids_limit: 32`, and `mem_limit: 512m`. Its supervisor drops privileges to `10002:10002` with zero capabilities (`CapEff=0`) in a new session and runs the script. On exit, the supervisor sweeps both the process group and `/proc` for uid-`10002` survivors.
-5. When a script requests a page or download, `script-broker` enforces the allowlisted HTTPS hosts and paths and pins resolved public IPs. It attaches matching read-only cookies from `/run/dwmon-secrets/readonly-cookies.json` and enforces byte budgets.
+4. `script-sandbox` runs with `network_mode: none`, `read_only: true`, `init: true`, `pids_limit: 32`, and `mem_limit: 512m`. Its supervisor drops privileges to `10002:10002` with zero capabilities (`CapEff=0`) in a new session, runs the script, and logs a bounded tail of child stderr on crashes. On exit, the supervisor sweeps both the process group and `/proc` for uid-`10002` survivors.
+5. When a script requests a page, download, or optional body-less `POST` action (`op: "post"`), `script-broker` checks `FetchPolicy.pages`, `downloads`, and `actions` and pins resolved public IPs. `FetchPolicy.actions` permits only `session_hosts`. `script-broker` attaches matching read-only cookies from `/run/dwmon-secrets/readonly-cookies.json` and enforces byte budgets.
 
 ## Frontend architecture
 
@@ -112,11 +113,11 @@ Custom Python collectors never run inside `api` or `worker` and never receive di
 | Boundary | Enforcement |
 | --- | --- |
 | Password storage and reveal | Fernet encrypts `findings.password_encrypted`, and values stay masked by default. `POST /findings/{id}/reveal` requires `Analyst` or `Admin` RBAC plus `findings:reveal` scope and writes `audit_events`. |
-| Plaintext exports | `/api/v1/exports/csv` and `/api/v1/exports/xlsx` require `Analyst` or `Admin` RBAC, both `exports:read` and `findings:reveal` scopes (or `admin`) on API keys, rate limiting, audit logging, and `Cache-Control: no-store`. |
+| Plaintext and redacted exports | `/api/v1/exports/csv` and `/api/v1/exports/xlsx` require `Analyst` or `Admin` RBAC, both `exports:read` and `findings:reveal` scopes (or `admin`) on API keys, rate limiting, audit logging, and `Cache-Control: no-store`. `GET /api/v1/exports/xlsx-redacted` allows `read_only`, `analyst`, and `admin` roles and `findings:read`, `exports:read`, or `admin` API key scopes. |
 | Admin lifecycle | HTTP `POST /users` and `PATCH /users/{id}` block admin creation, promotion, and peer password resets. Operators manage admin accounts through host CLI commands (`dwmon create-admin`, `dwmon reset-password`). |
 | Session and key auth | Passwords use Argon2id hashes, and unknown login usernames trigger a dummy Argon2id check to reduce timing leaks. HS256 JWTs check `revoked_jwts` (including during SSE streams), and `dwmon_` API keys store SHA-256 hashes with explicit scopes (`findings:read`, `accounts:read`, `findings:reveal`, `findings:write`, `exports:read`, `notifications:write`, `admin`). |
 | Response headers | Nginx (`server_tokens off`) and FastAPI (`--no-server-header` plus `_SecurityHeadersMiddleware`) set `Content-Security-Policy`, `X-Frame-Options`, `X-Content-Type-Options`, `Referrer-Policy`, and `Permissions-Policy`. |
-| Outbound HTTP (SSRF) | `app/security/ssrf.py` rejects non-standard IP literals (`127.1`, integer, hex, octal, and non-ASCII hosts) at write time and unwraps IPv4-mapped IPv6. It requires `ip.is_global`, enforces HTTPS for REST, webhooks, and assistant calls, and pins the checked IP at connect time. |
+| Outbound HTTP (SSRF) | `app/security/ssrf.py` rejects non-standard IP literals (`127.1`, integer, hex, octal, and non-ASCII hosts) at write time and unwraps IPv4-mapped IPv6. It requires `ip.is_global`, enforces HTTPS for REST, webhooks, and assistant calls, and pins the checked IP at connect time. Opt-in `DWMON_DEBUG=1` (exact value `1`, off by default) disables HTTPS and SSRF checks for local testing only. |
 | Untrusted content and regexes | Exclusions and `web_bs4` use bounded `regex` (`VERSION0`, max 256 chars, per-observation budget). `rg` patterns reject option injection, and `7z` runs with `-snl-` (no symlinks) plus pre, live, and post size caps. |
 | Runtime secrets | `.env`, `*.session`, database volumes, retained `.enc` artifacts, and cookie files stay in `.gitignore`d host mounts (`600`/`700`). HTTP `422` handlers strip submitted `input` values so secrets never appear in error responses. |
 

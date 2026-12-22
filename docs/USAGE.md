@@ -32,10 +32,10 @@ If you change **Company domains** after ingesting data, click **Reclassify findi
 
 Open **Sources** to manage collectors. `dwmon` supports five source kinds:
 
-- `telegram_channel`: downloads and scans messages and archives from a Telegram channel using your session pool in **Settings -> Telegram Sessions**.
+- `telegram_channel`: downloads and scans messages and archives from a Telegram channel using your session pool in **Settings -> Telegram Sessions**. It fetches message headers in chunked batches using `lookback_days` (default `14`) and stops cleanly at `max_run_minutes`. It supports RAR5 archives with `7zip-rar` and writes sanitized `7z` or `rg` stderr tails to run logs when extraction fails.
 - `web_bs4`: scrapes HTML pages using CSS selectors, bounded regex filters, and page limits.
 - `rest_api`: queries a read-only HTTPS JSON endpoint with IP pinning.
-- `scripted`: runs a Python collector approved by two admins inside `script-sandbox` (`network_mode: none`).
+- `scripted`: runs a Python collector approved by two admins inside `script-sandbox` (`network_mode: none`). In **Collector scripts**, paste Python code or upload a `.py` file, then copy the version UUID into the source config. Approved scripts can also call policy-gated, body-less `POST` routes (`op: "post"`) listed in `FetchPolicy.actions`.
 - `manual_upload`: ingests uploaded ULP text files or saved HTML pages from the UI or API.
 
 Follow this workflow for each new source:
@@ -86,8 +86,8 @@ Dry runs and manual uploads do not emit notifications. `dwmon` tracks read state
 
 Open **Findings** to export filtered rows as CSV or XLSX.
 
-- Redacted exports keep passwords masked (`abc*****`) and work for any authorized user.
-- Plaintext exports require an `analyst` or `admin` session (or an API key with both `exports:read` and `findings:reveal` scopes).
+- Redacted XLSX exports (`GET /exports/xlsx-redacted`) keep passwords masked (`abc*****`). They allow `read_only`, `analyst`, and `admin` roles, and API keys with `findings:read`, `exports:read`, or `admin` scopes.
+- Plaintext CSV and XLSX exports require an `analyst` or `admin` session. API keys need `admin`, or both `exports:read` and `findings:reveal` scopes.
 - Every export writes an audit row and returns `Cache-Control: no-store`.
 
 ## 7. Watch collected findings in a terminal
@@ -111,6 +111,16 @@ Use `scripts/watch-findings.sh` to watch collected findings live in any terminal
 ```
 
 Press `Ctrl+C` to stop the stream.
+
+### Test SIEM webhooks locally
+
+For local webhook testing only, set `DWMON_DEBUG=1` (exact value `1`, off by default) to allow HTTP and private-network webhook URLs. Do not enable this flag in production.
+
+Run `scripts/webhook-receiver.py` on the host. It listens on the `dwmon_default` Docker bridge gateway and prints received webhook events:
+
+```bash
+python3 scripts/webhook-receiver.py
+```
 
 ## 8. Use the AI assistant and MCP
 

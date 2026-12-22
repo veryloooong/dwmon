@@ -80,6 +80,7 @@ Optional `.env` settings:
 | `DWMON_UI_PROXY_SUBNET` | `172.30.253.0/29` | Internal bridge subnet between `ui` and `api` (override if it overlaps a host network) |
 | `DWMON_UI_PROXY_IP` | `172.30.253.2` | Fixed IP for `ui` inside `ui_proxy` (trusted by `api` `FORWARDED_ALLOW_IPS`) |
 | `DWMON_API_PROXY_IP` | `172.30.253.3` | Fixed IP for `api` inside `ui_proxy` |
+| `DWMON_DEBUG` | unset (off) | Set to `1` only for local testing to turn off outbound HTTPS and SSRF checks. Never set this value in production. |
 
 Never commit `.env`, `*.session`, or anything under `data/`, `secrets/`, or `sessions/`.
 
@@ -126,7 +127,7 @@ docker compose exec -it api uv run dwmon reset-password --username admin
 Open `http://<host>:3000`. In production, put a TLS-terminating reverse proxy in front of port `3000` and keep port `8000` restricted to localhost or internal networks.
 
 1. In **Settings**, replace the sample entries under **Company domains** with your authorized domains, add any false-positive regexes under **Exclusion patterns**, and set artifact retention (`max MB` and `days`).
-2. Still in **Settings**, toggle **Redis Streams SIEM event publishing** or enable an HTTPS SIEM webhook (`dwmon`, `ECS`, or `OCSF` schema). To watch collected redacted findings live in a terminal window without exposing Redis on the host, run `./scripts/watch-findings.sh` (it connects to the internal Redis stream through `docker compose exec api`).
+2. Still in **Settings**, toggle **Redis Streams SIEM event publishing** or enable an HTTPS SIEM webhook (`dwmon`, `ECS`, or `OCSF` schema). To watch collected redacted findings live in a terminal window without exposing Redis on the host, run `./scripts/watch-findings.sh` (it connects to the internal Redis stream through `docker compose exec api`). To test SIEM webhooks on a local machine, set `DWMON_DEBUG=1` in `.env`, recreate `api` and `worker`, and run `python3 scripts/webhook-receiver.py`. This standard-library Python HTTP listener binds to the `dwmon_default` Docker bridge gateway by default and prints each received event. Never enable `DWMON_DEBUG=1` in production.
 3. In **Users**, add `analyst` or `read_only` accounts for your team.
 
 For day-to-day triage, source management, notifications, and assistant usage, see [USAGE.md](USAGE.md).
@@ -145,7 +146,7 @@ For day-to-day triage, source management, notifications, and assistant usage, se
 
 ### Scripted collector cookies
 
-For approved scripted collectors that need a read-only site cookie, add or remove per-host cookies under **Settings -> Scripted Collector Cookies**. Values are write-only in the UI, and `script-broker` reloads them on each run.
+For approved scripted collectors that need a read-only site cookie, add or remove per-host cookies under **Settings -> Scripted Collector Cookies**. Values are write-only in the UI, and `script-broker` reloads them on each run. `FetchPolicy.actions` also lets a scripted collector send optional body-less `POST` requests to approved routes on `session_hosts`. A second admin must approve the script version before it runs.
 
 ### BYOK AI assistant
 
