@@ -48,6 +48,7 @@ export function CollectorScriptsModal({ opened, onClose }: { opened: boolean; on
   const [selected, setSelected] = useState<string | null>(null)
   const [name, setName] = useState("")
   const [file, setFile] = useState<File | null>(null)
+  const [code, setCode] = useState("")
   const [policy, setPolicy] = useState(DEFAULT_POLICY)
   const [schemaOpen, setSchemaOpen] = useState(false)
   const [error, setError] = useState("")
@@ -58,18 +59,34 @@ export function CollectorScriptsModal({ opened, onClose }: { opened: boolean; on
     enabled: opened && Boolean(selected),
   })
 
+  const handleFileChange = async (picked: File | null) => {
+    setFile(picked)
+    setError("")
+    if (!picked) return
+    if (picked.size > 512 * 1024) {
+      setError("Choose a Python file up to 512 KiB")
+      return
+    }
+    const text = await picked.text()
+    setCode(text)
+    if (!name.trim()) {
+      setName(picked.name.replace(/\.py$/i, ""))
+    }
+  }
+
   const changeVersion = async (action: "upload" | "approve" | "revoke") => {
     setBusy(true)
     setError("")
     try {
       if (action === "upload") {
-        if (!file || file.size > 512 * 1024) throw new Error("Choose a Python file up to 512 KiB")
-        const code = await file.text()
+        const scriptBytes = new TextEncoder().encode(code).length
+        if (!code.trim() || scriptBytes > 512 * 1024) throw new Error("Provide a Python script up to 512 KiB")
         const draft = await apiFetch<Version>("/collector-scripts", {
           method: "POST", body: JSON.stringify({ name, code, policy: JSON.parse(policy) }),
         })
         setSelected(draft.id)
         setFile(null)
+        setCode("")
         setName("")
       } else if (version.data) {
         await apiFetch<Version>(`/collector-scripts/${version.data.id}/${action}`, {
@@ -87,10 +104,27 @@ export function CollectorScriptsModal({ opened, onClose }: { opened: boolean; on
   }
 
   return (
-    <Modal opened={opened} onClose={onClose} title="Collector scripts" size="lg">
+    <Modal opened={opened} onClose={onClose} title="Collector scripts" size="xl">
       <Stack gap="sm">
         <TextInput label="Script name" value={name} onChange={(event) => setName(event.currentTarget.value)} />
-        <FileInput label="Python script" accept=".py,text/x-python" value={file} onChange={setFile} />
+        <FileInput
+          label="Load from .py file (optional)"
+          placeholder="Choose a .py file to fill the editor below"
+          accept=".py,text/x-python"
+          value={file}
+          onChange={(picked) => void handleFileChange(picked)}
+          clearable
+        />
+        <Textarea
+          label="Python script"
+          placeholder="Paste Python script here or load a .py file above"
+          value={code}
+          onChange={(event) => setCode(event.currentTarget.value)}
+          autosize
+          minRows={10}
+          maxRows={20}
+          styles={{ input: { fontFamily: "var(--dw-mono, monospace)", fontSize: 12 } }}
+        />
         <Stack gap={4}>
           <Group justify="space-between" align="center">
             <Text size="sm" fw={500}>Fetch policy</Text>
@@ -112,11 +146,13 @@ export function CollectorScriptsModal({ opened, onClose }: { opened: boolean; on
             aria-label="Fetch policy"
             value={policy}
             onChange={(event) => setPolicy(event.currentTarget.value)}
-            minRows={6}
+            autosize
+            minRows={10}
+            maxRows={20}
             styles={{ input: { fontFamily: "var(--dw-mono, monospace)", fontSize: 12 } }}
           />
         </Stack>
-        <Button loading={busy} disabled={!name.trim() || !file} onClick={() => void changeVersion("upload")}>Upload draft</Button>
+        <Button loading={busy} disabled={!name.trim() || !code.trim()} onClick={() => void changeVersion("upload")}>Upload draft</Button>
         <Select label="Review version" value={selected} onChange={setSelected} data={(versions.data ?? []).map((item) => ({
           value: item.id, label: `${item.name} · ${item.status} · ${item.sha256.slice(0, 12)}`,
         }))} />
