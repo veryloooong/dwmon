@@ -173,6 +173,39 @@ def test_telegram_extract_message_passwords_reads_utf16_code_and_spoiler_entitie
     assert "spoilerToken!" in found
 
 
+def test_telegram_extract_message_passwords_keeps_url_and_punctuation_in_code_blocks() -> None:
+    from types import SimpleNamespace
+
+    from telethon.tl.types import MessageEntityCode, MessageEntityPre
+
+    from app.collectors.telegram_channel import extract_message_passwords
+
+    raw = "Pass: https://t.me/example_ch\nt.me/RedlineVIP\n[Pass*99*]\ndrop.rar"
+    o1 = len("Pass: https://t.me/example_ch\n".encode("utf-16-le")) // 2
+    l1 = len("t.me/RedlineVIP".encode("utf-16-le")) // 2
+    o2 = len("Pass: https://t.me/example_ch\nt.me/RedlineVIP\n".encode("utf-16-le")) // 2
+    l2 = len("[Pass*99*]".encode("utf-16-le")) // 2
+    o3 = len("Pass: https://t.me/example_ch\nt.me/RedlineVIP\n[Pass*99*]\n".encode("utf-16-le")) // 2
+    l3 = len("drop.rar".encode("utf-16-le")) // 2
+
+    msg = SimpleNamespace(
+        id=902,
+        date=datetime(2026, 12, 22, 0, 0, tzinfo=UTC),
+        raw_text=raw,
+        text=raw,
+        entities=[
+            MessageEntityCode(offset=o1, length=l1),
+            MessageEntityPre(offset=o2, length=l2, language=""),
+            MessageEntityCode(offset=o3, length=l3),
+        ],
+    )
+    found = extract_message_passwords(msg)
+    assert "https://t.me/example_ch" in found
+    assert "t.me/RedlineVIP" in found
+    assert "[Pass*99*]" in found
+    assert "drop.rar" not in found
+
+
 def test_scripted_scan_preserves_ulp_scope_and_metadata() -> None:
     content = BytesIO(
         b"https://identity.monitored.example/adfs/ls:alice@monitored.example:fixture-value\n"

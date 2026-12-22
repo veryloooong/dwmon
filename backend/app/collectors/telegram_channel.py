@@ -135,13 +135,11 @@ def channel_cutoff(
     return max(earliest, min(default_cutoff, buffered))
 
 
-def _clean_pw_token(raw: str) -> str:
-    token = raw.strip().strip("`*|\"'.,;()[]{}")
+def _clean_pw_token(raw: str, *, verbatim: bool = False) -> str:
+    token = raw.strip() if verbatim else raw.strip().strip("`*|\"'").rstrip(".,;")
     if not token or len(token) > 128 or "\n" in token or "\r" in token:
         return ""
     low = token.lower()
-    if low.startswith(("http://", "https://", "t.me/", "www.")):
-        return ""
     if low.endswith((*_ARCHIVE_SUFFIXES, ".txt", ".csv", ".log")):
         return ""
     return token
@@ -165,8 +163,8 @@ def extract_passwords_from_text(text: str) -> list[str]:
     candidates: list[str] = []
     seen: set[str] = set()
 
-    def _add(val: str) -> None:
-        cleaned = _clean_pw_token(val)
+    def _add(val: str, *, verbatim: bool = False) -> None:
+        cleaned = _clean_pw_token(val, verbatim=verbatim)
         if cleaned and cleaned not in seen:
             seen.add(cleaned)
             candidates.append(cleaned)
@@ -175,7 +173,7 @@ def extract_passwords_from_text(text: str) -> list[str]:
         for match in rx.finditer(text):
             _add(match.group(1))
     for match in _PW_BACKTICK_RE.finditer(text):
-        _add(match.group(1))
+        _add(match.group(1), verbatim=True)
     return candidates
 
 
@@ -192,8 +190,8 @@ def extract_message_passwords(msg: Any) -> list[str]:
     candidates: list[str] = []
     seen: set[str] = set()
 
-    def _add(val: str) -> None:
-        cleaned = _clean_pw_token(val)
+    def _add(val: str, *, verbatim: bool = False) -> None:
+        cleaned = _clean_pw_token(val, verbatim=verbatim)
         if cleaned and cleaned not in seen:
             seen.add(cleaned)
             candidates.append(cleaned)
@@ -201,7 +199,7 @@ def extract_message_passwords(msg: Any) -> list[str]:
     for text in (raw, rendered):
         if text:
             for token in extract_passwords_from_text(text):
-                _add(token)
+                _add(token, verbatim=True)
 
     entities = getattr(msg, "entities", None) or []
     if raw and entities:
@@ -212,7 +210,9 @@ def extract_message_passwords(msg: Any) -> list[str]:
             length = int(getattr(ent, "length", 0))
             snippet = _slice_utf16_entity(raw, offset, length)
             for line in snippet.splitlines():
-                _add(line)
+                _add(line, verbatim=True)
+                for token in extract_passwords_from_text(line):
+                    _add(token, verbatim=True)
     return candidates
 
 
