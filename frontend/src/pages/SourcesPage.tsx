@@ -110,13 +110,22 @@ const SCHEMA_REFERENCE_BY_KIND: Record<string, Array<{ key: string; type: string
   web_bs4: [
     { key: "base_url", type: "string", def: "-", desc: "Target HTTP(S) page URL" },
     { key: "item_selector", type: "string", def: "-", desc: "CSS selector for each record container" },
-    { key: "fields.lines", type: "string", def: "-", desc: "CSS selector for credential lines inside item" },
-    { key: "source_label", type: "string", def: "source name", desc: "Override emitted finding source_label" },
+    { key: "fields", type: "object", def: "-", desc: "CSS selectors or @attr for lines, domain, username, password, title, id, url" },
+    { key: "pagination", type: "object", def: "{ param: \"page\", max_pages: 1 }", desc: "Query param name and max_pages cap (1–100)" },
+    { key: "skip_if_regex", type: "string", def: "-", desc: "Bounded regex; skip cards whose title or text matches" },
+    { key: "headers", type: "object", def: "{}", desc: "Optional custom HTTP request headers" },
+    { key: "source_label", type: "string", def: "WebBS4: <base_url>", desc: "Override emitted finding source_label" },
   ],
   rest_api: [
-    { key: "url", type: "string", def: "-", desc: "Target endpoint URL" },
+    { key: "url", type: "string", def: "-", desc: "Target public HTTPS endpoint URL (HTTP allowed only with DWMON_DEBUG=1)" },
     { key: "records_path", type: "string", def: "-", desc: "Dotted path to the JSON records array" },
-    { key: "fields", type: "object", def: "-", desc: "Map observation fields to dotted record paths. Domain and username are required." },
+    { key: "fields", type: "object", def: "-", desc: "Dotted record paths for domain & username (required) plus password, login_host, source_url, breach_name, victim_hash, external_record_id, occurred_date, discovered_at" },
+  ],
+  scripted: [
+    { key: "version_id", type: "uuid", def: "-", desc: "Approved collector script version ID from Collector scripts" },
+  ],
+  manual_upload: [
+    { key: "(empty)", type: "object", def: "{}", desc: "Manual upload sources use an empty config object" },
   ],
 }
 
