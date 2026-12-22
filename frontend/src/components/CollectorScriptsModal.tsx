@@ -158,6 +158,7 @@ export function CollectorScriptsModal({ opened, onClose }: { opened: boolean; on
           value: item.id, label: `${item.name} · ${item.status} · ${item.sha256.slice(0, 12)}`,
         }))} />
         {version.data && <>
+          <Text size="sm">Version ID <Code>{version.data.id}</Code></Text>
           <Text size="sm">SHA-256 <Code>{version.data.sha256}</Code></Text>
           <Code block>{JSON.stringify(version.data.policy, null, 2)}</Code>
           <Code block style={{ maxHeight: 260, overflow: "auto" }}>{version.data.code}</Code>

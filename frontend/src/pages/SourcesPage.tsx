@@ -819,19 +819,21 @@ export function SourcesPage() {
                           </time>
                         ))}
                       </Stack>
-                    ) : editing.kind === "scripted" ? (
-                      <Select
-                        label="Approved script version"
-                        data={approvedScripts}
-                        value={typeof draft.config.version_id === "string" ? draft.config.version_id : null}
-                        onChange={(value) => { if (value) updateDraft({ config: { version_id: value } }) }}
-                      />
                     ) : (
                       <Text size="xs" c="dimmed">
                         Invalid cron expression
                       </Text>
                     )}
                   </Box>
+                  {editing.kind === "scripted" && (
+                    <Select
+                      label="Approved script version"
+                      placeholder="Select an approved script version"
+                      data={approvedScripts}
+                      value={typeof draft.config.version_id === "string" ? draft.config.version_id : null}
+                      onChange={(value) => { if (value) updateDraft({ config: { version_id: value } }) }}
+                    />
+                  )}
                   {editing.kind === "telegram_channel" ? (
                     <Group grow>
                       <TextInput
