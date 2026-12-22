@@ -1,5 +1,5 @@
 import { useState } from "react"
-import { Button, Code, Collapse, FileInput, Group, Modal, Select, Stack, Text, Textarea, TextInput } from "@mantine/core"
+import { Button, Code, Collapse, FileButton, Group, Modal, Select, Stack, Text, Textarea, TextInput } from "@mantine/core"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 
 import { apiFetch } from "../api/client"
@@ -47,7 +47,6 @@ export function CollectorScriptsModal({ opened, onClose }: { opened: boolean; on
   const versions = useCollectorScripts(opened)
   const [selected, setSelected] = useState<string | null>(null)
   const [name, setName] = useState("")
-  const [file, setFile] = useState<File | null>(null)
   const [code, setCode] = useState("")
   const [policy, setPolicy] = useState(DEFAULT_POLICY)
   const [schemaOpen, setSchemaOpen] = useState(false)
@@ -60,7 +59,6 @@ export function CollectorScriptsModal({ opened, onClose }: { opened: boolean; on
   })
 
   const handleFileChange = async (picked: File | null) => {
-    setFile(picked)
     setError("")
     if (!picked) return
     if (picked.size > 512 * 1024) {
@@ -85,7 +83,6 @@ export function CollectorScriptsModal({ opened, onClose }: { opened: boolean; on
           method: "POST", body: JSON.stringify({ name, code, policy: JSON.parse(policy) }),
         })
         setSelected(draft.id)
-        setFile(null)
         setCode("")
         setName("")
       } else if (version.data) {
@@ -107,24 +104,28 @@ export function CollectorScriptsModal({ opened, onClose }: { opened: boolean; on
     <Modal opened={opened} onClose={onClose} title="Collector scripts" size="xl">
       <Stack gap="sm">
         <TextInput label="Script name" value={name} onChange={(event) => setName(event.currentTarget.value)} />
-        <FileInput
-          label="Load from .py file (optional)"
-          placeholder="Choose a .py file to fill the editor below"
-          accept=".py,text/x-python"
-          value={file}
-          onChange={(picked) => void handleFileChange(picked)}
-          clearable
-        />
-        <Textarea
-          label="Python script"
-          placeholder="Paste Python script here or load a .py file above"
-          value={code}
-          onChange={(event) => setCode(event.currentTarget.value)}
-          autosize
-          minRows={10}
-          maxRows={20}
-          styles={{ input: { fontFamily: "var(--dw-mono, monospace)", fontSize: 12 } }}
-        />
+        <Stack gap={4}>
+          <Group justify="space-between" align="center">
+            <Text size="sm" fw={500}>Python script</Text>
+            <FileButton onChange={(picked) => void handleFileChange(picked)} accept=".py,text/x-python">
+              {(props) => (
+                <Button {...props} size="compact-xs" variant="subtle" color="cyan">
+                  Upload script
+                </Button>
+              )}
+            </FileButton>
+          </Group>
+          <Textarea
+            aria-label="Python script"
+            placeholder="Paste Python script here or upload a .py file"
+            value={code}
+            onChange={(event) => setCode(event.currentTarget.value)}
+            autosize
+            minRows={10}
+            maxRows={20}
+            styles={{ input: { fontFamily: "var(--dw-mono, monospace)", fontSize: 12 } }}
+          />
+        </Stack>
         <Stack gap={4}>
           <Group justify="space-between" align="center">
             <Text size="sm" fw={500}>Fetch policy</Text>
