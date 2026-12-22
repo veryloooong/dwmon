@@ -38,6 +38,7 @@ class FetchPolicy(BaseModel):
 
     pages: dict[str, list[str]]
     downloads: dict[str, list[str]]
+    actions: dict[str, list[str]] = Field(default_factory=dict)
     session_hosts: list[str] = Field(default_factory=list, max_length=64)
     max_requests: int = Field(default=100, ge=1, le=10_000)
     max_download_mb: int = Field(default=2_048, ge=1, le=102_400)
@@ -61,7 +62,7 @@ class FetchPolicy(BaseModel):
             return out
         return data
 
-    @field_validator("pages", "downloads")
+    @field_validator("pages", "downloads", "actions")
     @classmethod
     def validate_routes(cls, routes: dict[str, list[str]]) -> dict[str, list[str]]:
         if len(routes) > 16:
@@ -83,7 +84,12 @@ class FetchPolicy(BaseModel):
             raise ValueError("At least one page route is required")
         if set(self.session_hosts) - self.pages.keys():
             raise ValueError("Read-only sessions require approved page routes")
+        if set(self.actions) - set(self.session_hosts):
+            raise ValueError("Action routes require hosts listed in session_hosts")
         for host in self.pages.keys() & self.downloads.keys():
             if any(within(page, file) or within(file, page) for page in self.pages[host] for file in self.downloads[host]):
                 raise ValueError("Page and download routes cannot overlap")
+        for host in self.actions.keys() & self.downloads.keys():
+            if any(within(act, file) or within(file, act) for act in self.actions[host] for file in self.downloads[host]):
+                raise ValueError("Action and download routes cannot overlap")
         return self

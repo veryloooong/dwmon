@@ -579,3 +579,126 @@ def test_script_broker_dockerfile_includes_ssrf_dependency() -> None:
     dockerfile = (Path(__file__).resolve().parents[2] / "script-broker.Dockerfile").read_text(encoding="utf-8")
     assert "app/security/ssrf.py" in dockerfile
     assert "httpx" in dockerfile
+
+
+def test_fetch_policy_actions_require_session_host_and_reject_download_overlap() -> None:
+    from app.script_runtime.protocol import FetchPolicy
+
+    valid = FetchPolicy(
+        pages={"secretline.top": ["/", "/file"]},
+        downloads={"pixeldrain.com": ["/api/file"]},
+        actions={"secretline.top": ["/like/file"]},
+        session_hosts=["secretline.top"],
+    )
+    assert valid.actions == {"secretline.top": ["/like/file"]}
+
+    with pytest.raises(ValueError, match="session_hosts"):
+        FetchPolicy(
+            pages={"secretline.top": ["/", "/file"]},
+            downloads={},
+            actions={"secretline.top": ["/like/file"]},
+            session_hosts=[],
+        )
+
+    with pytest.raises(ValueError, match="overlap"):
+        FetchPolicy(
+            pages={"secretline.top": ["/", "/file"]},
+            downloads={"secretline.top": ["/like/file"]},
+            actions={"secretline.top": ["/like/file"]},
+            session_hosts=["secretline.top"],
+        )
+
+
+async def test_broker_action_sends_bodyless_post_and_runner_handles_post_op(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.script_runtime import broker as broker_mod
+    from app.script_runtime.broker import FetchBroker, SessionExpiredError
+    from app.script_runtime.protocol import FetchPolicy
+    from app.script_runtime.runner import HostRunner
+    from app.script_runtime.sandbox import SandboxServer
+
+    sent: list[tuple[str, str, dict[str, str]]] = []
+    responses: list[tuple[int, dict[str, str]]] = [
+        (302, {"Location": "/file/abc"}),
+        (302, {"Location": "/login"}),
+    ]
+
+    class _FakeResp:
+        def __init__(self, status: int, headers: dict[str, str]) -> None:
+            self.status = status
+            self._headers = headers
+
+        def getheader(self, name: str, default: str | None = None) -> str | None:
+            return self._headers.get(name, default)
+
+        def read(self, _n: int = -1) -> bytes:
+            return b""
+
+    class _FakeConn:
+        def __init__(self, host: str, address: str, timeout: float) -> None:
+            self.host = host
+
+        def request(self, method: str, path: str, body: bytes | None = None, headers: dict[str, str] | None = None) -> None:
+            assert body in (None, b"")
+            sent.append((method, path, dict(headers or {})))
+
+        def getresponse(self) -> _FakeResp:
+            st, hdrs = responses.pop(0)
+            return _FakeResp(st, hdrs)
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(broker_mod, "_public_addresses", lambda _host: ["93.184.216.34"])
+    monkeypatch.setattr(broker_mod, "_PinnedHTTPS", _FakeConn)
+
+    pol = FetchPolicy(
+        pages={"secretline.top": ["/", "/file"]},
+        downloads={"pixeldrain.com": ["/api/file"]},
+        actions={"secretline.top": ["/like/file"]},
+        session_hosts=["secretline.top"],
+    )
+    brk = FetchBroker(pol, {"secretline.top": "sid=ok"})
+    assert brk.action("https://secretline.top/like/file/abc") is True
+    assert sent[0][0] == "POST"
+    assert sent[0][1] == "/like/file/abc"
+    assert sent[0][2]["Cookie"] == "sid=ok"
+    assert sent[0][2]["Content-Length"] == "0"
+    assert sent[0][2]["Origin"] == "https://secretline.top"
+
+    with pytest.raises(SessionExpiredError):
+        brk.action("https://secretline.top/like/file/abc")
+
+    with pytest.raises(ValueError):
+        brk.action("https://secretline.top/other/abc")
+
+    # End-to-end sandbox + runner handling {"op": "post", "url": ...}
+    sandbox_sock = tmp_path / "sb.sock"
+    sandbox_tmp = tmp_path / "sb"
+    sandbox_tmp.mkdir()
+    server = SandboxServer(scratch=sandbox_tmp)
+    srv = await server.start(sandbox_sock)
+    try:
+        posted_urls: list[str] = []
+
+        class _ActionBroker(FetchBroker):
+            def action(self, url: str) -> bool:
+                posted_urls.append(url)
+                return True
+
+        runner = HostRunner(sandbox_socket=sandbox_sock, scratch=tmp_path)
+        script = (
+            "import json\n"
+            "json.loads(input())\n"
+            "print(json.dumps({'op': 'post', 'url': 'https://secretline.top/like/file/abc'}), flush=True)\n"
+            "reply = json.loads(input())\n"
+            "assert reply == {'ok': True}\n"
+            "print(json.dumps({'op': 'done', 'skipped': 0}), flush=True)\n"
+        )
+        assert await runner.discover(script, [], _ActionBroker(pol, {"secretline.top": "sid=ok"})) == ({}, [], 0)
+        assert posted_urls == ["https://secretline.top/like/file/abc"]
+    finally:
+        srv.close()
+        await srv.wait_closed()
+

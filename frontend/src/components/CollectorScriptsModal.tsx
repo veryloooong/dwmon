@@ -25,6 +25,7 @@ const DEFAULT_POLICY = `{
 const FETCH_POLICY_SCHEMA_REF = `FetchPolicy JSON schema (HTTPS only, extra keys forbidden):
 - pages            (required) { "host": ["/prefix", ...] }   1-16 hosts, 1-16 path prefixes each
 - downloads        (required) { "host": ["/prefix", ...] }   0-16 hosts; cannot overlap pages on same host
+- actions          (optional) { "host": ["/prefix", ...] }   body-less POST routes on session_hosts (default {})
 - session_hosts    (optional) ["host", ...]                  subset of pages keys using broker cookies (default [])
 - max_requests     (optional) integer 1 - 10,000             default 100
 - max_download_mb  (optional) integer 1 - 102,400 (100 GiB)  default 2048 (legacy max_download_bytes also accepted)

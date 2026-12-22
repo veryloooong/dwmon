@@ -90,6 +90,13 @@ class HostRunner:
                     await write_frame(script_in, {"unavailable": True})
                 else:
                     await write_frame(script_in, {"html": page})
+            elif action == "post" and isinstance(request.get("url"), str):
+                try:
+                    await asyncio.to_thread(broker.action, request["url"])
+                except PageUnavailable:
+                    await write_frame(script_in, {"unavailable": True})
+                else:
+                    await write_frame(script_in, {"ok": True})
             elif action in {"item", "skip"} and isinstance(request.get("id"), str):
                 item_id = request["id"]
                 if not ITEM_ID.fullmatch(item_id) or len(items) + len(ignored) >= MAX_ITEMS:
