@@ -1714,5 +1714,77 @@ async def test_pipeline_promotes_account_identity_class_on_higher_ranked_finding
     assert acc.finding_count == 2
 
 
+async def test_reap_orphaned_api_runs_marks_manual_and_dry_run_failed_leaves_scheduled() -> None:
+    from app.db.models import RunStage
+    from app.workers.tasks import reap_orphaned_api_runs
+
+    engine, factory = create_engine_and_sessionmaker("sqlite+aiosqlite:///:memory:")
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+
+        now = datetime.now(UTC)
+        async with factory() as session:
+            src = Source(name="orphan-test", kind="fake_test", enabled=True, config={}, checkpoint={})
+            await SqlAlchemySourceRepository(session).create(src)
+
+            manual_run = PipelineRun(
+                source_id=src.id, trigger="manual", status=RunStatus.RUNNING.value, started_at=now, metrics={}
+            )
+            dry_run = PipelineRun(
+                source_id=src.id, trigger="dry_run", status=RunStatus.RUNNING.value, started_at=now, metrics={}
+            )
+            sched_run = PipelineRun(
+                source_id=src.id, trigger="scheduled", status=RunStatus.RUNNING.value, started_at=now, metrics={}
+            )
+            session.add_all([manual_run, dry_run, sched_run])
+            await session.flush()
+
+            manual_stage = RunStage(
+                run_id=manual_run.id, stage="fetch", status=StageStatus.RUNNING.value, started_at=now, metrics={}
+            )
+            manual_done_stage = RunStage(
+                run_id=manual_run.id, stage="process", status=StageStatus.SUCCEEDED.value, started_at=now, metrics={}
+            )
+            sched_stage = RunStage(
+                run_id=sched_run.id, stage="fetch", status=StageStatus.RUNNING.value, started_at=now, metrics={}
+            )
+            session.add_all([manual_stage, manual_done_stage, sched_stage])
+            await session.commit()
+            manual_id, dry_id, sched_id = manual_run.id, dry_run.id, sched_run.id
+            manual_stage_id, manual_done_stage_id, sched_stage_id = (
+                manual_stage.id, manual_done_stage.id, sched_stage.id
+            )
+
+        reap_ts = now + timedelta(minutes=1)
+        reaped = await reap_orphaned_api_runs(factory, now=reap_ts)
+        assert reaped == 2
+
+        async with factory() as session:
+            m = await session.get(PipelineRun, manual_id)
+            d = await session.get(PipelineRun, dry_id)
+            s = await session.get(PipelineRun, sched_id)
+            assert m is not None and d is not None and s is not None
+            assert m.status == RunStatus.FAILED.value
+            assert m.error_summary == "API restarted before completion"
+            assert m.finished_at is not None
+            assert d.status == RunStatus.FAILED.value
+            assert d.error_summary == "API restarted before completion"
+            assert d.finished_at is not None
+            assert s.status == RunStatus.RUNNING.value
+            assert s.finished_at is None
+
+            ms = await session.get(RunStage, manual_stage_id)
+            mds = await session.get(RunStage, manual_done_stage_id)
+            ss = await session.get(RunStage, sched_stage_id)
+            assert ms is not None and ms.status == StageStatus.FAILED.value
+            assert ms.log_excerpt == "API restarted before completion"
+            assert mds is not None and mds.status == StageStatus.SUCCEEDED.value
+            assert ss is not None and ss.status == StageStatus.RUNNING.value
+    finally:
+        await engine.dispose()
+
+
+
 
 

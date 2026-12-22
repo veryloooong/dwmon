@@ -1,4 +1,5 @@
 import asyncio
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -27,7 +28,9 @@ from app.security.crypto import FernetPasswordCipher
 from app.services.export_service import SlidingWindowRateLimiter
 from app.services.login_rate_limiter import LoginRateLimiter
 from app.services.telegram_sessions import TelegramSessionManager
-from app.workers.tasks import build_default_registry
+from app.workers.tasks import build_default_registry, reap_orphaned_api_runs
+
+_logger = logging.getLogger(__name__)
 
 _API_SECURITY_HEADERS: tuple[tuple[bytes, bytes], ...] = (
     (b"x-content-type-options", b"nosniff"),
@@ -88,6 +91,12 @@ def create_app(
 
     @asynccontextmanager
     async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        try:
+            reaped = await reap_orphaned_api_runs(_app.state.session_factory)
+            if reaped:
+                _logger.warning("Reaped %d orphaned API pipeline run(s) on startup", reaped)
+        except Exception as exc:
+            _logger.warning("Skipping orphaned API run reap on startup (%s)", type(exc).__name__)
         started = asyncio.Event()
         stop = asyncio.Event()
 

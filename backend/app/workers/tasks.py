@@ -108,6 +108,46 @@ async def reap_stale_running_runs(
     return reaped
 
 
+async def reap_orphaned_api_runs(
+    factory: async_sessionmaker[AsyncSession],
+    *,
+    now: datetime | None = None,
+) -> int:
+    """Mark in-process API runs (manual/dry_run) left running across an API restart as failed."""
+    ts = now or datetime.now(UTC)
+    reaped = 0
+    async with factory() as session:
+        candidates = (
+            await session.scalars(
+                select(PipelineRun).where(
+                    PipelineRun.status == RunStatus.RUNNING.value,
+                    PipelineRun.trigger.in_(("manual", "dry_run")),
+                )
+            )
+        ).all()
+        for run in candidates:
+            run.status = RunStatus.FAILED.value
+            run.finished_at = ts
+            run.error_summary = "API restarted before completion"
+            stages = (
+                await session.scalars(
+                    select(RunStage).where(
+                        RunStage.run_id == run.id,
+                        RunStage.status == StageStatus.RUNNING.value,
+                    )
+                )
+            ).all()
+            for stage in stages:
+                stage.status = StageStatus.FAILED.value
+                stage.finished_at = ts
+                if not stage.log_excerpt:
+                    stage.log_excerpt = "API restarted before completion"
+            reaped += 1
+        if reaped:
+            await session.commit()
+    return reaped
+
+
 async def startup(ctx: dict[str, Any]) -> None:
     cfg = get_settings()
     engine, factory = create_engine_and_sessionmaker(cfg.database_url)
