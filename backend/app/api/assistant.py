@@ -443,7 +443,7 @@ async def chat(body: Question, request: Request, session: Session, user: Member)
 
     try:
         provider_host = _provider_host(cfg.endpoint_url)
-        daily_budget = getattr(getattr(state, "settings", None), "assistant_daily_token_budget", 100_000)
+        daily_budget = getattr(getattr(state, "settings", None), "assistant_daily_token_budget", 2_000_000)
         store = await admit(
             request,
             session,
@@ -521,7 +521,7 @@ async def chat(body: Question, request: Request, session: Session, user: Member)
         usage_sink: dict[str, int] = {"tokens": 0}
         failure_class: str | None = None
         try:
-            async with asyncio.timeout(90):
+            async with asyncio.timeout(180):
                 reply = []
                 check_at = 0
                 async for event, data in complete(

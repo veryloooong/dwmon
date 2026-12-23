@@ -326,15 +326,17 @@ async def test_provider_cannot_echo_key_in_split_chunks(api_client, configure_as
     assert PROVIDER_KEY not in "".join(data["text"] for event, data in events if event == "delta")
 
 
-async def test_context_has_system_prompt_and_three_previous_exchanges(api_client, configure_assistant, provider):
+async def test_context_preserves_previous_exchanges_and_resets_on_reconfigure(
+    api_client, configure_assistant, provider
+):
     headers = await configure_assistant()
-    for i in range(4):
+    for i in range(5):
         provider[1].append(completion({"content": f"Answer {i}"}, "stop"))
         assert read_events(await chat(api_client, headers, f"Ask {i}"))[-1][0] == "done"
     sent = provider[0][-1]["messages"]
     assert sent[0]["role"] == "system"
     assert [m["content"] for m in sent[1:]] == [
-        "Ask 0", "Answer 0", "Ask 1", "Answer 1", "Ask 2", "Answer 2", "Ask 3",
+        "Ask 0", "Answer 0", "Ask 1", "Answer 1", "Ask 2", "Answer 2", "Ask 3", "Answer 3", "Ask 4",
     ]
     await configure_assistant()
     provider[1].append(completion({"content": "New context"}, "stop"))

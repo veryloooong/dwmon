@@ -295,11 +295,12 @@ def test_build_provider_headers_session_and_overrides():
     assert "CommandCode-Session-Id" not in overridden
 
 
-def test_context_preserves_three_complete_pairs_without_orphaned_assistant():
+def test_context_preserves_all_matching_revision_pairs():
     rev = uuid4()
+    other_rev = uuid4()
     history = [
-        {"revision": str(rev), "message": f"q{i}", "reply": f"a{i}"}
-        for i in range(1, 5)
+        {"revision": str(other_rev), "message": "old", "reply": "ignored"},
+        *({"revision": str(rev), "message": f"q{i}", "reply": f"a{i}"} for i in range(1, 5)),
     ]
     messages = assistant.context(history, rev, "q5")
     assert [m["role"] for m in messages] == [
@@ -311,8 +312,20 @@ def test_context_preserves_three_complete_pairs_without_orphaned_assistant():
         "user",
         "assistant",
         "user",
+        "assistant",
+        "user",
     ]
-    assert [m["content"] for m in messages[1:]] == ["q2", "a2", "q3", "a3", "q4", "a4", "q5"]
+    assert [m["content"] for m in messages[1:]] == ["q1", "a1", "q2", "a2", "q3", "a3", "q4", "a4", "q5"]
+
+
+async def test_length_finish_flushes_streamed_text_and_rejects_empty(monkeypatch):
+    _, events = await _run(monkeypatch, [[_text_chunk("Partial summary.", finish="length")]])
+    text = "".join(data["text"] for kind, data in events if kind == "delta")
+    assert "Partial summary." in text
+    assert "truncated" in text.lower()
+
+    with pytest.raises(ValueError, match="Incomplete answer"):
+        await _run(monkeypatch, [[_text_chunk("", finish="length")]])
 
 
 async def test_parallel_tool_calls_allow_up_to_twelve_and_reject_thirteenth(monkeypatch):

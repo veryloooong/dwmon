@@ -222,7 +222,7 @@ async def read_tool(repo: AssistantReads, name: str, args: dict) -> dict:
 def context(history: list[dict], revision: UUID, message: str) -> list[dict]:
     previous = [
         {"role": role, "content": exchange[key]}
-        for exchange in history[-3:]
+        for exchange in history
         if exchange["revision"] == str(revision)
         for role, key in (("user", "message"), ("assistant", "reply"))
     ]
@@ -262,8 +262,8 @@ async def complete(
     admin: bool,
     invoke: Callable[[str, dict], Awaitable[dict]],
     *,
-    max_tokens: int = 2048,
-    max_total_tokens: int = 4096,
+    max_tokens: int | None = None,
+    max_total_tokens: int = 131_072,
     usage_sink: dict[str, int] | None = None,
     on_tool_error: Callable[[str, str, str], Awaitable[None]] | None = None,
     session_id: str | None = None,
@@ -287,26 +287,27 @@ async def complete(
     request_headers = build_provider_headers(endpoint_url, session_id or str(uuid4()), extra_headers)
     try:
         async with make_pinned_async_client() as http:
-            client = AsyncOpenAI(api_key=key, base_url=endpoint_url, http_client=http, max_retries=0, timeout=25)
+            client = AsyncOpenAI(api_key=key, base_url=endpoint_url, http_client=http, max_retries=0, timeout=60)
             pending = ""
             size = 0
             for _ in range(8):
                 remaining_output = max_total_tokens - output_tokens_used
                 if remaining_output <= 0:
                     raise ValueError("Token budget exceeded")
-                round_max_tokens = min(max_tokens, remaining_output)
                 prompt_chars = sum(len(json.dumps(m, default=str)) for m in messages)
                 estimated_tokens += _estimate_tokens(prompt_chars)
                 round_out_chars = 0
+                body: dict = {
+                    "model": model,
+                    "messages": messages,
+                    "tools": tools,
+                    "stream": True,
+                }
+                if max_tokens is not None:
+                    body["max_tokens"] = min(max_tokens, remaining_output)
                 stream = await client.post(
                     endpoint_url,
-                    body={
-                        "model": model,
-                        "messages": messages,
-                        "tools": tools,
-                        "stream": True,
-                        "max_tokens": round_max_tokens,
-                    },
+                    body=body,
                     cast_to=ChatCompletion,
                     options={"security": {"bearer_auth": True}, "headers": request_headers},
                     stream=True,
@@ -315,6 +316,7 @@ async def complete(
                 calls = {}
                 finished = None
                 round_reported = 0
+                streamed_text = False
                 async with stream:
                     async for chunk in stream:
                         usage = getattr(chunk, "usage", None)
@@ -326,9 +328,10 @@ async def complete(
                         finished = choice.finish_reason or finished
                         delta = choice.delta
                         size += len(delta.model_dump_json(exclude_none=True))
-                        if size > 131072:
+                        if size > 2_097_152:
                             raise ValueError("Response limit")
                         if delta.content:
+                            streamed_text = True
                             round_out_chars += len(delta.content)
                             pending += delta.content
                             if key in pending:
@@ -359,11 +362,16 @@ async def complete(
                 estimated_tokens += round_out_est
                 reported_tokens += round_reported
                 if not calls:
-                    if finished != "stop":
-                        raise ValueError("Incomplete answer")
-                    if pending:
-                        yield "delta", {"text": pending}
-                    return
+                    if finished == "stop":
+                        if pending:
+                            yield "delta", {"text": pending}
+                        return
+                    if finished == "length" and streamed_text:
+                        if pending:
+                            yield "delta", {"text": pending}
+                        yield "delta", {"text": "\n\n*(Response truncated at output token limit.)*"}
+                        return
+                    raise ValueError("Incomplete answer")
                 messages.append({"role": "assistant", "tool_calls": list(calls.values())})
                 for call in calls.values():
                     fn = call["function"]
