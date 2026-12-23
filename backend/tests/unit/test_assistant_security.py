@@ -314,3 +314,21 @@ def test_context_preserves_three_complete_pairs_without_orphaned_assistant():
     ]
     assert [m["content"] for m in messages[1:]] == ["q2", "a2", "q3", "a3", "q4", "a4", "q5"]
 
+
+async def test_parallel_tool_calls_allow_up_to_twelve_and_reject_thirteenth(monkeypatch):
+    six_calls = [_tool_chunk("get_system_summary", "{}", index=i) for i in range(6)]
+    _, events = await _run(monkeypatch, [six_calls, [_text_chunk("All six ok.", finish="stop")]])
+    assert ("delta", {"text": "All six ok."}) in events
+
+    with pytest.raises(ValueError, match="Tool limit"):
+        await _run(monkeypatch, [[_tool_chunk("get_system_summary", "{}", index=12)]])
+
+
+def test_assistant_failure_surfaces_only_known_static_labels():
+    from app.api.assistant import _assistant_failure
+
+    assert _assistant_failure(ValueError("Tool limit")) == "tool limit"
+    assert _assistant_failure(ValueError("Incomplete answer")) == "incomplete answer"
+    assert _assistant_failure(ValueError("secret-provider-detail")) == "invalid tool call or response"
+
+

@@ -290,7 +290,7 @@ async def complete(
             client = AsyncOpenAI(api_key=key, base_url=endpoint_url, http_client=http, max_retries=0, timeout=25)
             pending = ""
             size = 0
-            for _ in range(5):
+            for _ in range(8):
                 remaining_output = max_total_tokens - output_tokens_used
                 if remaining_output <= 0:
                     raise ValueError("Token budget exceeded")
@@ -341,7 +341,7 @@ async def complete(
                                 yield "delta", {"text": pending[: len(pending) - keep]}
                                 pending = pending[len(pending) - keep :]
                         for part in delta.tool_calls or ():
-                            if part.index not in range(4):
+                            if part.index not in range(12):
                                 raise ValueError("Tool limit")
                             call = calls.setdefault(
                                 part.index,

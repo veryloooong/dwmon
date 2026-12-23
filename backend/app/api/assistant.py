@@ -145,6 +145,18 @@ def _provider_host(endpoint_url: str) -> str:
     return (urlsplit(endpoint_url).hostname or "").lower()
 
 
+_SAFE_VALUE_ERRORS: frozenset[str] = frozenset({
+    "Token budget exceeded",
+    "Response limit",
+    "Unsafe provider output",
+    "Tool limit",
+    "Incomplete answer",
+    "Tool unavailable",
+    "Invalid tool arguments",
+    "Round limit",
+})
+
+
 def _assistant_failure(exc: Exception) -> str:
     """Return a fixed safe failure label without leaking exception messages or secrets."""
     if isinstance(exc, APITimeoutError):
@@ -158,6 +170,9 @@ def _assistant_failure(exc: Exception) -> str:
     if isinstance(exc, HTTPException):
         return f"validation failed ({exc.status_code})"
     if isinstance(exc, ValueError):
+        label = str(exc)
+        if label in _SAFE_VALUE_ERRORS:
+            return label.lower()
         return "invalid tool call or response"
     return safe_failure(exc)
 
