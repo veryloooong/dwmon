@@ -1088,6 +1088,67 @@ async def test_detached_chat_job_resume_isolation_and_cancel(api_client, login_a
     assert (await api_client.get("/api/v1/assistant/chat/active", headers=admin)).json()["active"] is False
 
 
+async def test_settings_and_test_provider_reuse_saved_key_only_for_same_endpoint(
+    api_client, login_as, provider
+):
+    admin = await login_as("admin")
+
+    # Initial save without api_key is rejected.
+    missing_initial = await api_client.put(
+        SETTINGS,
+        headers=admin,
+        json={"endpoint_url": PROVIDER_URL, "model": MODEL},
+    )
+    assert missing_initial.status_code == 422
+
+    # Save with explicit key.
+    created = await api_client.put(
+        SETTINGS,
+        headers=admin,
+        json={"endpoint_url": PROVIDER_URL, "model": MODEL, "api_key": PROVIDER_KEY},
+    )
+    assert created.status_code == 200
+
+    # Switching model/headers on the same endpoint without api_key succeeds.
+    updated = await api_client.put(
+        SETTINGS,
+        headers=admin,
+        json={
+            "endpoint_url": PROVIDER_URL,
+            "model": "other-model",
+            "api_key": "   ",
+            "extra_headers": {"X-Cmd-Zdr": "1"},
+        },
+    )
+    assert updated.status_code == 200
+    assert updated.json()["model"] == "other-model"
+    assert updated.json()["key_configured"] is True
+    assert updated.json()["extra_headers"] == {"X-Cmd-Zdr": "1"}
+
+    # Test endpoint reuses stored key on the same endpoint URL.
+    provider[1].append(completion({"content": "OK"}, "stop"))
+    tested = await api_client.post(
+        f"{SETTINGS}/test",
+        headers=admin,
+        json={"endpoint_url": PROVIDER_URL, "model": MODEL},
+    )
+    assert tested.status_code == 200
+    assert tested.json() == {"status": "ok"}
+
+    # Changing endpoint_url without re-entering api_key is blocked on both PUT and test.
+    new_url = "https://other.example.invalid/v1/chat/completions"
+    assert (await api_client.put(
+        SETTINGS,
+        headers=admin,
+        json={"endpoint_url": new_url, "model": "other-model"},
+    )).status_code == 422
+    assert (await api_client.post(
+        f"{SETTINGS}/test",
+        headers=admin,
+        json={"endpoint_url": new_url, "model": "other-model", "api_key": ""},
+    )).status_code == 422
+
+
 @pytest.mark.parametrize("role, status", [(None, 401), ("viewer", 403), ("analyst", 403)])
 async def test_only_admin_can_delete_provider_settings(api_client, login_as, role, status):
     headers = {} if role is None else await login_as(role)

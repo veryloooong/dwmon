@@ -1309,7 +1309,7 @@ export interface components {
              * Api Key
              * Format: password
              */
-            api_key: string;
+            api_key?: string | null;
             /**
              * Endpoint Url
              * @description Full public HTTPS URL that accepts OpenAI-compatible Chat Completions requests.

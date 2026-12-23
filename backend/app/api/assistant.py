@@ -60,7 +60,7 @@ class ProviderInput(BaseModel):
         description="Full public HTTPS URL that accepts OpenAI-compatible Chat Completions requests.",
     )
     model: str = Field(min_length=1, max_length=128)
-    api_key: SecretStr = Field(min_length=1, max_length=1024)
+    api_key: SecretStr | None = Field(default=None, max_length=1024)
     extra_headers: dict[str, str] = Field(default_factory=dict)
 
     @field_validator("extra_headers")
@@ -109,9 +109,13 @@ class ProviderInput(BaseModel):
 
     @field_validator("api_key")
     @classmethod
-    def check_key(cls, value: SecretStr) -> SecretStr:
+    def check_key(cls, value: SecretStr | None) -> SecretStr | None:
+        if value is None:
+            return None
         key = value.get_secret_value().strip()
-        if not key or not key.isascii() or not key.isprintable():
+        if not key:
+            return None
+        if not key.isascii() or not key.isprintable():
             raise ValueError("Invalid provider key")
         return SecretStr(key)
 
@@ -256,15 +260,29 @@ async def settings(session: Session, user: Admin) -> ProviderView:
     )
 
 
+async def _resolve_provider_key(
+    session: AsyncSession, body: ProviderInput, cipher: Any
+) -> tuple[str | None, bytes]:
+    if body.api_key is not None:
+        raw = body.api_key.get_secret_value()
+        return raw, cipher.encrypt_bytes(raw.encode())
+    existing = await session.get(AssistantSettings, 1)
+    if existing is None:
+        raise HTTPException(422, "Enter a provider API key.")
+    if existing.endpoint_url != body.endpoint_url:
+        raise HTTPException(422, "Re-enter the API key when changing the endpoint URL.")
+    return None, existing.key_encrypted
+
+
 @router.put("/settings")
 async def configure(body: ProviderInput, request: Request, session: Session, user: Admin) -> ProviderView:
-    key = body.api_key.get_secret_value().strip()
+    _, key_encrypted = await _resolve_provider_key(session, body, request.app.state.cipher)
     await session.merge(
         AssistantSettings(
             id=1,
             endpoint_url=body.endpoint_url,
             model=body.model,
-            key_encrypted=request.app.state.cipher.encrypt_bytes(key.encode()),
+            key_encrypted=key_encrypted,
             revision=uuid4(),
             extra_headers=body.extra_headers,
         )
@@ -392,6 +410,8 @@ async def admit(
 
 @router.post("/settings/test")
 async def test_provider(body: ProviderInput, request: Request, session: Session, user: Admin) -> ProviderTestResult:
+    raw_key, key_encrypted = await _resolve_provider_key(session, body, request.app.state.cipher)
+    active_key = raw_key if raw_key is not None else request.app.state.cipher.decrypt_bytes(key_encrypted).decode()
     await admit(
         request,
         session,
@@ -411,7 +431,7 @@ async def test_provider(body: ProviderInput, request: Request, session: Session,
             async for event, data in complete(
                 body.endpoint_url,
                 body.model,
-                body.api_key.get_secret_value(),
+                active_key,
                 [{"role": "user", "content": "Reply with OK."}],
                 True,
                 reject_tool_call,

@@ -29,9 +29,18 @@ export function ProviderSettings() {
     queryFn: () => apiFetch<Provider>("/assistant/settings"),
   })
   const [key, setKey] = useState("")
+  const [endpointUrl, setEndpointUrl] = useState("")
   const [operation, setOperation] = useState<"save" | "test" | "remove" | null>(null)
   const [saved, setSaved] = useState(false)
   const [feedback, setFeedback] = useState<{ text: string; error?: boolean }>()
+
+  useEffect(() => {
+    if (data) setEndpointUrl(data.endpoint_url)
+  }, [data])
+
+  const hasSavedKey = Boolean(data?.key_configured || saved)
+  const endpointChanged = endpointUrl.trim() !== (data?.endpoint_url ?? "")
+  const keyRequired = !hasSavedKey || endpointChanged
 
   async function removeProvider() {
     if (operation) return
@@ -56,7 +65,8 @@ export function ProviderSettings() {
         <Text fw={600}>AI assistant provider</Text>
         <Text size="sm" c="dimmed">
           Admins and analysts can send messages and masked findings to this OpenAI-compatible provider.
-          Enter the key each time you save. Saving resets the context sent to the provider.
+          Leave the key blank to keep the saved key when changing only the model or headers.
+          Saving resets the context sent to the provider.
         </Text>
         {isError && <Alert color="red">Could not load provider settings.</Alert>}
         {data && (
@@ -88,8 +98,8 @@ export function ProviderSettings() {
             const body: ProviderInput = {
               endpoint_url: String(fields.get("endpoint_url")).trim(),
               model: String(fields.get("model")).trim(),
-              api_key: key,
               extra_headers: extraHeaders,
+              ...(key.trim() !== "" ? { api_key: key } : {}),
             }
             setOperation(action)
             setFeedback(undefined)
@@ -118,11 +128,12 @@ export function ProviderSettings() {
             <Stack gap="sm">
               <Group grow>
                 <TextInput name="endpoint_url" label="Chat Completions-compatible endpoint URL" type="url" required
-                  defaultValue={data.endpoint_url} placeholder="https://provider.example/v1/chat/completions" />
+                  value={endpointUrl} onChange={e => setEndpointUrl(e.currentTarget.value)}
+                  placeholder="https://provider.example/v1/chat/completions" />
                 <TextInput name="model" label="Provider model" required defaultValue={data.model} />
               </Group>
-              <PasswordInput aria-label="Provider API key" label="Provider API key" required autoComplete="new-password"
-                placeholder={data.key_configured || saved ? "Key configured" : "Enter provider key"}
+              <PasswordInput aria-label="Provider API key" label="Provider API key" required={keyRequired} autoComplete="new-password"
+                placeholder={keyRequired ? "Enter provider key" : "Leave blank to keep saved key"}
                 value={key} onChange={e => setKey(e.currentTarget.value)} />
               <Textarea
                 name="extra_headers"
