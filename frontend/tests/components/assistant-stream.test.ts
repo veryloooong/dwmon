@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 
-import { streamChat } from "../../src/api/assistant"
+import { resumeChatStream, streamChat } from "../../src/api/assistant"
 
 afterEach(() => vi.unstubAllGlobals())
 
-function sseResponse(chunks: string[]) {
+function sseResponse(chunks: string[], extraHeaders?: Record<string, string>) {
   const encoder = new TextEncoder()
   const stream = new ReadableStream<Uint8Array>({
     start(controller) {
@@ -16,7 +16,7 @@ function sseResponse(chunks: string[]) {
   })
   return new Response(stream, {
     status: 200,
-    headers: { "Content-Type": "text/event-stream" },
+    headers: { "Content-Type": "text/event-stream", ...extraHeaders },
   })
 }
 
@@ -82,5 +82,49 @@ describe("streamChat", () => {
     expect(onToolCall.mock.calls).toEqual([
       [{ name: "get_system_summary", label: "Get system summary" }],
     ])
+  })
+
+  it("reports X-Assistant-Job-Id via onJobId callback", async () => {
+    vi.stubGlobal(
+      "fetch",
+      async () =>
+        sseResponse(
+          ['event: delta\ndata: {"text":"Ok"}\n\n', "event: done\ndata: {}\n\n"],
+          { "X-Assistant-Job-Id": "job-123" },
+        ),
+    )
+
+    const append = vi.fn()
+    const preview = vi.fn()
+    const onJobId = vi.fn()
+    await streamChat("Hi", new AbortController().signal, append, preview, undefined, onJobId)
+
+    expect(onJobId).toHaveBeenCalledWith("job-123")
+    expect(append).toHaveBeenCalledWith("Ok")
+  })
+})
+
+describe("resumeChatStream", () => {
+  it("replays delta and tool_call frames from the job stream endpoint", async () => {
+    const fetchMock = vi.fn(async () =>
+      sseResponse([
+        'event: tool_call\ndata: {"name":"query_findings","label":"Query findings"}\n\n',
+        'event: delta\ndata: {"text":"Resumed"}\n\n',
+        "event: done\ndata: {}\n\n",
+      ]),
+    )
+    vi.stubGlobal("fetch", fetchMock)
+
+    const append = vi.fn()
+    const preview = vi.fn()
+    const onToolCall = vi.fn()
+    await resumeChatStream("job-456", new AbortController().signal, append, preview, onToolCall)
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/v1/assistant/chat/job-456/stream",
+      expect.objectContaining({ method: "GET" }),
+    )
+    expect(onToolCall).toHaveBeenCalledWith({ name: "query_findings", label: "Query findings" })
+    expect(append).toHaveBeenCalledWith("Resumed")
   })
 })

@@ -28,6 +28,7 @@ from app.repositories.sqlalchemy import SqlAlchemyScopeRepository
 from app.security.secret_filter import contains_secret, extract_secret_hash_candidates
 from app.security.ssrf import validate_outbound_url_syntax
 from app.services.assistant import AssistantDraft, complete, context, read_tool
+from app.services.assistant_jobs import AssistantJobManager
 from app.services.run_log_failures import safe_failure
 
 _logger = logging.getLogger(__name__)
@@ -139,6 +140,20 @@ class Exchange(BaseModel):
 class Preview(BaseModel):
     status: str
     metrics: dict[str, int]
+
+
+class ActiveChatView(BaseModel):
+    active: bool
+    job_id: UUID | None = None
+    message: str | None = None
+
+
+def _get_jobs(request: Request) -> AssistantJobManager:
+    jobs = getattr(request.app.state, "assistant_jobs", None)
+    if jobs is None:
+        jobs = AssistantJobManager()
+        request.app.state.assistant_jobs = jobs
+    return jobs
 
 
 def _provider_host(endpoint_url: str) -> str:
@@ -263,6 +278,7 @@ async def configure(body: ProviderInput, request: Request, session: Session, use
         extra_header_names=sorted(body.extra_headers),
     )
     await session.commit()
+    await _get_jobs(request).cancel_all()
     return ProviderView(
         endpoint_url=body.endpoint_url,
         model=body.model,
@@ -272,7 +288,7 @@ async def configure(body: ProviderInput, request: Request, session: Session, use
 
 
 @router.delete("/settings", status_code=204)
-async def remove_settings(session: Session, user: Admin) -> None:
+async def remove_settings(request: Request, session: Session, user: Admin) -> None:
     row = await session.get(AssistantSettings, 1)
     if row is not None:
         diff: dict[str, Any] = {
@@ -285,6 +301,7 @@ async def remove_settings(session: Session, user: Admin) -> None:
         diff = {"removed": False}
     audit(session, user, "settings_delete", **diff)
     await session.commit()
+    await _get_jobs(request).cancel_all()
 
 
 @router.get("/history")
@@ -295,6 +312,7 @@ async def history(request: Request, session: Session, user: Member) -> list[Exch
 
 @router.delete("/history", status_code=204)
 async def clear_history(request: Request, session: Session, user: Member) -> None:
+    await _get_jobs(request).cancel_user(user.id)
     await Conversations(session, request.app.state.cipher, user.id).clear()
     audit(session, user, "clear")
     await session.commit()
@@ -331,11 +349,16 @@ class _BoundedChatStreamResponse(StreamingResponse):
         events: AsyncGenerator[str, None],
         limiter: RunLogStreamLimiter | None,
         user_id: UUID,
+        *,
+        job_id: UUID | None = None,
     ) -> None:
+        headers = {"Cache-Control": "no-store", "X-Accel-Buffering": "no"}
+        if job_id is not None:
+            headers["X-Assistant-Job-Id"] = str(job_id)
         super().__init__(
             events,
             media_type="text/event-stream",
-            headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+            headers=headers,
         )
         self._events = events
         self._limiter = limiter
@@ -437,6 +460,10 @@ async def chat(body: Question, request: Request, session: Session, user: Member)
     if hash_candidates and await SqlAlchemyAssistantReads(session, user.id).has_matching_password_prefix(hash_candidates):
         raise HTTPException(422, "Remove credentials before sending a message")
 
+    jobs = _get_jobs(request)
+    if jobs.get_active(user.id) is not None:
+        raise HTTPException(409, "An assistant request is already in progress")
+
     stream_limiter: RunLogStreamLimiter | None = getattr(state, "assistant_stream_limiter", None)
     if stream_limiter is not None and not stream_limiter.acquire(user.id):
         raise HTTPException(429, "Too many concurrent assistant chats")
@@ -457,6 +484,11 @@ async def chat(body: Question, request: Request, session: Session, user: Member)
         messages = context(history_rows, cfg.revision, body.message)
         extra_headers = dict(cfg.extra_headers or {})
         await session.commit()
+        job = jobs.create(user.id, body.message)
+    except ValueError:
+        if stream_limiter is not None:
+            stream_limiter.release(user.id)
+        raise HTTPException(409, "An assistant request is already in progress") from None
     except BaseException:
         if stream_limiter is not None:
             stream_limiter.release(user.id)
@@ -517,13 +549,14 @@ async def chat(body: Question, request: Request, session: Session, user: Member)
                 audit(db, user, "tool", **tool_diff)
                 await db.commit()
 
-    async def events():
+    async def _run_job() -> None:
         usage_sink: dict[str, int] = {"tokens": 0}
         failure_class: str | None = None
+        terminal_event: tuple[str, dict[str, Any]] = ("done", {})
         try:
             async with asyncio.timeout(180):
-                reply = []
-                check_at = 0
+                reply: list[str] = []
+                check_at = 0.0
                 async for event, data in complete(
                     cfg.endpoint_url,
                     cfg.model,
@@ -542,14 +575,16 @@ async def chat(body: Question, request: Request, session: Session, user: Member)
                         check_at = monotonic() + 1
                     if event == "delta":
                         reply.append(data["text"])
-                    yield f"event: {event}\ndata: {json.dumps(data)}\n\n"
+                    await job.publish(event, data)
                 async with state.session_factory() as db:
                     await authorize(db)
                     await Conversations(db, state.cipher, user.id).append(
                         cfg.revision, body.message, "".join(reply), session_id=session_id
                     )
                     await db.commit()
-            yield "event: done\ndata: {}\n\n"
+        except asyncio.CancelledError:
+            failure_class = "cancelled"
+            terminal_event = ("error", {"message": "Assistant request cancelled"})
         except Exception as exc:
             failure_class = _assistant_failure(exc)
             _logger.warning(
@@ -558,7 +593,7 @@ async def chat(body: Question, request: Request, session: Session, user: Member)
                 type(exc).__name__,
                 provider_host,
             )
-            yield 'event: error\ndata: {"message":"Assistant request failed"}\n\n'
+            terminal_event = ("error", {"message": "Assistant request failed"})
         finally:
             if usage_sink["tokens"] > 0 or failure_class is not None:
                 with suppress(Exception):
@@ -572,5 +607,43 @@ async def chat(body: Question, request: Request, session: Session, user: Member)
                             usage_diff["error"] = failure_class
                         audit(db, user, "usage", **usage_diff)
                         await db.commit()
+            await job.finish(*terminal_event)
 
-    return _BoundedChatStreamResponse(events(), limiter=stream_limiter, user_id=user.id)
+    job.task = asyncio.create_task(_run_job())
+    return _BoundedChatStreamResponse(
+        jobs.subscribe(job),
+        limiter=stream_limiter,
+        user_id=user.id,
+        job_id=job.job_id,
+    )
+
+
+@router.get("/chat/active", response_model=ActiveChatView)
+async def active_chat(request: Request, user: Member) -> ActiveChatView:
+    job = _get_jobs(request).get_active(user.id)
+    if job is None:
+        return ActiveChatView(active=False)
+    return ActiveChatView(active=True, job_id=job.job_id, message=job.message)
+
+
+@router.get("/chat/{job_id}/stream", response_class=StreamingResponse)
+async def stream_active_chat(job_id: UUID, request: Request, user: Member):
+    jobs = _get_jobs(request)
+    job = jobs.get_for_user(job_id, user.id)
+    if job is None:
+        raise HTTPException(404, "Assistant job not found")
+    stream_limiter: RunLogStreamLimiter | None = getattr(request.app.state, "assistant_stream_limiter", None)
+    if stream_limiter is not None and not stream_limiter.acquire(user.id):
+        raise HTTPException(429, "Too many concurrent assistant chats")
+    return _BoundedChatStreamResponse(
+        jobs.subscribe(job),
+        limiter=stream_limiter,
+        user_id=user.id,
+        job_id=job.job_id,
+    )
+
+
+@router.delete("/chat/{job_id}", status_code=204)
+async def cancel_chat(job_id: UUID, request: Request, user: Member) -> None:
+    if not await _get_jobs(request).cancel_job(job_id, user.id):
+        raise HTTPException(404, "Assistant job not found")

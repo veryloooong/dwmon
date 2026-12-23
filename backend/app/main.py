@@ -110,6 +110,8 @@ def create_app(
         try:
             yield
         finally:
+            if (jobs := getattr(_app.state, "assistant_jobs", None)) is not None:
+                await jobs.cancel_all()
             stop.set()
             await mcp_task
             await _app.state.telegram_session_manager.shutdown()

@@ -1,43 +1,18 @@
-import { getStoredToken, notifyIfUnauthorized } from "./client"
+import { apiFetch, getStoredToken, notifyIfUnauthorized } from "./client"
 import type { components } from "./schema.generated"
 
 export type AssistantDraft = components["schemas"]["AssistantDraft"]
 export type Exchange = components["schemas"]["Exchange"]
 export type AssistantToolCall = { name: string; label: string }
+export type ActiveChat = { active: boolean; job_id?: string | null; message?: string | null }
 
-export async function streamChat(
-  message: string,
-  signal: AbortSignal,
+async function consumeChatStream(
+  response: Response,
   append: (text: string) => void,
   preview: (draft: AssistantDraft) => void,
   onToolCall?: (tool: AssistantToolCall) => void,
 ) {
-  const response = await fetch("/api/v1/assistant/chat", {
-    method: "POST", signal,
-    headers: {
-      Authorization: `Bearer ${getStoredToken()}`, "Content-Type": "application/json", Accept: "text/event-stream",
-    },
-    body: JSON.stringify({ message }),
-  })
-  if (response.status === 401) {
-    notifyIfUnauthorized(response.status, "/assistant/chat")
-    throw new Error("Session expired. Sign in again.")
-  }
-  if (response.status === 409) throw new Error("An administrator must configure the assistant in Settings.")
-  if (response.status === 422) {
-    let detail = "Could not start chat."
-    try {
-      const payload = (await response.json()) as { detail?: unknown }
-      if (typeof payload?.detail === "string" && payload.detail.trim()) {
-        detail = payload.detail
-      }
-    } catch {
-      // keep fallback message
-    }
-    throw new Error(detail)
-  }
-  if (response.status === 429) throw new Error("Too many requests. Try again in a minute.")
-  if (!response.ok || !response.body) throw new Error("Could not start chat.")
+  if (!response.body) throw new Error("Could not start chat.")
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
   let buffer = ""
   try {
@@ -89,4 +64,74 @@ export async function streamChat(
   } finally {
     await reader.cancel().catch(() => {})
   }
+}
+
+export async function fetchActiveChat(signal?: AbortSignal): Promise<ActiveChat> {
+  return apiFetch<ActiveChat>("/assistant/chat/active", { signal })
+}
+
+export async function cancelActiveChat(jobId: string): Promise<void> {
+  await apiFetch(`/assistant/chat/${jobId}`, { method: "DELETE" })
+}
+
+export async function resumeChatStream(
+  jobId: string,
+  signal: AbortSignal,
+  append: (text: string) => void,
+  preview: (draft: AssistantDraft) => void,
+  onToolCall?: (tool: AssistantToolCall) => void,
+): Promise<void> {
+  const response = await fetch(`/api/v1/assistant/chat/${jobId}/stream`, {
+    method: "GET",
+    signal,
+    headers: {
+      Authorization: `Bearer ${getStoredToken()}`,
+      Accept: "text/event-stream",
+    },
+  })
+  if (response.status === 401) {
+    notifyIfUnauthorized(response.status, `/assistant/chat/${jobId}/stream`)
+    throw new Error("Session expired. Sign in again.")
+  }
+  if (!response.ok || !response.body) throw new Error("Could not resume chat.")
+  await consumeChatStream(response, append, preview, onToolCall)
+}
+
+export async function streamChat(
+  message: string,
+  signal: AbortSignal,
+  append: (text: string) => void,
+  preview: (draft: AssistantDraft) => void,
+  onToolCall?: (tool: AssistantToolCall) => void,
+  onJobId?: (jobId: string) => void,
+) {
+  const response = await fetch("/api/v1/assistant/chat", {
+    method: "POST", signal,
+    headers: {
+      Authorization: `Bearer ${getStoredToken()}`, "Content-Type": "application/json", Accept: "text/event-stream",
+    },
+    body: JSON.stringify({ message }),
+  })
+  if (response.status === 401) {
+    notifyIfUnauthorized(response.status, "/assistant/chat")
+    throw new Error("Session expired. Sign in again.")
+  }
+  if (response.status === 409) throw new Error("An administrator must configure the assistant in Settings.")
+  if (response.status === 422) {
+    let detail = "Could not start chat."
+    try {
+      const payload = (await response.json()) as { detail?: unknown }
+      if (typeof payload?.detail === "string" && payload.detail.trim()) {
+        detail = payload.detail
+      }
+    } catch {
+      // keep fallback message
+    }
+    throw new Error(detail)
+  }
+  if (response.status === 429) throw new Error("Too many requests. Try again in a minute.")
+  if (!response.ok || !response.body) throw new Error("Could not start chat.")
+  const jobId = response.headers.get("X-Assistant-Job-Id")
+  if (jobId) onJobId?.(jobId)
+  await consumeChatStream(response, append, preview, onToolCall)
 }

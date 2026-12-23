@@ -984,6 +984,110 @@ async def test_extra_headers_roundtrip_audit_and_session_id_lifecycle(
     assert sid4 != sid3
 
 
+async def test_detached_chat_job_resume_isolation_and_cancel(api_client, login_as, monkeypatch):
+    import asyncio
+
+    from openai.types.chat import ChatCompletionChunk
+
+    from app.services import assistant as assistant_svc
+
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    class _GatedStream:
+        def __init__(self):
+            self._entered = False
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        def __aiter__(self):
+            return self._gen()
+
+        async def _gen(self):
+            yield ChatCompletionChunk.model_validate({
+                "id": "c1", "object": "chat.completion.chunk", "created": 1, "model": MODEL,
+                "choices": [{"index": 0, "delta": {"content": "Part 1. "}, "finish_reason": None}],
+            })
+            started.set()
+            await release.wait()
+            yield ChatCompletionChunk.model_validate({
+                "id": "c1", "object": "chat.completion.chunk", "created": 1, "model": MODEL,
+                "choices": [{"index": 0, "delta": {"content": "Part 2."}, "finish_reason": "stop"}],
+            })
+
+    class _FakeClient:
+        async def post(self, _url, **_kwargs):
+            return _GatedStream()
+
+    class _FakeHttp:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+    monkeypatch.setattr(assistant_svc, "AsyncOpenAI", lambda **_kw: _FakeClient())
+    monkeypatch.setattr(assistant_svc, "make_pinned_async_client", lambda **_kw: _FakeHttp())
+
+    admin = await login_as("admin")
+    analyst = await login_as("analyst")
+    assert (await api_client.put(
+        SETTINGS,
+        headers=admin,
+        json={"endpoint_url": PROVIDER_URL, "model": MODEL, "api_key": PROVIDER_KEY},
+    )).status_code == 200
+
+    # Start chat and keep it open in a background task while we check /active and resume.
+    first_task = asyncio.create_task(chat(api_client, admin, "Resume me"))
+    await asyncio.wait_for(started.wait(), timeout=5)
+
+    active = await api_client.get("/api/v1/assistant/chat/active", headers=admin)
+    assert active.status_code == 200
+    active_body = active.json()
+    assert active_body["active"] is True
+    assert active_body["message"] == "Resume me"
+    job_id = active_body["job_id"]
+    assert job_id
+
+    # Another user cannot stream or cancel the job.
+    assert (await api_client.get(f"/api/v1/assistant/chat/{job_id}/stream", headers=analyst)).status_code == 404
+    assert (await api_client.delete(f"/api/v1/assistant/chat/{job_id}", headers=analyst)).status_code == 404
+
+    # Starting a second concurrent chat for the same user returns 409.
+    assert (await api_client.post(
+        "/api/v1/assistant/chat", headers=admin, json={"message": "Second"}
+    )).status_code == 409
+
+    # Release and finish first request, then verify resume replays buffered events + done.
+    release.set()
+    first_resp = await first_task
+    assert first_resp.headers.get("X-Assistant-Job-Id") == job_id
+    resumed_resp = await api_client.get(f"/api/v1/assistant/chat/{job_id}/stream", headers=admin)
+    assert resumed_resp.status_code == 200
+    resumed_events = read_events(resumed_resp)
+    assert resumed_events[-1][0] == "done"
+    assert "".join(data["text"] for ev, data in resumed_events if ev == "delta") == "Part 1. Part 2."
+
+    hist = (await api_client.get("/api/v1/assistant/history", headers=admin)).json()
+    assert hist[-1] == {"message": "Resume me", "reply": "Part 1. Part 2."}
+
+    # Cancellation stops a running job and clears /chat/active.
+    started.clear()
+    release.clear()
+    cancel_stream_task = asyncio.create_task(chat(api_client, admin, "Cancel me"))
+    await asyncio.wait_for(started.wait(), timeout=5)
+    job_id_2 = (await api_client.get("/api/v1/assistant/chat/active", headers=admin)).json()["job_id"]
+    assert (await api_client.delete(f"/api/v1/assistant/chat/{job_id_2}", headers=admin)).status_code == 204
+    cancelled_resp = await cancel_stream_task
+    cancelled_events = read_events(cancelled_resp)
+    assert cancelled_events[-1][0] == "error"
+    assert (await api_client.get("/api/v1/assistant/chat/active", headers=admin)).json()["active"] is False
+
+
 @pytest.mark.parametrize("role, status", [(None, 401), ("viewer", 403), ("analyst", 403)])
 async def test_only_admin_can_delete_provider_settings(api_client, login_as, role, status):
     headers = {} if role is None else await login_as(role)
@@ -1092,7 +1196,7 @@ async def test_tool_failures_and_rejected_drafts_are_audited(
         )
     )
     bad_draft = await chat(api_client, headers, "Draft invalid source.")
-    assert read_events(bad_draft) == [("error", {"message": "Assistant request failed"})]
+    assert read_events(bad_draft)[-1] == ("error", {"message": "Assistant request failed"})
 
     # 2. Unknown tool is rejected before invoke()
     provider[1].append(tool_call("export_everything", {"limit": 10}))

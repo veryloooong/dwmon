@@ -5,7 +5,15 @@ import {
 } from "@mantine/core"
 import { MessageSquare } from "lucide-react"
 import { useNavigate } from "react-router-dom"
-import { streamChat, type AssistantDraft, type Exchange } from "../api/assistant"
+import {
+  cancelActiveChat,
+  fetchActiveChat,
+  resumeChatStream,
+  streamChat,
+  type AssistantDraft,
+  type AssistantToolCall,
+  type Exchange,
+} from "../api/assistant"
 import { apiFetch } from "../api/client"
 import type { components } from "../api/schema.generated"
 import { Markdown } from "./Markdown"
@@ -167,6 +175,30 @@ export function Assistant({ admin }: { admin: boolean }) {
 type ReplySegment = { kind: "text"; text: string } | { kind: "tool"; label: string }
 type ChatRow = Exchange & { segments?: ReplySegment[] }
 
+function appendDelta(rows: ChatRow[], text: string): ChatRow[] {
+  return rows.map((row, i) => {
+    if (i !== rows.length - 1) return row
+    const segs = row.segments ?? []
+    const last = segs[segs.length - 1]
+    let nextSegments: ReplySegment[]
+    if (last?.kind === "text") {
+      nextSegments = [...segs.slice(0, -1), { kind: "text", text: last.text + text }]
+    } else {
+      const cleaned = last?.kind === "tool" ? text.replace(/^\n+/, "") : text
+      nextSegments = cleaned ? [...segs, { kind: "text", text: cleaned }] : segs
+    }
+    return { ...row, reply: row.reply + text, segments: nextSegments }
+  })
+}
+
+function appendTool(rows: ChatRow[], tool: AssistantToolCall): ChatRow[] {
+  return rows.map((row, i) => {
+    if (i !== rows.length - 1) return row
+    const segs = row.segments ?? []
+    return { ...row, segments: [...segs, { kind: "tool", label: tool.label }] }
+  })
+}
+
 function Chat({ admin, close }: { admin: boolean; close: () => void }) {
   const navigate = useNavigate()
   const [history, setHistory] = useState<ChatRow[]>([])
@@ -174,6 +206,7 @@ function Chat({ admin, close }: { admin: boolean; close: () => void }) {
   const [draft, setDraft] = useState<AssistantDraft>()
   const [status, setStatus] = useState("")
   const [busy, setBusy] = useState(true)
+  const [activeJobId, setActiveJobId] = useState<string | null>(null)
   const [error, setError] = useState("")
   const active = useRef<AbortController | null>(null)
   const log = useRef<HTMLDivElement>(null)
@@ -181,10 +214,43 @@ function Chat({ admin, close }: { admin: boolean; close: () => void }) {
   useEffect(() => {
     const controller = new AbortController()
     active.current = controller
-    apiFetch<Exchange[]>("/assistant/history", { signal: controller.signal })
-      .then(setHistory)
-      .catch(() => { if (!controller.signal.aborted) setError("Could not load history.") })
-      .finally(() => { if (!controller.signal.aborted) setBusy(false) })
+    void (async () => {
+      try {
+        const activeChat = await fetchActiveChat(controller.signal)
+        const rows = await apiFetch<Exchange[]>("/assistant/history", { signal: controller.signal })
+        if (controller.signal.aborted) return
+        if (activeChat.active && activeChat.job_id && activeChat.message) {
+          setActiveJobId(activeChat.job_id)
+          setHistory([...rows, { message: activeChat.message, reply: "", segments: [] }])
+          try {
+            await resumeChatStream(
+              activeChat.job_id,
+              controller.signal,
+              text => setHistory(curr => appendDelta(curr, text)),
+              setDraft,
+              tool => setHistory(curr => appendTool(curr, tool)),
+            )
+          } catch (err) {
+            if (!controller.signal.aborted) {
+              setError(err instanceof Error ? err.message : "Could not resume chat.")
+            }
+          } finally {
+            if (!controller.signal.aborted) {
+              setActiveJobId(null)
+              setBusy(false)
+            }
+          }
+          return
+        }
+        setHistory(rows)
+        setBusy(false)
+      } catch {
+        if (!controller.signal.aborted) {
+          setError("Could not load history.")
+          setBusy(false)
+        }
+      }
+    })()
     return () => active.current?.abort()
   }, [])
 
@@ -201,10 +267,12 @@ function Chat({ admin, close }: { admin: boolean; close: () => void }) {
     try {
       await action(controller.signal)
     } catch (err) {
-      onError?.()
-      setError(err instanceof Error ? err.message : "Request failed")
+      if (!controller.signal.aborted) {
+        onError?.()
+        setError(err instanceof Error ? err.message : "Request failed")
+      }
     } finally {
-      setBusy(false)
+      if (!controller.signal.aborted) setBusy(false)
     }
   }
 
@@ -214,37 +282,29 @@ function Chat({ admin, close }: { admin: boolean; close: () => void }) {
     let receivedDelta = false
     setMessage("")
     setDraft(undefined)
-    setHistory(rows => [...rows.slice(-49), { message: question, reply: "" }])
+    setActiveJobId(null)
+    setHistory(rows => [...rows.slice(-49), { message: question, reply: "", segments: [] }])
     void run(
-      signal => streamChat(
-        question,
-        signal,
-        text => {
-          receivedDelta = true
-          setHistory(rows => rows.map((row, i) => {
-            if (i !== rows.length - 1) return row
-            const segs = row.segments ?? []
-            const last = segs[segs.length - 1]
-            let nextSegments: ReplySegment[]
-            if (last?.kind === "text") {
-              nextSegments = [...segs.slice(0, -1), { kind: "text", text: last.text + text }]
-            } else {
-              const cleaned = last?.kind === "tool" ? text.replace(/^\n+/, "") : text
-              nextSegments = cleaned ? [...segs, { kind: "text", text: cleaned }] : segs
-            }
-            return { ...row, reply: row.reply + text, segments: nextSegments }
-          }))
-        },
-        setDraft,
-        tool => {
-          receivedDelta = true
-          setHistory(rows => rows.map((row, i) => {
-            if (i !== rows.length - 1) return row
-            const segs = row.segments ?? []
-            return { ...row, segments: [...segs, { kind: "tool", label: tool.label }] }
-          }))
-        },
-      ),
+      async signal => {
+        try {
+          await streamChat(
+            question,
+            signal,
+            text => {
+              receivedDelta = true
+              setHistory(rows => appendDelta(rows, text))
+            },
+            setDraft,
+            tool => {
+              receivedDelta = true
+              setHistory(rows => appendTool(rows, tool))
+            },
+            setActiveJobId,
+          )
+        } finally {
+          if (!signal.aborted) setActiveJobId(null)
+        }
+      },
       () => {
         if (!receivedDelta) {
           setHistory(rows => {
@@ -258,6 +318,15 @@ function Chat({ admin, close }: { admin: boolean; close: () => void }) {
         }
       },
     )
+  }
+
+  function stop() {
+    const jobId = activeJobId
+    if (!jobId) return
+    active.current?.abort()
+    setActiveJobId(null)
+    setBusy(false)
+    void cancelActiveChat(jobId).catch(() => {})
   }
 
   return <Stack gap="sm">
@@ -311,7 +380,12 @@ function Chat({ admin, close }: { admin: boolean; close: () => void }) {
           setHistory([])
           setDraft(undefined)
         })}>Clear chat</Button>
-      <Button size="sm" loading={busy} disabled={!message.trim()} onClick={send}>Send</Button>
+      <Group gap="xs">
+        {busy && activeJobId && (
+          <Button size="xs" variant="default" color="red" onClick={stop}>Stop</Button>
+        )}
+        <Button size="sm" loading={busy} disabled={!message.trim()} onClick={send}>Send</Button>
+      </Group>
     </Group>
   </Stack>
 }
