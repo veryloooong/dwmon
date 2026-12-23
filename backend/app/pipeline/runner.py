@@ -632,6 +632,7 @@ class PipelineRunner:
         if publish_output:
             if (cancelled := await self._abort_if_cancelled(run)) is not None:
                 return cancelled
+            rule = await self._scope.get_or_create_default()
             for idx, f in enumerate(created_findings):
                 if idx > 0 and idx % 10 == 0 and (cancelled := await self._abort_if_cancelled(run)) is not None:
                     return cancelled

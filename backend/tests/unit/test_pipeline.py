@@ -1847,6 +1847,87 @@ def test_output_delivery_error_dns_tls_and_redis_reasons() -> None:
     assert safe_failure(redis_err, output=True) == "redis: connection failed"
 
 
+async def test_output_stage_refreshes_scope_output_settings_mid_run(db_session, tmp_path: Path) -> None:
+    cipher = FernetPasswordCipher(Fernet.generate_key().decode())
+    src = Source(name="midrun-toggle-src", kind="fake_midrun", enabled=True, config={}, checkpoint={})
+    await SqlAlchemySourceRepository(db_session).create(src)
+
+    scope_repo = SqlAlchemyScopeRepository(db_session)
+    rule = await scope_repo.get_or_create_default()
+    rule.output_settings = {
+        "redis_streams_enabled": False,
+        "webhook_enabled": True,
+        "webhook_url": "https://hook.example/events",
+        "event_schema": "dwmon",
+    }
+    await scope_repo.save(rule)
+
+    seen_settings: list[dict] = []
+
+    class _RecordingPublisher:
+        async def publish_finding(self, _event_type, _dto, output_settings):
+            seen_settings.append(dict(output_settings))
+
+        async def publish_run(self, _dto, output_settings):
+            seen_settings.append(dict(output_settings))
+
+    class _TogglingCollector:
+        kind = "fake_midrun"
+
+        async def collect(self, _config, _checkpoint, dry_run=False, *, scope=None):
+            # Simulate disabling webhook in DB while fetch is in flight.
+            from sqlalchemy import update
+
+            from app.collectors.base import CollectorResult
+            from app.db.models import ScopeRule
+
+            await db_session.execute(
+                update(ScopeRule)
+                .where(ScopeRule.id == 1)
+                .values(
+                    output_settings={
+                        "redis_streams_enabled": False,
+                        "webhook_enabled": False,
+                        "webhook_url": "https://hook.example/events",
+                        "event_schema": "dwmon",
+                    }
+                )
+            )
+            return CollectorResult(observations=[], updated_checkpoint={"done": True})
+
+    reg = CollectorRegistry()
+    reg.register(_TogglingCollector())
+
+    runner = PipelineRunner(
+        session=db_session,
+        registry=reg,
+        sources=SqlAlchemySourceRepository(db_session),
+        runs=SqlAlchemyRunRepository(db_session),
+        accounts=SqlAlchemyAccountRepository(db_session),
+        findings=SqlAlchemyFindingRepository(db_session),
+        scope_repo=scope_repo,
+        retention=ArtifactRetentionService(
+            db_session, SqlAlchemyArtifactRepository(db_session), tmp_path / "artifacts", cipher=cipher
+        ),
+        notifications=NotificationService(db_session, SqlAlchemyNotificationRepository(db_session)),
+        publisher=_RecordingPublisher(),
+        cipher=cipher,
+        hibp=None,
+    )
+
+    run = await runner.run_source(src.id, trigger="manual")
+    assert run.status == RunStatus.SUCCEEDED.value
+    assert seen_settings == [
+        {
+            "redis_streams_enabled": False,
+            "webhook_enabled": False,
+            "webhook_url": "https://hook.example/events",
+            "event_schema": "dwmon",
+        }
+    ]
+
+
+
 
 
 

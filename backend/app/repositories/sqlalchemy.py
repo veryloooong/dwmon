@@ -87,7 +87,7 @@ class SqlAlchemyScopeRepository:
         self._s = session
 
     async def get_or_create_default(self, *, for_update: bool = False) -> ScopeRule:
-        rule = await self._s.get(ScopeRule, 1, populate_existing=for_update, with_for_update=for_update)
+        rule = await self._s.get(ScopeRule, 1, populate_existing=True, with_for_update=for_update)
         if rule is None:
             rule = ScopeRule(id=1)
             self._s.add(rule)
