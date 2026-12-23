@@ -250,6 +250,10 @@ def build_provider_headers(
     return headers
 
 
+def tool_label(name: str) -> str:
+    return name.replace("_", " ").capitalize()
+
+
 def _estimate_tokens(chars: int) -> int:
     return max(1, (chars + 3) // 4) if chars > 0 else 0
 
@@ -290,6 +294,7 @@ async def complete(
             client = AsyncOpenAI(api_key=key, base_url=endpoint_url, http_client=http, max_retries=0, timeout=60)
             pending = ""
             size = 0
+            needs_paragraph_break = False
             for _ in range(8):
                 remaining_output = max_total_tokens - output_tokens_used
                 if remaining_output <= 0:
@@ -333,6 +338,10 @@ async def complete(
                         if delta.content:
                             streamed_text = True
                             round_out_chars += len(delta.content)
+                            if needs_paragraph_break:
+                                if not delta.content.startswith("\n\n"):
+                                    pending += "\n\n"
+                                needs_paragraph_break = False
                             pending += delta.content
                             if key in pending:
                                 raise ValueError("Unsafe provider output")
@@ -372,6 +381,11 @@ async def complete(
                         yield "delta", {"text": "\n\n*(Response truncated at output token limit.)*"}
                         return
                     raise ValueError("Incomplete answer")
+                if pending:
+                    yield "delta", {"text": pending}
+                    pending = ""
+                if streamed_text:
+                    needs_paragraph_break = True
                 messages.append({"role": "assistant", "tool_calls": list(calls.values())})
                 for call in calls.values():
                     fn = call["function"]
@@ -394,6 +408,7 @@ async def complete(
                         if on_tool_error is not None:
                             await on_tool_error(name, safe_raw, "Invalid tool arguments")
                         raise ValueError("Invalid tool arguments") from None
+                    yield "tool_call", {"name": name, "label": tool_label(name)}
                     result = await invoke(name, args)
                     if name == "draft_source_config":
                         yield "source_draft", args

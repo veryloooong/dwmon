@@ -3,9 +3,14 @@ import type { components } from "./schema.generated"
 
 export type AssistantDraft = components["schemas"]["AssistantDraft"]
 export type Exchange = components["schemas"]["Exchange"]
+export type AssistantToolCall = { name: string; label: string }
 
 export async function streamChat(
-  message: string, signal: AbortSignal, append: (text: string) => void, preview: (draft: AssistantDraft) => void,
+  message: string,
+  signal: AbortSignal,
+  append: (text: string) => void,
+  preview: (draft: AssistantDraft) => void,
+  onToolCall?: (tool: AssistantToolCall) => void,
 ) {
   const response = await fetch("/api/v1/assistant/chat", {
     method: "POST", signal,
@@ -56,6 +61,17 @@ export async function streamChat(
         if (event === "event: delta") {
           const text = (payload as { text?: unknown }).text
           if (typeof text === "string") append(text)
+        }
+        if (event === "event: tool_call") {
+          const tool = payload as { name?: unknown; label?: unknown }
+          if (
+            typeof tool.name === "string"
+            && tool.name.length > 0
+            && typeof tool.label === "string"
+            && tool.label.length > 0
+          ) {
+            onToolCall?.({ name: tool.name, label: tool.label })
+          }
         }
         if (event === "event: source_draft") {
           const candidate = payload as { name?: unknown; kind?: unknown; config?: unknown }

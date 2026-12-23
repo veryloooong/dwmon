@@ -164,9 +164,12 @@ export function Assistant({ admin }: { admin: boolean }) {
   </>
 }
 
+type ReplySegment = { kind: "text"; text: string } | { kind: "tool"; label: string }
+type ChatRow = Exchange & { segments?: ReplySegment[] }
+
 function Chat({ admin, close }: { admin: boolean; close: () => void }) {
   const navigate = useNavigate()
-  const [history, setHistory] = useState<Exchange[]>([])
+  const [history, setHistory] = useState<ChatRow[]>([])
   const [message, setMessage] = useState("")
   const [draft, setDraft] = useState<AssistantDraft>()
   const [status, setStatus] = useState("")
@@ -213,10 +216,35 @@ function Chat({ admin, close }: { admin: boolean; close: () => void }) {
     setDraft(undefined)
     setHistory(rows => [...rows.slice(-49), { message: question, reply: "" }])
     void run(
-      signal => streamChat(question, signal, text => {
-        receivedDelta = true
-        setHistory(rows => rows.map((row, i) => i === rows.length - 1 ? { ...row, reply: row.reply + text } : row))
-      }, setDraft),
+      signal => streamChat(
+        question,
+        signal,
+        text => {
+          receivedDelta = true
+          setHistory(rows => rows.map((row, i) => {
+            if (i !== rows.length - 1) return row
+            const segs = row.segments ?? []
+            const last = segs[segs.length - 1]
+            let nextSegments: ReplySegment[]
+            if (last?.kind === "text") {
+              nextSegments = [...segs.slice(0, -1), { kind: "text", text: last.text + text }]
+            } else {
+              const cleaned = last?.kind === "tool" ? text.replace(/^\n+/, "") : text
+              nextSegments = cleaned ? [...segs, { kind: "text", text: cleaned }] : segs
+            }
+            return { ...row, reply: row.reply + text, segments: nextSegments }
+          }))
+        },
+        setDraft,
+        tool => {
+          receivedDelta = true
+          setHistory(rows => rows.map((row, i) => {
+            if (i !== rows.length - 1) return row
+            const segs = row.segments ?? []
+            return { ...row, segments: [...segs, { kind: "tool", label: tool.label }] }
+          }))
+        },
+      ),
       () => {
         if (!receivedDelta) {
           setHistory(rows => {
@@ -234,7 +262,7 @@ function Chat({ admin, close }: { admin: boolean; close: () => void }) {
 
   return <Stack gap="sm">
     <Text size="xs" c="dimmed">
-      Your message, the previous five messages and requested masked data go to the configured provider.
+      Your conversation history and requested masked data go to the configured provider.
       Never paste credentials. Your last 50 exchanges are saved.
     </Text>
     <Box role="log" ref={log} mah="58vh" style={{ overflowY: "auto", overflowWrap: "anywhere" }}>
@@ -242,7 +270,12 @@ function Chat({ admin, close }: { admin: boolean; close: () => void }) {
         <Text size="xs" c="cyan" fw={600}>You</Text>
         <Text size="sm" style={{ whiteSpace: "pre-wrap" }}>{row.message}</Text>
         <Text size="xs" mt="xs" c="dimmed" fw={600}>Assistant</Text>
-        <Markdown text={row.reply} />
+        {row.segments?.length
+          ? row.segments.map((seg, segIndex) =>
+            seg.kind === "tool"
+              ? <Text key={segIndex} size="xs" c="dimmed" my={4}>{seg.label}</Text>
+              : <Markdown key={segIndex} text={seg.text} />)
+          : <Markdown text={row.reply} />}
       </Box>)}
     </Box>
     {draft && admin && <Stack role="region" aria-label="Source draft" className="dw-panel" p="sm">

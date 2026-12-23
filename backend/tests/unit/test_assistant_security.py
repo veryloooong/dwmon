@@ -295,6 +295,40 @@ def test_build_provider_headers_session_and_overrides():
     assert "CommandCode-Session-Id" not in overridden
 
 
+async def test_complete_emits_tool_call_and_separates_pre_and_post_tool_text(monkeypatch):
+    async def invoke(_name, _args):
+        return {"findings_total": 3}
+
+    _client, events = await _run(
+        monkeypatch,
+        [
+            [_text_chunk("Checking now."), _tool_chunk("get_system_summary", "{}")],
+            [_text_chunk("There are 3 findings.", finish="stop")],
+        ],
+        invoke=invoke,
+    )
+    assert ("tool_call", {"name": "get_system_summary", "label": "Get system summary"}) in events
+    combined = "".join(data["text"] for kind, data in events if kind == "delta")
+    assert combined == "Checking now.\n\nThere are 3 findings."
+
+
+async def test_complete_tool_only_round_does_not_prepend_paragraph_break(monkeypatch):
+    async def invoke(_name, _args):
+        return {"findings_total": 3}
+
+    _client, events = await _run(
+        monkeypatch,
+        [
+            [_tool_chunk("get_system_summary", "{}")],
+            [_text_chunk("There are 3 findings.", finish="stop")],
+        ],
+        invoke=invoke,
+    )
+    assert ("tool_call", {"name": "get_system_summary", "label": "Get system summary"}) in events
+    combined = "".join(data["text"] for kind, data in events if kind == "delta")
+    assert combined == "There are 3 findings."
+
+
 def test_context_preserves_all_matching_revision_pairs():
     rev = uuid4()
     other_rev = uuid4()

@@ -61,4 +61,26 @@ describe("streamChat", () => {
 
     expect(preview).not.toHaveBeenCalled()
   })
+
+  it("invokes onToolCall for valid tool_call events and ignores malformed ones", async () => {
+    vi.stubGlobal(
+      "fetch",
+      async () =>
+        sseResponse([
+          'event: tool_call\ndata: {"name":"get_system_summary","label":"Get system summary"}\n\n',
+          'event: tool_call\ndata: {"name":"","label":"Empty name"}\n\n',
+          'event: tool_call\ndata: {"name":"query_findings"}\n\n',
+          "event: done\ndata: {}\n\n",
+        ]),
+    )
+
+    const append = vi.fn()
+    const preview = vi.fn()
+    const onToolCall = vi.fn()
+    await streamChat("Summary", new AbortController().signal, append, preview, onToolCall)
+
+    expect(onToolCall.mock.calls).toEqual([
+      [{ name: "get_system_summary", label: "Get system summary" }],
+    ])
+  })
 })
