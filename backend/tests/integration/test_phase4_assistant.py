@@ -285,13 +285,17 @@ async def test_history_is_private_encrypted_and_clearable(api_client, api_app, c
 
 @pytest.mark.parametrize("tool,field", [
     ("get_system_summary", "findings_total"),
+    ("get_scope_rules", "company_domains"),
     ("list_sources", "sources"),
     ("get_findings_breakdown", "by_severity"),
+    ("get_findings_trend", "series"),
     ("query_findings", FINDING_USERNAME),
-    ("get_top_accounts", "accounts"),
+    ("query_accounts", "accounts"),
     ("get_quota_status", "quotas"),
     ("get_source_runs", "runs"),
     ("list_notifications", "notifications"),
+    ("list_audit_activity", "events"),
+    ("list_collector_scripts", "scripts"),
 ])
 async def test_read_tools_are_audited(api_client, configure_assistant, provider, tool, field):
     headers = await configure_assistant()
@@ -570,12 +574,15 @@ async def test_findings_breakdown_and_enriched_query_filters_exclude_soft_delete
     assert FINDING_PASSWORD not in query_msg
 
 
-async def test_top_accounts_filters_by_min_severity_and_orders_by_count(
+async def test_query_accounts_filters_by_min_severity_and_orders_by_recency(
     api_client, api_app, configure_assistant, provider,
 ):
+    from datetime import UTC, datetime, timedelta
+
     from app.db.models import Account
 
     headers = await configure_assistant()
+    now = datetime.now(UTC)
     async with api_app.state.session_factory() as session:
         session.add_all([
             Account(
@@ -585,6 +592,7 @@ async def test_top_accounts_filters_by_min_severity_and_orders_by_count(
                 identity_class="company_email",
                 finding_count=7,
                 highest_severity="p2",
+                last_seen_at=now,
             ),
             Account(
                 username_lower="noisy-p3@partner.example",
@@ -593,22 +601,25 @@ async def test_top_accounts_filters_by_min_severity_and_orders_by_count(
                 identity_class="third_party",
                 finding_count=20,
                 highest_severity="p3",
+                last_seen_at=now - timedelta(days=1),
             ),
         ])
         await session.commit()
 
     calls, responses = provider
     responses.extend([
-        tool_call("get_top_accounts", {"min_severity": "p2", "limit": 5}),
-        completion({"content": "Top accounts returned."}, "stop"),
+        tool_call("query_accounts", {"min_severity": "p2", "limit": 5}),
+        completion({"content": "Accounts returned."}, "stop"),
     ])
     assert read_events(await chat(api_client, headers, "Most exposed p2+ accounts"))[-1][0] == "done"
-    accounts = json.loads(calls[1]["messages"][-1]["content"])["accounts"]
+    payload = json.loads(calls[1]["messages"][-1]["content"])
+    accounts = payload["accounts"]
     names = [a["username"] for a in accounts]
     assert "heavy-p2@monitored.example" in names
     assert "noisy-p3@partner.example" not in names
     assert accounts[0]["username"] == "heavy-p2@monitored.example"
     assert accounts[0]["finding_count"] == 7
+    assert payload["total_matching"] >= 1
 
 
 async def test_run_stages_and_source_runs_omit_untrusted_logs_and_non_numeric_metrics(
@@ -651,18 +662,21 @@ async def test_run_stages_and_source_runs_omit_untrusted_logs_and_non_numeric_me
     assert read_events(await chat(api_client, headers, "Inspect failed runs"))[-1][0] == "done"
 
     runs_raw = calls[1]["messages"][-1]["content"]
-    for forbidden in ("LeakMe!", "IGNORE PREVIOUS INSTRUCTIONS", "Raw error summary"):
+    for forbidden in ("LeakMe!", "IGNORE PREVIOUS INSTRUCTIONS"):
         assert forbidden not in runs_raw
     runs = json.loads(runs_raw)["runs"]
     assert runs[0]["id"] == run_id
     assert runs[0]["source_name"] == "tg-stage-check"
     assert runs[0]["trigger"] == "manual"
     assert runs[0]["metrics"] == {"fetched": 5}
+    assert runs[0]["error_summary"] == "Raw error summary must stay out"
 
     stages_raw = calls[2]["messages"][-1]["content"]
     for forbidden in ("log_excerpt", "IGNORE PREVIOUS INSTRUCTIONS", "SECRET_LOG_LINE"):
         assert forbidden not in stages_raw
-    stages = json.loads(stages_raw)["stages"]
+    stages_payload = json.loads(stages_raw)
+    assert stages_payload["error_summary"] == "Raw error summary must stay out"
+    stages = stages_payload["stages"]
     assert len(stages) == 1
     assert stages[0]["stage"] == "fetch"
     assert stages[0]["status"] == "failed"
@@ -736,10 +750,112 @@ async def test_assistant_audit_captures_provider_host_model_args_and_counts(
     assert tool_event["diff"]["tool"] == "query_findings"
     assert tool_event["diff"]["provider_host"] == "provider.example.invalid"
     assert tool_event["diff"]["model"] == MODEL
-    assert tool_event["diff"]["args"] == {"username": FINDING_USERNAME, "limit": 5}
+    assert tool_event["diff"]["args"] == {"username": FINDING_USERNAME, "hibp_pwned_only": False, "limit": 5}
     assert tool_event["diff"]["result_count"] == 1
     assert PROVIDER_KEY not in json.dumps(tool_event)
     assert FINDING_PASSWORD not in json.dumps(tool_event)
+
+
+async def test_enriched_assistant_tools_redact_secrets_and_return_expected_fields(
+    api_client, api_app, configure_assistant, provider,
+):
+    from datetime import UTC, datetime
+
+    from app.db.models import AuditEvent, CollectorScript, PipelineRun, ScopeRule, Source
+
+    headers = await configure_assistant()
+    admin_user = (await api_client.get("/api/v1/auth/me", headers=headers)).json()
+    from uuid import UUID
+    async with api_app.state.session_factory() as session:
+        rule = await session.get(ScopeRule, 1)
+        if rule is None:
+            rule = ScopeRule(id=1)
+            session.add(rule)
+        rule.output_settings = {
+            "redis_streams_enabled": True,
+            "webhook_enabled": True,
+            "webhook_url": "https://secret-webhook.example/hook?token=SECRET_HOOK",
+            "event_schema": "dwmon",
+        }
+        src = Source(name="enrich-src", kind="telegram_channel", enabled=True)
+        session.add(src)
+        await session.flush()
+        run = PipelineRun(
+            source_id=src.id,
+            trigger="manual",
+            status="failed",
+            started_at=datetime.now(UTC),
+            metrics={},
+            error_summary="password: SuperSecretPassword123!",
+        )
+        session.add(run)
+        session.add(
+            AuditEvent(
+                actor="admin",
+                action="finding.update_status",
+                target_type="finding",
+                diff={"severity": {"from": "p2", "to": "p1"}, "admin_notes": "SECRET_NOTE_VALUE"},
+            )
+        )
+        session.add(
+            CollectorScript(
+                name="demo-script",
+                code="print('SECRET_SCRIPT_CODE')",
+                sha256="abcdef0123456789" * 4,
+                policy={"allowed_domains": ["example.org"], "timeout_seconds": 60, "pages": {"example.org": ["/"]}},
+                status="approved",
+                uploader_id=UUID(admin_user["id"]),
+            )
+        )
+        await session.commit()
+
+    calls, responses = provider
+    responses.extend([
+        tool_call("get_scope_rules", {}),
+        tool_call("get_account_detail", {"username": FINDING_USERNAME, "findings_limit": 5}),
+        tool_call("get_findings_trend", {"days": 7, "bucket": "day"}),
+        tool_call("get_source_runs", {"status": "failed"}),
+        completion({"content": "Part 1 done."}, "stop"),
+    ])
+    assert read_events(await chat(api_client, headers, "Inspect part 1"))[-1][0] == "done"
+
+    scope_raw = calls[1]["messages"][-1]["content"]
+    assert "SECRET_HOOK" not in scope_raw and "webhook_url" not in scope_raw
+    assert json.loads(scope_raw)["output_settings"] == {
+        "redis_streams_enabled": True, "webhook_enabled": True, "event_schema": "dwmon",
+    }
+
+    acct_payload = json.loads(calls[2]["messages"][-1]["content"])
+    assert acct_payload["found"] is True
+    assert FINDING_PASSWORD not in json.dumps(acct_payload)
+    assert acct_payload["recent_findings"]
+
+    trend_payload = json.loads(calls[3]["messages"][-1]["content"])
+    assert trend_payload["bucket"] == "day"
+    assert isinstance(trend_payload["series"], list)
+
+    runs_payload = json.loads(calls[4]["messages"][-1]["content"])
+    assert runs_payload["runs"][0]["error_summary"] == "[redacted]"
+
+    calls.clear()
+    responses.extend([
+        tool_call("list_audit_activity", {"action_prefix": "finding."}),
+        tool_call("list_collector_scripts", {"status": "approved"}),
+        completion({"content": "Part 2 done."}, "stop"),
+    ])
+    assert read_events(await chat(api_client, headers, "Inspect part 2"))[-1][0] == "done"
+
+    audit_raw = calls[1]["messages"][-1]["content"]
+    assert "SECRET_NOTE_VALUE" not in audit_raw
+    audit_events = json.loads(audit_raw)["events"]
+    assert audit_events[0]["changed_keys"] == ["admin_notes", "severity"]
+
+    scripts_raw = calls[2]["messages"][-1]["content"]
+    assert "SECRET_SCRIPT_CODE" not in scripts_raw
+    scripts = json.loads(scripts_raw)["scripts"]
+    assert scripts[0]["sha256_prefix"] == "abcdef012345"
+    assert scripts[0]["allowed_domains"] == ["example.org"]
+    assert scripts[0]["timeout_seconds"] == 60
 
 
 @pytest.mark.parametrize("role, status", [(None, 401), ("viewer", 403), ("analyst", 403)])

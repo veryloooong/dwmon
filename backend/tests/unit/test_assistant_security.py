@@ -251,6 +251,19 @@ def test_system_prompt_enforces_scope_no_login_testing_and_grounding():
     assert "truncated by tool row limits" in lower
 
 
+def test_every_tool_has_description():
+    assert set(assistant.TOOL_DESCRIPTIONS) == set(assistant.TOOLS)
+    assert all(isinstance(desc, str) and desc.strip() for desc in assistant.TOOL_DESCRIPTIONS.values())
+    assert "get_top_accounts" not in assistant.TOOLS
+
+
+def test_account_detail_query_requires_identifier():
+    with pytest.raises(ValueError, match="Provide account_id or username"):
+        assistant.AccountDetailQuery()
+    q = assistant.AccountDetailQuery(username="alice@monitored.example")
+    assert q.username == "alice@monitored.example"
+
+
 def test_context_preserves_three_complete_pairs_without_orphaned_assistant():
     rev = uuid4()
     history = [

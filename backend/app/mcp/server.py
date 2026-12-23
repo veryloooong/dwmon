@@ -349,8 +349,9 @@ def _build_mcp_server(app: FastAPI) -> FastMCP:
             rows = await SqlAlchemyAssistantReads(db, principal.user_id).runs(
                 source_id, status.value if status else None, limit
             )
+            redacted = [{k: v for k, v in row.items() if k != "error_summary"} for row in rows]
             await _audit_tool(db, principal, "get_source_runs")
-            return _json_safe({"runs": rows})
+            return _json_safe({"runs": redacted})
 
     @mcp.tool(
         name="get_run_stages",
@@ -360,9 +361,9 @@ def _build_mcp_server(app: FastAPI) -> FastMCP:
     async def get_run_stages(run_id: UUID) -> dict[str, Any]:
         principal = _require_principal(_FINDINGS_SCOPES)
         async with app.state.session_factory() as db:
-            rows = await SqlAlchemyAssistantReads(db, principal.user_id).run_stages(run_id)
+            data = await SqlAlchemyAssistantReads(db, principal.user_id).run_stages(run_id)
             await _audit_tool(db, principal, "get_run_stages")
-            return _json_safe({"stages": rows})
+            return _json_safe({"stages": data["stages"]})
 
     @mcp.tool(
         name="get_quota_status",

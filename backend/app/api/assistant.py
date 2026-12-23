@@ -137,11 +137,22 @@ def _summarize_tool_args(args: dict[str, Any]) -> dict[str, Any]:
 
 
 def _result_count(result: dict[str, Any]) -> int | None:
-    for key in ("findings", "accounts", "sources", "runs", "stages", "quotas", "notifications"):
+    for key in (
+        "findings",
+        "accounts",
+        "sources",
+        "runs",
+        "stages",
+        "quotas",
+        "notifications",
+        "events",
+        "scripts",
+        "series",
+    ):
         val = result.get(key)
         if isinstance(val, list):
             return len(val)
-    for key in ("total", "findings_total"):
+    for key in ("total_matching", "total", "findings_total"):
         val = result.get(key)
         if isinstance(val, int):
             return val
