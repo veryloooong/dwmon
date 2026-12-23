@@ -1,5 +1,6 @@
 import json
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -8,6 +9,36 @@ from app.security.ssrf import make_pinned_async_client, validate_outbound_url_sy
 
 FINDINGS_STREAM = "dwmon:events:findings"
 RUNS_STREAM = "dwmon:events:runs"
+
+
+def _safe_host_port(url: str) -> str | None:
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        return None
+    host = parsed.hostname
+    if not host:
+        return None
+    try:
+        port = parsed.port
+    except ValueError:
+        return host
+    return f"{host}:{port}" if port is not None else host
+
+
+class OutputDeliveryError(Exception):
+    """Wraps an output sink failure with non-sensitive sink and host:port metadata."""
+
+    def __init__(
+        self,
+        sink: Literal["webhook", "redis"],
+        target: str | None,
+        cause: Exception,
+    ) -> None:
+        self.sink = sink
+        self.target = target
+        self.cause = cause
+        super().__init__(f"{sink} delivery failed")
 
 
 class EventPublisher(Protocol):
@@ -79,12 +110,13 @@ class CompositePublisher:
             try:
                 await self._redis.publish(stream, payload)
             except Exception as exc:
-                errors.append(exc)
+                errors.append(OutputDeliveryError("redis", None, exc))
         webhook_url = output_settings.get("webhook_url")
         if output_settings.get("webhook_enabled", False) and webhook_url:
+            raw_url = str(webhook_url)
             try:
-                await self._webhook.publish(str(webhook_url), payload)
+                await self._webhook.publish(raw_url, payload)
             except Exception as exc:
-                errors.append(exc)
+                errors.append(OutputDeliveryError("webhook", _safe_host_port(raw_url), exc))
         if errors:
             raise ExceptionGroup("Output delivery failed", errors)

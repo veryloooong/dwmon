@@ -575,8 +575,8 @@ class PipelineRunner:
         )
         if not dry_run and ingest_summary is not None:
             await self._notifications.notify(
-                level="error",
-                title=f"Source {source.name} ingest failed",
+                level="warning",
+                title=f"Source {source.name} completed partially (ingest error)",
                 body=ingest_summary,
                 run_id=run.id,
             )
@@ -692,9 +692,11 @@ class PipelineRunner:
                 metrics={"published": published_count, "errors": len(output_errors)},
                 log_excerpt=summary,
             )
+            if report is not None:
+                await report("WARN", f"[output] {summary}")
             await self._notifications.notify(
-                level="error",
-                title=f"Source {source.name} output failed",
+                level="warning",
+                title=f"Source {source.name} completed partially (output error)",
                 body=summary,
                 run_id=run.id,
             )

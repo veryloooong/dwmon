@@ -463,7 +463,10 @@ async def test_pipeline_isolates_webhook_output_failure_and_preserves_findings_a
     notifs, total_n = await SqlAlchemyNotificationRepository(db_session).list_notifications(uuid4(), unread_only=True)
     assert total_n >= 2
     assert any(n.title == "New account: p1user@monitored.example" for n, _ in notifs)
-    assert any("output failed" in n.title.lower() for n, _ in notifs)
+    assert any(
+        n.level == "warning" and "completed partially (output error)" in n.title.lower()
+        for n, _ in notifs
+    )
 
 
 async def test_pipeline_isolates_oversized_fields_and_invalid_exclusion_regex(
@@ -1783,6 +1786,65 @@ async def test_reap_orphaned_api_runs_marks_manual_and_dry_run_failed_leaves_sch
             assert ss is not None and ss.status == StageStatus.RUNNING.value
     finally:
         await engine.dispose()
+
+
+@pytest.mark.parametrize(
+    "cause,expected_reason",
+    [
+        (ConnectionRefusedError("refused"), "connection refused"),
+        (
+            httpx.ConnectError("gai", request=httpx.Request("POST", "https://hook.example:8443/secret?token=SECRET")),
+            "connection failed",
+        ),
+        (
+            httpx.ReadTimeout("slow", request=httpx.Request("POST", "https://hook.example:8443/secret?token=SECRET")),
+            "timed out",
+        ),
+        (
+            httpx.HTTPStatusError(
+                "bad gateway",
+                request=httpx.Request("POST", "https://hook.example:8443/secret?token=SECRET"),
+                response=httpx.Response(502),
+            ),
+            "upstream HTTP 502",
+        ),
+        (ValueError("Private IP blocked for https://hook.example:8443/secret?token=SECRET"), "blocked by outbound URL policy"),
+    ],
+)
+def test_output_delivery_error_formats_host_port_only_and_hides_secrets(cause: Exception, expected_reason: str) -> None:
+    from app.publishers.sinks import OutputDeliveryError, _safe_host_port
+    from app.services.run_log_failures import safe_failure
+
+    target = _safe_host_port("https://user:pass@hook.example:8443/secret/path?token=SECRET#frag")
+    assert target == "hook.example:8443"
+    err = OutputDeliveryError("webhook", target, cause)
+    msg = safe_failure(ExceptionGroup("out", [err]), output=True)
+    assert msg == f"webhook (hook.example:8443): {expected_reason}"
+    for leak in ("user", "pass", "/secret", "SECRET", "frag"):
+        assert leak not in msg
+
+
+def test_output_delivery_error_dns_tls_and_redis_reasons() -> None:
+    import socket
+    import ssl
+
+    from app.publishers.sinks import OutputDeliveryError
+    from app.services.run_log_failures import safe_failure
+
+    dns_cause = httpx.ConnectError("dns")
+    dns_cause.__cause__ = socket.gaierror(-2, "name or service not known")
+    assert safe_failure(OutputDeliveryError("webhook", "hook.example", dns_cause), output=True) == (
+        "webhook (hook.example): DNS lookup failed"
+    )
+
+    tls_cause = httpx.ConnectError("tls")
+    tls_cause.__cause__ = ssl.SSLError("certificate verify failed")
+    assert safe_failure(OutputDeliveryError("webhook", "hook.example:443", tls_cause), output=True) == (
+        "webhook (hook.example:443): TLS handshake failed"
+    )
+
+    redis_err = OutputDeliveryError("redis", None, ConnectionError("down"))
+    assert safe_failure(redis_err, output=True) == "redis: connection failed"
 
 
 
