@@ -264,6 +264,37 @@ def test_account_detail_query_requires_identifier():
     assert q.username == "alice@monitored.example"
 
 
+def test_build_provider_headers_session_and_overrides():
+    sid = "11111111-2222-4333-8444-555555555555"
+    assert assistant.build_provider_headers("https://other.example/v1/chat/completions", sid) == {
+        "User-Agent": "dwmon/1.0",
+    }
+    assert assistant.build_provider_headers("https://api.commandcode.ai/v1/chat/completions", sid) == {
+        "User-Agent": "dwmon/1.0",
+        "CommandCode-Session-Id": sid,
+    }
+    assert assistant.build_provider_headers("https://opencode.ai/zen/v1/chat/completions", sid) == {
+        "User-Agent": "dwmon/1.0",
+        "x-opencode-session": sid,
+    }
+    overridden = assistant.build_provider_headers(
+        "https://api.commandcode.ai/v1/chat/completions",
+        sid,
+        {
+            "user-agent": "custom-agent/2.0",
+            "commandcode-session-id": "prefixed-{session_id}",
+            "x-cmd-zdr": "1",
+        },
+    )
+    assert overridden == {
+        "user-agent": "custom-agent/2.0",
+        "commandcode-session-id": f"prefixed-{sid}",
+        "x-cmd-zdr": "1",
+    }
+    assert "User-Agent" not in overridden
+    assert "CommandCode-Session-Id" not in overridden
+
+
 def test_context_preserves_three_complete_pairs_without_orphaned_assistant():
     rev = uuid4()
     history = [

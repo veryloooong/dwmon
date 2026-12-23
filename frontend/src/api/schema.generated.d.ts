@@ -1315,6 +1315,10 @@ export interface components {
              * @description Full public HTTPS URL that accepts OpenAI-compatible Chat Completions requests.
              */
             endpoint_url: string;
+            /** Extra Headers */
+            extra_headers?: {
+                [key: string]: string;
+            };
             /** Model */
             model: string;
         };
@@ -1335,6 +1339,10 @@ export interface components {
              * @default
              */
             endpoint_url: string;
+            /** Extra Headers */
+            extra_headers?: {
+                [key: string]: string;
+            };
             /**
              * Key Configured
              * @default false

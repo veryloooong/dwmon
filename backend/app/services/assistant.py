@@ -1,7 +1,8 @@
 import json
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Literal
-from uuid import UUID
+from urllib.parse import urlsplit
+from uuid import UUID, uuid4
 
 from openai import AsyncOpenAI, AsyncStream
 from openai.types.chat import ChatCompletion, ChatCompletionChunk
@@ -228,6 +229,27 @@ def context(history: list[dict], revision: UUID, message: str) -> list[dict]:
     return [{"role": "system", "content": SYSTEM}, *previous, {"role": "user", "content": message}]
 
 
+def build_provider_headers(
+    endpoint_url: str,
+    session_id: str,
+    extra_headers: dict[str, str] | None = None,
+) -> dict[str, str]:
+    headers: dict[str, str] = {"User-Agent": "dwmon/1.0"}
+    host = (urlsplit(endpoint_url).hostname or "").lower()
+    if host == "commandcode.ai" or host.endswith(".commandcode.ai"):
+        headers["CommandCode-Session-Id"] = session_id
+    elif host == "opencode.ai" or host.endswith(".opencode.ai"):
+        headers["x-opencode-session"] = session_id
+    if extra_headers:
+        for raw_key, raw_val in extra_headers.items():
+            lower_key = raw_key.lower()
+            for existing in list(headers):
+                if existing.lower() == lower_key:
+                    del headers[existing]
+            headers[raw_key] = raw_val.replace("{session_id}", session_id)
+    return headers
+
+
 def _estimate_tokens(chars: int) -> int:
     return max(1, (chars + 3) // 4) if chars > 0 else 0
 
@@ -244,6 +266,8 @@ async def complete(
     max_total_tokens: int = 4096,
     usage_sink: dict[str, int] | None = None,
     on_tool_error: Callable[[str, str, str], Awaitable[None]] | None = None,
+    session_id: str | None = None,
+    extra_headers: dict[str, str] | None = None,
 ) -> AsyncIterator[tuple[str, dict]]:
     tools = [
         {
@@ -260,6 +284,7 @@ async def complete(
     reported_tokens = 0
     estimated_tokens = 0
     output_tokens_used = 0
+    request_headers = build_provider_headers(endpoint_url, session_id or str(uuid4()), extra_headers)
     try:
         async with make_pinned_async_client() as http:
             client = AsyncOpenAI(api_key=key, base_url=endpoint_url, http_client=http, max_retries=0, timeout=25)
@@ -283,7 +308,7 @@ async def complete(
                         "max_tokens": round_max_tokens,
                     },
                     cast_to=ChatCompletion,
-                    options={"security": {"bearer_auth": True}},
+                    options={"security": {"bearer_auth": True}, "headers": request_headers},
                     stream=True,
                     stream_cls=AsyncStream[ChatCompletionChunk],
                 )

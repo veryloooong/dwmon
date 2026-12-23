@@ -52,16 +52,36 @@ export function ProviderSettings() {
         </Text>
         {isError && <Alert color="red">Could not load provider settings.</Alert>}
         {data && (
-          <form key={`${data.endpoint_url}|${data.model}|${data.key_configured}`} onSubmit={async event => {
+          <form key={`${data.endpoint_url}|${data.model}|${data.key_configured}|${JSON.stringify(data.extra_headers ?? {})}`} onSubmit={async event => {
             event.preventDefault()
             if (operation) return
             const submitter = (event.nativeEvent as SubmitEvent).submitter as HTMLButtonElement | null
             const action = submitter?.value === "test" ? "test" : "save"
             const fields = new FormData(event.currentTarget)
+            const rawExtraHeaders = String(fields.get("extra_headers") ?? "").trim()
+            let extraHeaders: Record<string, string> = {}
+            if (rawExtraHeaders) {
+              try {
+                const parsed: unknown = JSON.parse(rawExtraHeaders)
+                if (
+                  !parsed
+                  || typeof parsed !== "object"
+                  || Array.isArray(parsed)
+                  || Object.values(parsed).some(v => typeof v !== "string")
+                ) {
+                  throw new Error("Invalid extra headers")
+                }
+                extraHeaders = parsed as Record<string, string>
+              } catch {
+                setFeedback({ text: "Extra headers must be a JSON object of string values.", error: true })
+                return
+              }
+            }
             const body: ProviderInput = {
               endpoint_url: String(fields.get("endpoint_url")).trim(),
               model: String(fields.get("model")).trim(),
               api_key: key,
+              extra_headers: extraHeaders,
             }
             setOperation(action)
             setFeedback(undefined)
@@ -96,6 +116,17 @@ export function ProviderSettings() {
               <PasswordInput aria-label="Provider API key" label="Provider API key" required autoComplete="new-password"
                 placeholder={data.key_configured || saved ? "Key configured" : "Enter provider key"}
                 value={key} onChange={e => setKey(e.currentTarget.value)} />
+              <Textarea
+                name="extra_headers"
+                label="Extra headers (JSON)"
+                description="Optional non-secret headers sent to the provider. Use {session_id} for the per-conversation ID."
+                placeholder='{"x-cmd-zdr": "1"}'
+                autosize
+                minRows={2}
+                maxRows={6}
+                styles={{ input: { fontFamily: "var(--font-mono)" } }}
+                defaultValue={data.extra_headers && Object.keys(data.extra_headers).length > 0 ? JSON.stringify(data.extra_headers, null, 2) : ""}
+              />
               <Group>
                 <Button type="submit" loading={operation === "save"} disabled={operation !== null && operation !== "save"} size="xs">
                   Save provider

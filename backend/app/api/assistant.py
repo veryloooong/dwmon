@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import re
 from collections.abc import AsyncGenerator
 from contextlib import aclosing, suppress
 from enum import Enum
@@ -37,6 +38,20 @@ Member = Annotated[User, Depends(require_roles(Role.ADMIN, Role.ANALYST))]
 Session = Annotated[AsyncSession, Depends(get_session)]
 
 
+_HEADER_NAME_RE = re.compile(r"^[A-Za-z0-9-]+$")
+_FORBIDDEN_HEADERS = frozenset({
+    "authorization",
+    "proxy-authorization",
+    "cookie",
+    "host",
+    "content-length",
+    "content-type",
+    "transfer-encoding",
+    "connection",
+    "accept-encoding",
+})
+
+
 class ProviderInput(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     endpoint_url: str = Field(
@@ -45,6 +60,32 @@ class ProviderInput(BaseModel):
     )
     model: str = Field(min_length=1, max_length=128)
     api_key: SecretStr = Field(min_length=1, max_length=1024)
+    extra_headers: dict[str, str] = Field(default_factory=dict)
+
+    @field_validator("extra_headers")
+    @classmethod
+    def check_extra_headers(cls, value: dict[str, str]) -> dict[str, str]:
+        if len(value) > 10:
+            raise ValueError("At most 10 extra headers are allowed")
+        cleaned: dict[str, str] = {}
+        seen_lower: set[str] = set()
+        for raw_key, raw_val in value.items():
+            key = raw_key.strip()
+            val = raw_val.strip()
+            if not (1 <= len(key) <= 64) or not _HEADER_NAME_RE.fullmatch(key):
+                raise ValueError("Invalid header name")
+            low = key.lower()
+            if low in _FORBIDDEN_HEADERS:
+                raise ValueError(f"Header {key!r} is not allowed")
+            if low in seen_lower:
+                raise ValueError(f"Duplicate header name {key!r}")
+            if not (1 <= len(val) <= 256) or any(ord(c) < 32 or ord(c) > 126 for c in val):
+                raise ValueError("Invalid header value")
+            if contains_secret(val):
+                raise ValueError("Header values must not contain credentials")
+            seen_lower.add(low)
+            cleaned[key] = val
+        return cleaned
 
     @field_validator("endpoint_url")
     @classmethod
@@ -78,6 +119,7 @@ class ProviderView(BaseModel):
     endpoint_url: str = Field(default="", description="Full Chat Completions URL, or empty if unconfigured.")
     model: str = ""
     key_configured: bool = False
+    extra_headers: dict[str, str] = Field(default_factory=dict)
 
 
 class ProviderTestResult(BaseModel):
@@ -176,7 +218,12 @@ async def settings(session: Session, user: Admin) -> ProviderView:
     row = await session.get(AssistantSettings, 1)
     if not row:
         return ProviderView()
-    return ProviderView(endpoint_url=row.endpoint_url, model=row.model, key_configured=True)
+    return ProviderView(
+        endpoint_url=row.endpoint_url,
+        model=row.model,
+        key_configured=True,
+        extra_headers=dict(row.extra_headers or {}),
+    )
 
 
 @router.put("/settings")
@@ -189,11 +236,24 @@ async def configure(body: ProviderInput, request: Request, session: Session, use
             model=body.model,
             key_encrypted=request.app.state.cipher.encrypt_bytes(key.encode()),
             revision=uuid4(),
+            extra_headers=body.extra_headers,
         )
     )
-    audit(session, user, "settings", provider_host=_provider_host(body.endpoint_url), model=body.model)
+    audit(
+        session,
+        user,
+        "settings",
+        provider_host=_provider_host(body.endpoint_url),
+        model=body.model,
+        extra_header_names=sorted(body.extra_headers),
+    )
     await session.commit()
-    return ProviderView(endpoint_url=body.endpoint_url, model=body.model, key_configured=True)
+    return ProviderView(
+        endpoint_url=body.endpoint_url,
+        model=body.model,
+        key_configured=True,
+        extra_headers=body.extra_headers,
+    )
 
 
 @router.delete("/settings", status_code=204)
@@ -301,6 +361,7 @@ async def test_provider(body: ProviderInput, request: Request, session: Session,
         "test_provider",
         provider_host=_provider_host(body.endpoint_url),
         model=body.model,
+        extra_header_names=sorted(body.extra_headers),
     )
 
     async def reject_tool_call(_name: str, _args: dict) -> dict:
@@ -317,6 +378,8 @@ async def test_provider(body: ProviderInput, request: Request, session: Session,
                 True,
                 reject_tool_call,
                 max_tokens=64,
+                session_id=str(uuid4()),
+                extra_headers=body.extra_headers,
             ):
                 if event == "delta" and data["text"].strip():
                     received_text = True
@@ -375,7 +438,9 @@ async def chat(body: Question, request: Request, session: Session, user: Member)
             provider_host=provider_host,
             model=cfg.model,
         )
-        messages = context(await store.load(), cfg.revision, body.message)
+        history_rows, session_id = await store.load_with_session(cfg.revision)
+        messages = context(history_rows, cfg.revision, body.message)
+        extra_headers = dict(cfg.extra_headers or {})
         await session.commit()
     except BaseException:
         if stream_limiter is not None:
@@ -453,6 +518,8 @@ async def chat(body: Question, request: Request, session: Session, user: Member)
                     invoke,
                     usage_sink=usage_sink,
                     on_tool_error=on_tool_error,
+                    session_id=session_id,
+                    extra_headers=extra_headers,
                 ):
                     if monotonic() >= check_at:
                         async with state.session_factory() as db:
@@ -464,7 +531,7 @@ async def chat(body: Question, request: Request, session: Session, user: Member)
                 async with state.session_factory() as db:
                     await authorize(db)
                     await Conversations(db, state.cipher, user.id).append(
-                        cfg.revision, body.message, "".join(reply)
+                        cfg.revision, body.message, "".join(reply), session_id=session_id
                     )
                     await db.commit()
             yield "event: done\ndata: {}\n\n"

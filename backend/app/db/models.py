@@ -309,6 +309,7 @@ class AssistantSettings(Base):
     model: Mapped[str] = mapped_column(String(128))
     key_encrypted: Mapped[bytes] = mapped_column(LargeBinary)
     revision: Mapped[UUID] = mapped_column(Uuid)
+    extra_headers: Mapped[dict[str, str]] = mapped_column(JSONType, nullable=False, default=dict)
 
 
 class AssistantHistory(Base):

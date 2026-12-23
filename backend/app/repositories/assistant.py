@@ -1,7 +1,7 @@
 import json
 from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -797,15 +797,50 @@ class Conversations:
         self.cipher = cipher
         self.user_id = user_id
 
-    async def load(self) -> list[dict]:
+    async def _load_raw(self) -> tuple[list[dict], str | None, str | None]:
         row = await self.session.get(AssistantHistory, self.user_id)
-        return json.loads(self.cipher.decrypt_bytes(row.exchanges)) if row else []
+        if not row:
+            return [], None, None
+        parsed = json.loads(self.cipher.decrypt_bytes(row.exchanges))
+        if isinstance(parsed, list):
+            return parsed, None, None
+        if isinstance(parsed, dict):
+            exchanges = parsed.get("exchanges")
+            sid = parsed.get("session_id")
+            rev = parsed.get("revision")
+            return (
+                exchanges if isinstance(exchanges, list) else [],
+                sid if isinstance(sid, str) and sid else None,
+                rev if isinstance(rev, str) and rev else None,
+            )
+        return [], None, None
 
-    async def append(self, revision: UUID, message: str, reply: str) -> None:
+    async def load(self) -> list[dict]:
+        exchanges, _, _ = await self._load_raw()
+        return exchanges
+
+    async def load_with_session(self, revision: UUID) -> tuple[list[dict], str]:
+        exchanges, stored_sid, stored_rev = await self._load_raw()
+        if not stored_sid or stored_rev != str(revision):
+            return exchanges, str(uuid4())
+        return exchanges, stored_sid
+
+    async def append(
+        self, revision: UUID, message: str, reply: str, *, session_id: str | None = None
+    ) -> None:
         await self.lock()
-        history = await self.load()
+        history, stored_sid, stored_rev = await self._load_raw()
+        active_sid = (
+            session_id
+            or (stored_sid if stored_sid and stored_rev == str(revision) else str(uuid4()))
+        )
         history.append({"revision": str(revision), "message": message, "reply": reply})
-        data = self.cipher.encrypt_bytes(json.dumps(history[-50:], ensure_ascii=False).encode())
+        payload = {
+            "session_id": active_sid,
+            "revision": str(revision),
+            "exchanges": history[-50:],
+        }
+        data = self.cipher.encrypt_bytes(json.dumps(payload, ensure_ascii=False).encode())
         await self.session.merge(AssistantHistory(user_id=self.user_id, exchanges=data))
 
     async def clear(self) -> None:

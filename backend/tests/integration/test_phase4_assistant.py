@@ -858,6 +858,130 @@ async def test_enriched_assistant_tools_redact_secrets_and_return_expected_field
     assert scripts[0]["timeout_seconds"] == 60
 
 
+@pytest.mark.parametrize(
+    "bad_headers",
+    [
+        {"Authorization": "Bearer secret"},
+        {"Cookie": "a=b"},
+        {"Host": "evil.example"},
+        {"X-Bad": "val\r\nInjected: 1"},
+        {f"X-H-{i}": "1" for i in range(11)},
+        {"X-Dup": "1", "x-dup": "2"},
+        {"X-Secret": "sk-proj-1234567890abcdef1234567890"},
+    ],
+)
+async def test_extra_headers_validation_rejects_unsafe_values(api_client, login_as, bad_headers):
+    headers = await login_as("admin")
+    resp = await api_client.put(
+        SETTINGS,
+        headers=headers,
+        json={
+            "endpoint_url": PROVIDER_URL,
+            "model": MODEL,
+            "api_key": PROVIDER_KEY,
+            "extra_headers": bad_headers,
+        },
+    )
+    assert resp.status_code == 422
+
+
+async def test_extra_headers_roundtrip_audit_and_session_id_lifecycle(
+    api_client, login_as, monkeypatch
+):
+    from openai.types.chat import ChatCompletionChunk
+
+    from app.services import assistant as assistant_svc
+
+    captured_headers: list[dict[str, str]] = []
+
+    class _Stream:
+        def __init__(self, chunks):
+            self._chunks = chunks
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        def __aiter__(self):
+            return self._gen()
+
+        async def _gen(self):
+            for c in self._chunks:
+                yield c
+
+    class _FakeClient:
+        async def post(self, _url, *, body, options, **_kwargs):
+            captured_headers.append(dict(options.get("headers") or {}))
+            return _Stream([
+                ChatCompletionChunk.model_validate({
+                    "id": "c1", "object": "chat.completion.chunk", "created": 1, "model": MODEL,
+                    "choices": [{"index": 0, "delta": {"content": "OK"}, "finish_reason": "stop"}],
+                })
+            ])
+
+    class _FakeHttp:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+    monkeypatch.setattr(assistant_svc, "AsyncOpenAI", lambda **_kw: _FakeClient())
+    monkeypatch.setattr(assistant_svc, "make_pinned_async_client", lambda **_kw: _FakeHttp())
+
+    admin = await login_as("admin")
+    cc_endpoint = "https://api.commandcode.ai/v1/chat/completions"
+    saved = await api_client.put(
+        SETTINGS,
+        headers=admin,
+        json={
+            "endpoint_url": cc_endpoint,
+            "model": MODEL,
+            "api_key": PROVIDER_KEY,
+            "extra_headers": {"X-Cmd-Zdr": "1", "X-Trace": "dwmon-{session_id}"},
+        },
+    )
+    assert saved.status_code == 200
+    assert saved.json()["extra_headers"] == {"X-Cmd-Zdr": "1", "X-Trace": "dwmon-{session_id}"}
+
+    fetched = await api_client.get(SETTINGS, headers=admin)
+    assert fetched.status_code == 200
+    assert fetched.json()["extra_headers"] == {"X-Cmd-Zdr": "1", "X-Trace": "dwmon-{session_id}"}
+
+    # Audit logs header names only, never values.
+    audit_items = (await api_client.get("/api/v1/audit", headers=admin)).json()["items"]
+    settings_event = next(e for e in audit_items if e["action"] == "assistant.settings")
+    assert settings_event["diff"]["extra_header_names"] == ["X-Cmd-Zdr", "X-Trace"]
+    assert "dwmon-{session_id}" not in json.dumps(settings_event)
+
+    # Same conversation reuses session_id across turns.
+    assert read_events(await chat(api_client, admin, "Turn 1"))[-1][0] == "done"
+    assert read_events(await chat(api_client, admin, "Turn 2"))[-1][0] == "done"
+    sid1 = captured_headers[0]["CommandCode-Session-Id"]
+    sid2 = captured_headers[1]["CommandCode-Session-Id"]
+    assert sid1 == sid2
+    assert captured_headers[0]["X-Cmd-Zdr"] == "1"
+    assert captured_headers[0]["X-Trace"] == f"dwmon-{sid1}"
+
+    # Clearing history rotates session_id.
+    assert (await api_client.delete("/api/v1/assistant/history", headers=admin)).status_code == 204
+    assert read_events(await chat(api_client, admin, "Turn 3"))[-1][0] == "done"
+    sid3 = captured_headers[2]["CommandCode-Session-Id"]
+    assert sid3 != sid1
+
+    # Re-saving settings rotates revision and session_id.
+    assert (await api_client.put(
+        SETTINGS,
+        headers=admin,
+        json={"endpoint_url": cc_endpoint, "model": MODEL, "api_key": PROVIDER_KEY},
+    )).status_code == 200
+    assert read_events(await chat(api_client, admin, "Turn 4"))[-1][0] == "done"
+    sid4 = captured_headers[3]["CommandCode-Session-Id"]
+    assert sid4 != sid3
+
+
 @pytest.mark.parametrize("role, status", [(None, 401), ("viewer", 403), ("analyst", 403)])
 async def test_only_admin_can_delete_provider_settings(api_client, login_as, role, status):
     headers = {} if role is None else await login_as(role)
@@ -876,7 +1000,7 @@ async def test_admin_can_delete_provider_settings_and_disable_chat(
 
     after = await api_client.get(SETTINGS, headers=headers)
     assert after.status_code == 200
-    assert after.json() == {"endpoint_url": "", "model": "", "key_configured": False}
+    assert after.json() == {"endpoint_url": "", "model": "", "key_configured": False, "extra_headers": {}}
 
     blocked = await chat(api_client, headers, "Summarize findings.")
     assert blocked.status_code == 409
