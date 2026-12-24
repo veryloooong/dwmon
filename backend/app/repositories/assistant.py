@@ -20,18 +20,10 @@ from app.db.models import (
     Source,
     User,
 )
-from app.domain.enums import IdentityClass, Severity
+from app.domain.enums import SEVERITY_ORDER, IdentityClass, Severity
 from app.enrichers.quota import QuotaGuard
 from app.security.crypto import FernetPasswordCipher
 from app.security.secret_filter import contains_secret
-
-_SEVERITY_RANK: tuple[str, ...] = (
-    Severity.P1_CONFIRMED.value,
-    Severity.P1_CANDIDATE.value,
-    Severity.P2.value,
-    Severity.P3.value,
-    Severity.INFO.value,
-)
 
 _COMPANY_IDENTITY_CLASSES: tuple[str, ...] = (
     IdentityClass.COMPANY_EMAIL.value,
@@ -383,6 +375,9 @@ class SqlAlchemyAssistantReads:
         source_label: str | None,
         since_hours: int | None,
         limit: int,
+        *,
+        offset: int = 0,
+        exact_source_label: bool = False,
     ) -> dict:
         conds = [Finding.deleted_at.is_(None)]
         if username:
@@ -410,7 +405,11 @@ class SqlAlchemyAssistantReads:
         if hibp_pwned_only:
             conds.append(Finding.hibp_pwned_count.is_not(None), Finding.hibp_pwned_count > 0)
         if source_label:
-            conds.append(_contains_ci(Finding.source_label, source_label))
+            conds.append(
+                Finding.source_label == source_label
+                if exact_source_label
+                else _contains_ci(Finding.source_label, source_label)
+            )
         if since_hours is not None:
             conds.append(Finding.retrieved_at >= datetime.now(UTC) - timedelta(hours=since_hours))
 
@@ -420,6 +419,7 @@ class SqlAlchemyAssistantReads:
                 Finding.id,
                 Finding.username,
                 Finding.domain,
+                Finding.login_host,
                 Finding.email_domain,
                 Finding.password_status,
                 Finding.password_masked,
@@ -433,8 +433,9 @@ class SqlAlchemyAssistantReads:
                 Finding.retrieved_at,
             )
             .where(*conds)
-            .order_by(Finding.retrieved_at.desc())
+            .order_by(Finding.retrieved_at.desc(), Finding.id.desc())
             .limit(limit)
+            .offset(offset)
         )
         rows = await self.session.execute(stmt)
         return {"total_matching": total_matching, "findings": [dict(row) for row in rows.mappings()]}
@@ -446,8 +447,12 @@ class SqlAlchemyAssistantReads:
         min_severity: str | None,
         identity_class: str | None,
         limit: int,
+        *,
+        offset: int = 0,
+        include_zero_findings: bool = False,
+        order_by: str = "last_seen",
     ) -> dict:
-        conds = [Account.finding_count > 0]
+        conds = [] if include_zero_findings else [Account.finding_count > 0]
         if search:
             conds.append(
                 or_(
@@ -457,13 +462,18 @@ class SqlAlchemyAssistantReads:
             )
         if email_domain:
             conds.append(_contains_ci(Account.email_domain, email_domain))
-        if min_severity and min_severity in _SEVERITY_RANK:
-            eligible = _SEVERITY_RANK[: _SEVERITY_RANK.index(min_severity) + 1]
+        if min_severity and min_severity in SEVERITY_ORDER:
+            eligible = SEVERITY_ORDER[: SEVERITY_ORDER.index(min_severity) + 1]
             conds.append(Account.highest_severity.in_(eligible))
         if identity_class:
             conds.append(Account.identity_class == identity_class)
 
         total_matching = int((await self.session.scalar(select(func.count(Account.id)).where(*conds))) or 0)
+        ordering = (
+            (Account.finding_count.desc(), Account.last_seen_at.desc(), Account.id.desc())
+            if order_by == "finding_count"
+            else (Account.last_seen_at.desc(), Account.finding_count.desc(), Account.id.desc())
+        )
         stmt = (
             select(
                 Account.id,
@@ -476,8 +486,9 @@ class SqlAlchemyAssistantReads:
                 Account.last_seen_at,
             )
             .where(*conds)
-            .order_by(Account.last_seen_at.desc(), Account.finding_count.desc())
+            .order_by(*ordering)
             .limit(limit)
+            .offset(offset)
         )
         rows = await self.session.execute(stmt)
         return {"total_matching": total_matching, "accounts": [dict(row) for row in rows.mappings()]}

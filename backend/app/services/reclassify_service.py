@@ -4,7 +4,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import AuditEvent, ScopeRule
 from app.domain.classifiers import classify_identity, classify_severity
-from app.domain.enums import IdentityClass, PasswordStatus, Severity, VerificationStatus
+from app.domain.enums import IDENTITY_RANK, SEVERITY_RANK, PasswordStatus, Severity, VerificationStatus
 from app.repositories.protocols import (
     AccountRepository,
     ArtifactRepository,
@@ -12,22 +12,6 @@ from app.repositories.protocols import (
     FindingRepository,
     ScopeRepository,
 )
-
-_SEVERITY_RANK = {
-    Severity.P1_CONFIRMED.value: 5,
-    Severity.P1_CANDIDATE.value: 4,
-    Severity.P2.value: 3,
-    Severity.P3.value: 2,
-    Severity.INFO.value: 1,
-}
-
-_IDENTITY_RANK = {
-    IdentityClass.COMPANY_EMAIL.value: 5,
-    IdentityClass.COMPANY_LOCAL.value: 4,
-    IdentityClass.TENANT_VARIANT.value: 3,
-    IdentityClass.THIRD_PARTY.value: 2,
-    IdentityClass.EXTERNAL_SITE.value: 1,
-}
 
 
 class ReclassifyService:
@@ -145,9 +129,9 @@ class ReclassifyService:
                 {"count": 0, "max_sev": Severity.INFO.value, "ic": new_ic.value},
             )
             st["count"] += 1
-            if _SEVERITY_RANK.get(finding.severity, 0) > _SEVERITY_RANK.get(st["max_sev"], 0):
+            if SEVERITY_RANK.get(finding.severity, 0) > SEVERITY_RANK.get(st["max_sev"], 0):
                 st["max_sev"] = finding.severity
-            if _IDENTITY_RANK.get(new_ic.value, 0) > _IDENTITY_RANK.get(st["ic"], 0):
+            if IDENTITY_RANK.get(new_ic.value, 0) > IDENTITY_RANK.get(st["ic"], 0):
                 st["ic"] = new_ic.value
 
         for acc in await self._accounts.list_all():

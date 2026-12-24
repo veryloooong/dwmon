@@ -55,12 +55,6 @@ asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 pythonpath = ["."]
 testpaths = ["tests"]
-addopts = "-m 'not (phase4 or phase5)'"
-markers = [
-    "phase3_pending: Phase 3 overview and dry-run sample backend contracts",
-    "phase4: test-first contract for the BYOK assistant",
-    "phase5: test-first contract for the MCP server",
-]
 
 [tool.ruff]
 line-length = 110

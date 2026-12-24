@@ -5,7 +5,6 @@ import json
 from contextlib import suppress
 from contextvars import ContextVar
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
 from time import monotonic
 from typing import Any, Literal
 from urllib.parse import urlsplit
@@ -17,12 +16,11 @@ from mcp.server.fastmcp.server import StreamableHTTPASGIApp
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
 from pydantic import ConfigDict, Field, create_model
-from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.responses import JSONResponse
 from starlette.types import Message, Receive, Scope, Send
 
-from app.db.models import Account, AuditEvent, Finding
+from app.db.models import AuditEvent
 from app.domain.enums import IdentityClass, RunStatus, Severity, VerificationStatus
 from app.repositories.assistant import SqlAlchemyAssistantReads
 from app.repositories.sqlalchemy import SqlAlchemyApiKeyRepository, SqlAlchemyUserRepository
@@ -39,14 +37,6 @@ _READ_ONLY_ANNOTATIONS = ToolAnnotations(
 _FINDINGS_SCOPES = frozenset({"findings:read", "admin"})
 _ACCOUNTS_SCOPES = frozenset({"accounts:read", "findings:read", "admin"})
 _CONNECT_SCOPES = _FINDINGS_SCOPES | _ACCOUNTS_SCOPES
-
-_SEVERITY_RANK: tuple[str, ...] = (
-    Severity.P1_CONFIRMED.value,
-    Severity.P1_CANDIDATE.value,
-    Severity.P2.value,
-    Severity.P3.value,
-    Severity.INFO.value,
-)
 
 
 @dataclass(frozen=True, slots=True)
@@ -197,49 +187,23 @@ def _build_mcp_server(app: FastAPI) -> FastMCP:
     ) -> dict[str, Any]:
         principal = _require_principal(_FINDINGS_SCOPES)
         async with app.state.session_factory() as db:
-            conds = [Finding.deleted_at.is_(None)]
-            if username:
-                conds.append(Finding.username_lower.contains(username.lower()))
-            if domain:
-                conds.append(Finding.domain.contains(domain.lower()))
-            if severity:
-                conds.append(Finding.severity == severity.value)
-            if verification_status:
-                conds.append(Finding.verification_status == verification_status.value)
-            if identity_class:
-                conds.append(Finding.identity_class == identity_class.value)
-            if source_label:
-                conds.append(Finding.source_label == source_label)
-            if since_hours is not None:
-                conds.append(Finding.retrieved_at >= datetime.now(UTC) - timedelta(hours=since_hours))
-
-            total = int((await db.scalar(select(func.count(Finding.id)).where(*conds))) or 0)
-            stmt = (
-                select(
-                    Finding.id,
-                    Finding.username,
-                    Finding.domain,
-                    Finding.login_host,
-                    Finding.email_domain,
-                    Finding.identity_class,
-                    Finding.password_status,
-                    Finding.password_masked,
-                    Finding.hibp_pwned_count,
-                    Finding.source_label,
-                    Finding.severity,
-                    Finding.verification_status,
-                    Finding.occurred_date,
-                    Finding.retrieved_at,
-                )
-                .where(*conds)
-                .order_by(Finding.retrieved_at.desc(), Finding.id.desc())
-                .limit(limit)
-                .offset(offset)
+            data = await SqlAlchemyAssistantReads(db, principal.user_id).findings(
+                username=username,
+                domain=domain,
+                search=None,
+                severity=severity.value if severity else None,
+                verification_status=verification_status.value if verification_status else None,
+                identity_class=identity_class.value if identity_class else None,
+                password_status=None,
+                hibp_pwned_only=False,
+                source_label=source_label,
+                since_hours=since_hours,
+                limit=limit,
+                offset=offset,
+                exact_source_label=True,
             )
-            rows = await db.execute(stmt)
-            items = [dict(row) for row in rows.mappings()]
             await _audit_tool(db, principal, "list_findings")
-            return _json_safe({"items": items, "total": total})
+            return _json_safe({"items": data["findings"], "total": data["total_matching"]})
 
     @mcp.tool(
         name="list_accounts",
@@ -255,42 +219,22 @@ def _build_mcp_server(app: FastAPI) -> FastMCP:
     ) -> dict[str, Any]:
         principal = _require_principal(_ACCOUNTS_SCOPES)
         async with app.state.session_factory() as db:
-            conds = []
-            if search:
-                needle = search.lower()
-                conds.append(
-                    or_(
-                        Account.username_lower.contains(needle),
-                        Account.email_domain.contains(needle),
-                    )
-                )
-            if min_severity and min_severity.value in _SEVERITY_RANK:
-                eligible = _SEVERITY_RANK[: _SEVERITY_RANK.index(min_severity.value) + 1]
-                conds.append(Account.highest_severity.in_(eligible))
-            if identity_class:
-                conds.append(Account.identity_class == identity_class.value)
-
-            total = int((await db.scalar(select(func.count(Account.id)).where(*conds))) or 0)
-            stmt = (
-                select(
-                    Account.id,
-                    Account.display_username,
-                    Account.email_domain,
-                    Account.identity_class,
-                    Account.finding_count,
-                    Account.highest_severity,
-                    Account.first_seen_at,
-                    Account.last_seen_at,
-                )
-                .where(*conds)
-                .order_by(Account.finding_count.desc(), Account.last_seen_at.desc(), Account.id.desc())
-                .limit(limit)
-                .offset(offset)
+            data = await SqlAlchemyAssistantReads(db, principal.user_id).accounts(
+                search=search,
+                email_domain=None,
+                min_severity=min_severity.value if min_severity else None,
+                identity_class=identity_class.value if identity_class else None,
+                limit=limit,
+                offset=offset,
+                include_zero_findings=True,
+                order_by="finding_count",
             )
-            rows = await db.execute(stmt)
-            items = [dict(row) for row in rows.mappings()]
+            items = [
+                {("display_username" if k == "username" else k): v for k, v in row.items()}
+                for row in data["accounts"]
+            ]
             await _audit_tool(db, principal, "list_accounts")
-            return _json_safe({"items": items, "total": total})
+            return _json_safe({"items": items, "total": data["total_matching"]})
 
     @mcp.tool(
         name="get_system_summary",

@@ -37,6 +37,31 @@ class Severity(StrEnum):
     INFO = "info"
 
 
+SEVERITY_ORDER: tuple[str, ...] = (
+    Severity.P1_CONFIRMED.value,
+    Severity.P1_CANDIDATE.value,
+    Severity.P2.value,
+    Severity.P3.value,
+    Severity.INFO.value,
+)
+
+SEVERITY_RANK: dict[str, int] = {
+    Severity.P1_CONFIRMED.value: 5,
+    Severity.P1_CANDIDATE.value: 4,
+    Severity.P2.value: 3,
+    Severity.P3.value: 2,
+    Severity.INFO.value: 1,
+}
+
+IDENTITY_RANK: dict[str, int] = {
+    IdentityClass.COMPANY_EMAIL.value: 5,
+    IdentityClass.COMPANY_LOCAL.value: 4,
+    IdentityClass.TENANT_VARIANT.value: 3,
+    IdentityClass.THIRD_PARTY.value: 2,
+    IdentityClass.EXTERNAL_SITE.value: 1,
+}
+
+
 class SourceKind(StrEnum):
     TELEGRAM_CHANNEL = "telegram_channel"
     WEB_BS4 = "web_bs4"

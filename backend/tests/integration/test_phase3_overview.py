@@ -1,11 +1,8 @@
 from datetime import UTC, datetime, timedelta
 
-import pytest
 from sqlalchemy import select
 
 from app.db.models import Finding, PipelineRun, Source
-
-pytestmark = pytest.mark.phase3_pending
 
 STATS = "/api/v1/overview/stats"
 

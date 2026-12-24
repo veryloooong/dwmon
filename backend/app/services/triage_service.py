@@ -4,17 +4,9 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import Account, AuditEvent, Finding
-from app.domain.enums import Severity, VerificationStatus
+from app.domain.enums import SEVERITY_RANK, Severity, VerificationStatus
 from app.repositories.protocols import AuditRepository, FindingRepository
 from app.security.crypto import PasswordCipher
-
-_SEVERITY_RANK = {
-    Severity.P1_CONFIRMED.value: 5,
-    Severity.P1_CANDIDATE.value: 4,
-    Severity.P2.value: 3,
-    Severity.P3.value: 2,
-    Severity.INFO.value: 1,
-}
 
 
 class TriageService:
@@ -104,7 +96,7 @@ class TriageService:
         if active:
             account.highest_severity = max(
                 (f.severity for f in active),
-                key=lambda s: _SEVERITY_RANK.get(s, 0),
+                key=lambda s: SEVERITY_RANK.get(s, 0),
             )
         else:
             account.highest_severity = Severity.INFO.value

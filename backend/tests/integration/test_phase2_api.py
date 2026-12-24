@@ -357,7 +357,6 @@ async def test_dry_run_preserves_source_checkpoint_and_skips_side_effects(api_cl
     assert not redis.streams
 
 
-@pytest.mark.phase3_pending
 async def test_source_dry_run_exposes_a_redacted_sample_with_stage_records(api_client, pipeline_source):
     source_id, headers, _, _, _ = pipeline_source
     dry = await api_client.post(f"/api/v1/sources/{source_id}/test", headers=headers)

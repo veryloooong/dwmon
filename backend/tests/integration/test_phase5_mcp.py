@@ -5,8 +5,6 @@ from itertools import count
 import pytest
 from httpx import ASGITransport, AsyncClient
 
-pytestmark = pytest.mark.phase5
-
 MCP = "/mcp"
 USERNAME = "alice@monitored.example"
 PASSWORD = "UltraSecret99!"

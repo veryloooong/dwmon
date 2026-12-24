@@ -6,8 +6,6 @@ import pytest
 
 from app.collectors.base import CollectorResult, RawObservation
 
-pytestmark = pytest.mark.phase4
-
 SETTINGS = "/api/v1/assistant/settings"
 CHAT = "/api/v1/assistant/chat"
 DRY_RUN = "/api/v1/assistant/drafts/dry-run"

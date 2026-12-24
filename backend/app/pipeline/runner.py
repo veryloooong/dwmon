@@ -31,6 +31,8 @@ from app.domain.classifiers import (
     password_status,
 )
 from app.domain.enums import (
+    IDENTITY_RANK,
+    SEVERITY_RANK,
     IdentityClass,
     PasswordStatus,
     RunStatus,
@@ -82,21 +84,6 @@ def _collector_log_excerpt(logs: list[str]) -> str:
         remaining -= len(line) + 1
     return "\n".join(parts)
 
-_SEVERITY_RANK = {
-    Severity.P1_CONFIRMED.value: 5,
-    Severity.P1_CANDIDATE.value: 4,
-    Severity.P2.value: 3,
-    Severity.P3.value: 2,
-    Severity.INFO.value: 1,
-}
-
-_IDENTITY_RANK = {
-    IdentityClass.COMPANY_EMAIL.value: 5,
-    IdentityClass.COMPANY_LOCAL.value: 4,
-    IdentityClass.TENANT_VARIANT.value: 3,
-    IdentityClass.THIRD_PARTY.value: 2,
-    IdentityClass.EXTERNAL_SITE.value: 1,
-}
 
 _COMPANY_ACCOUNT_CLASSES = frozenset({
     IdentityClass.COMPANY_EMAIL.value,
@@ -493,9 +480,9 @@ class PipelineRunner:
                         await self._accounts.upsert(acc)
                     acc.finding_count += 1
                     acc.last_seen_at = now
-                    if _SEVERITY_RANK.get(sev.value, 0) > _SEVERITY_RANK.get(acc.highest_severity, 0):
+                    if SEVERITY_RANK.get(sev.value, 0) > SEVERITY_RANK.get(acc.highest_severity, 0):
                         acc.highest_severity = sev.value
-                    if _IDENTITY_RANK.get(ic.value, 0) > _IDENTITY_RANK.get(acc.identity_class, 0):
+                    if IDENTITY_RANK.get(ic.value, 0) > IDENTITY_RANK.get(acc.identity_class, 0):
                         acc.identity_class = ic.value
 
                     finding = Finding(
@@ -544,8 +531,8 @@ class PipelineRunner:
             if is_new_account and acc.identity_class in _COMPANY_ACCOUNT_CLASSES:
                 new_company_accounts[acc.id] = finding
             elif acc.id in new_company_accounts and (
-                _SEVERITY_RANK.get(finding.severity, 0)
-                > _SEVERITY_RANK.get(new_company_accounts[acc.id].severity, 0)
+                SEVERITY_RANK.get(finding.severity, 0)
+                > SEVERITY_RANK.get(new_company_accounts[acc.id].severity, 0)
             ):
                 new_company_accounts[acc.id] = finding
             if sev == Severity.P1_CANDIDATE:

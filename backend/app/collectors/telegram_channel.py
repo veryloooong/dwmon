@@ -11,7 +11,6 @@ from contextlib import AsyncExitStack, asynccontextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
-from tempfile import TemporaryDirectory, TemporaryFile
 from typing import Any
 
 from telethon.errors import (
@@ -28,6 +27,24 @@ from telethon.errors import (
 from telethon.tl.types import ChannelForbidden, ChatForbidden, PeerChannel
 from telethon.utils import get_peer_id, resolve_id
 
+from app.collectors.archive_extract import (
+    ARCHIVE_EXTRACT_TIMEOUT_SECONDS as _ARCHIVE_EXTRACT_TIMEOUT_SECONDS,
+)
+from app.collectors.archive_extract import (
+    ARCHIVE_WATCHDOG_POLL_SECONDS as _ARCHIVE_WATCHDOG_POLL_SECONDS,
+)
+from app.collectors.archive_extract import (
+    MAX_ARCHIVE_EXTRACTED_BYTES as _MAX_ARCHIVE_EXTRACTED_BYTES,
+)
+from app.collectors.archive_extract import (
+    MAX_ARCHIVE_MEMBERS as _MAX_ARCHIVE_MEMBERS,
+)
+from app.collectors.archive_extract import (
+    TelegramArchiveExtractionError,
+    extract_and_scan_archive,
+    run_7z_extract_bounded,
+    scan_extracted_tree,
+)
 from app.collectors.base import (
     CollectionScope,
     CollectorBusyError,
@@ -36,39 +53,47 @@ from app.collectors.base import (
     CollectorSessionError,
     RawObservation,
     inspect_archive_limits,
-    parse_ulp_line,
-    read_stderr_tail,
-    sanitize_stderr_tail,
     scan_scope_lines,
 )
+from app.collectors.telegram_passwords import (
+    ARCHIVE_SUFFIXES as _ARCHIVE_SUFFIXES,
+)
+from app.collectors.telegram_passwords import (
+    caption_password,
+    extract_message_passwords,
+    extract_passwords_from_text,
+    parse_archive_passwords,
+    parse_exclude_keywords,
+    should_skip_filename,
+)
+from app.collectors.telegram_passwords import (
+    dedupe_passwords as _dedupe_passwords,
+)
 from app.config import Settings, get_settings
-from app.domain.classifiers import matches_scope_target
 from app.domain.run_logs import ProgressCode
 from app.services.telegram_sessions import validate_session_name
 
+__all__ = [
+    "TelegramArchiveExtractionError",
+    "TelegramChannelCollector",
+    "TelegramChannelUnavailable",
+    "TelegramFloodWaitError",
+    "TelegramSessionBusy",
+    "caption_password",
+    "channel_cutoff",
+    "extract_message_passwords",
+    "extract_passwords_from_text",
+    "parse_archive_passwords",
+    "parse_exclude_keywords",
+    "should_skip_filename",
+]
+
 _TRANSFER_PROGRESS_BYTES = 128 * 1024**2
 _LOCK_YIELD_MIN_BYTES = 16 * 1024**2
-_ARCHIVE_SUFFIXES = (".rar", ".zip", ".7z")
-_MAX_ARCHIVE_EXTRACTED_BYTES = 20 * 1024**3
-_MAX_ARCHIVE_MEMBERS = 50_000
-_ARCHIVE_WATCHDOG_POLL_SECONDS = 0.5
-_ARCHIVE_EXTRACT_TIMEOUT_SECONDS = 1800
-_MAX_ARCHIVE_PASSWORDS = 16
-_MAX_CONFIG_ARCHIVE_PASSWORDS = 32
 _MAX_EXTRACT_ATTEMPTS = 2
 _MAX_TRACKED_EXTRACT_FAILURES = 200
 _ADJACENT_PW_MAX_ID_DELTA = 2
 _ADJACENT_PW_MAX_SECONDS = 120.0
-_PW_ENTITY_TYPE_NAMES = frozenset({"MessageEntityCode", "MessageEntitySpoiler", "MessageEntityPre"})
-_PW_LABEL_RE = re.compile(
-    r"(?:password|pass|pwd|pw|пароль|ключ)[^\n:=—\-]{0,16}(?:[:=—\-]\s*|\s*\n+\s*)[`*|\"']?([^\s`*|\"']+)",
-    re.IGNORECASE,
-)
-_PW_EMOJI_RE = re.compile(
-    r"[🔑🔐🗝]\ufe0f?\s*(?:(?:password|pass|pwd|pw|пароль)\s*[:=—\-]?\s*)?[`*|\"']?([^\s`*|\"']+)",
-    re.IGNORECASE,
-)
-_PW_BACKTICK_RE = re.compile(r"`([^`\n]{2,128})`")
 _CHANNEL_LOOKUP_TIMEOUT = 15.0
 _VALIDATION_LOCK_TIMEOUT = 2.0
 _RUN_LOCK_TIMEOUT = 300.0
@@ -90,14 +115,6 @@ class TelegramChannelUnavailable(CollectorSessionError):
 
 class TelegramSessionBusy(CollectorBusyError):
     """The Telegram session lock could not be acquired before validation timed out."""
-
-
-class TelegramArchiveExtractionError(CollectorRuntimeError):
-    """Telegram archive extraction failed before the file could be scanned."""
-
-    def __init__(self, message: str = "Telegram archive extraction failed", *, detail: str = "") -> None:
-        self.detail = detail
-        super().__init__(f"{message}: {detail}" if detail else message)
 
 
 class TelegramFloodWaitError(CollectorRuntimeError):
@@ -133,133 +150,6 @@ def channel_cutoff(
     earliest = now - timedelta(days=max_days)
     buffered = last_dt - timedelta(hours=2)
     return max(earliest, min(default_cutoff, buffered))
-
-
-def _clean_pw_token(raw: str, *, verbatim: bool = False) -> str:
-    token = raw.strip() if verbatim else raw.strip().strip("`*|\"'").rstrip(".,;")
-    if not token or len(token) > 128 or "\n" in token or "\r" in token:
-        return ""
-    low = token.lower()
-    if low.endswith((*_ARCHIVE_SUFFIXES, ".txt", ".csv", ".log")):
-        return ""
-    return token
-
-
-def _slice_utf16_entity(text: str, offset: int, length: int) -> str:
-    if offset < 0 or length <= 0:
-        return ""
-    encoded = text.encode("utf-16-le")
-    start = offset * 2
-    end = (offset + length) * 2
-    if start >= len(encoded):
-        return ""
-    return encoded[start:end].decode("utf-16-le", errors="ignore")
-
-
-def extract_passwords_from_text(text: str) -> list[str]:
-    """Extract ordered candidate archive passwords from Telegram caption/message text."""
-    if not text:
-        return []
-    candidates: list[str] = []
-    seen: set[str] = set()
-
-    def _add(val: str, *, verbatim: bool = False) -> None:
-        cleaned = _clean_pw_token(val, verbatim=verbatim)
-        if cleaned and cleaned not in seen:
-            seen.add(cleaned)
-            candidates.append(cleaned)
-
-    for rx in (_PW_LABEL_RE, _PW_EMOJI_RE):
-        for match in rx.finditer(text):
-            _add(match.group(1))
-    for match in _PW_BACKTICK_RE.finditer(text):
-        _add(match.group(1), verbatim=True)
-    return candidates
-
-
-def caption_password(text: str) -> str:
-    """Extract primary archive password from Telegram post caption."""
-    found = extract_passwords_from_text(text)
-    return found[0] if found else ""
-
-
-def extract_message_passwords(msg: Any) -> list[str]:
-    """Extract archive passwords from raw_text, markdown text, and code/spoiler Telegram entities."""
-    raw = str(getattr(msg, "raw_text", "") or "")
-    rendered = str(getattr(msg, "text", "") or "")
-    candidates: list[str] = []
-    seen: set[str] = set()
-
-    def _add(val: str, *, verbatim: bool = False) -> None:
-        cleaned = _clean_pw_token(val, verbatim=verbatim)
-        if cleaned and cleaned not in seen:
-            seen.add(cleaned)
-            candidates.append(cleaned)
-
-    for text in (raw, rendered):
-        if text:
-            for token in extract_passwords_from_text(text):
-                _add(token, verbatim=True)
-
-    entities = getattr(msg, "entities", None) or []
-    if raw and entities:
-        for ent in entities:
-            if type(ent).__name__ not in _PW_ENTITY_TYPE_NAMES:
-                continue
-            offset = int(getattr(ent, "offset", -1))
-            length = int(getattr(ent, "length", 0))
-            snippet = _slice_utf16_entity(raw, offset, length)
-            for line in snippet.splitlines():
-                _add(line, verbatim=True)
-                for token in extract_passwords_from_text(line):
-                    _add(token, verbatim=True)
-    return candidates
-
-
-def parse_archive_passwords(raw: Any) -> list[str]:
-    """Validate optional config.archive_passwords as a list of strings."""
-    if raw is None:
-        return []
-    if not isinstance(raw, list) or not all(isinstance(p, str) for p in raw):
-        raise ValueError("archive_passwords must be a list of strings")
-    cleaned = [p.strip() for p in raw if p.strip()]
-    if len(cleaned) > _MAX_CONFIG_ARCHIVE_PASSWORDS:
-        raise ValueError(f"archive_passwords exceeds {_MAX_CONFIG_ARCHIVE_PASSWORDS} entries")
-    if any(len(p) > 128 for p in cleaned):
-        raise ValueError("archive_passwords entry exceeds 128 characters")
-    return list(dict.fromkeys(cleaned))
-
-
-def _dedupe_passwords(groups: Sequence[Sequence[str]], *, limit: int = _MAX_ARCHIVE_PASSWORDS) -> list[str]:
-    out: list[str] = []
-    seen: set[str] = set()
-    for group in groups:
-        for pw in group:
-            if pw not in seen:
-                seen.add(pw)
-                out.append(pw)
-                if len(out) >= limit:
-                    return out
-    return out
-
-
-def parse_exclude_keywords(raw: Any) -> list[str]:
-    """Validate and normalize config.exclude_filename_keywords as a list of strings."""
-    if raw is None:
-        return []
-    if not isinstance(raw, list) or not all(isinstance(k, str) for k in raw):
-        raise ValueError("exclude_filename_keywords must be a list of strings")
-    return [k.strip() for k in raw if k.strip()]
-
-
-def should_skip_filename(fname: str, exclude_keywords: list[str]) -> str | None:
-    """Return matching excluded keyword (case-insensitive) if filename should be skipped."""
-    lower_name = fname.lower()
-    for kw in exclude_keywords:
-        token = kw.strip().lower()
-        if token and token in lower_name:
-            return token
-    return None
 
 
 @dataclass(slots=True)
@@ -515,39 +405,7 @@ class TelegramChannelCollector:
         max_members: int,
         scrub: bool,
     ) -> tuple[int, int, bool]:
-        file_count = 0
-        total_bytes = 0
-        for root, dirs, files in os.walk(ext_dir, followlinks=False):
-            root_path = Path(root)
-            for name in list(dirs):
-                candidate = root_path / name
-                if candidate.is_symlink():
-                    if scrub:
-                        candidate.unlink(missing_ok=True)
-                    dirs.remove(name)
-            for name in files:
-                candidate = root_path / name
-                if candidate.is_symlink():
-                    if scrub:
-                        candidate.unlink(missing_ok=True)
-                    continue
-                try:
-                    resolved = candidate.resolve()
-                except OSError:
-                    continue
-                if not resolved.is_relative_to(ext_dir):
-                    if scrub:
-                        candidate.unlink(missing_ok=True)
-                    continue
-                try:
-                    st = candidate.lstat()
-                except OSError:
-                    continue
-                file_count += 1
-                total_bytes += st.st_size
-                if file_count > max_members or total_bytes > max_bytes:
-                    return file_count, total_bytes, True
-        return file_count, total_bytes, False
+        return scan_extracted_tree(ext_dir, max_bytes=max_bytes, max_members=max_members, scrub=scrub)
 
     @classmethod
     def _run_7z_extract_bounded(
@@ -558,41 +416,15 @@ class TelegramChannelCollector:
         max_bytes: int,
         max_members: int,
     ) -> bool:
-        stderr_tail = ""
-        if not hasattr(subprocess, "Popen"):
-            completed = subprocess.run(cmd, capture_output=True, text=True, timeout=_ARCHIVE_EXTRACT_TIMEOUT_SECONDS)
-            returncode = completed.returncode
-            if returncode not in (0, 1):
-                stderr_tail = sanitize_stderr_tail(completed.stderr)
-        else:
-            deadline = time.monotonic() + _ARCHIVE_EXTRACT_TIMEOUT_SECONDS
-            with TemporaryFile(dir=ext_dir.parent) as stderr_file:
-                proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=stderr_file)
-                try:
-                    while (returncode := proc.poll()) is None:
-                        if time.monotonic() >= deadline:
-                            raise TimeoutError("Telegram archive extraction timed out")
-                        _, _, exceeded = cls._scan_extracted_tree(
-                            ext_dir, max_bytes=max_bytes, max_members=max_members, scrub=False
-                        )
-                        if exceeded:
-                            proc.kill()
-                            proc.wait()
-                            return False
-                        time.sleep(_ARCHIVE_WATCHDOG_POLL_SECONDS)
-                except BaseException:
-                    if proc.poll() is None:
-                        proc.kill()
-                        proc.wait()
-                    raise
-                if returncode not in (0, 1):
-                    stderr_tail = read_stderr_tail(stderr_file)
-        if returncode == 1:
-            logging.getLogger(__name__).warning("7z reported non-fatal warning (rc=1); scanning extracted files")
-        elif returncode:
-            detail = f"7z rc={returncode}: {stderr_tail}" if stderr_tail else f"7z rc={returncode}"
-            raise TelegramArchiveExtractionError("Telegram archive extraction failed", detail=detail)
-        return True
+        return run_7z_extract_bounded(
+            cmd,
+            ext_dir,
+            max_bytes=max_bytes,
+            max_members=max_members,
+            subprocess_mod=subprocess,
+            poll_seconds=_ARCHIVE_WATCHDOG_POLL_SECONDS,
+            timeout_seconds=_ARCHIVE_EXTRACT_TIMEOUT_SECONDS,
+        )
 
     @classmethod
     def extract_and_scan(
@@ -608,96 +440,21 @@ class TelegramChannelCollector:
         max_extracted_bytes: int = _MAX_ARCHIVE_EXTRACTED_BYTES,
         max_members: int = _MAX_ARCHIVE_MEMBERS,
     ) -> list[RawObservation]:
-        """Extract archive if compressed (with zip-bomb guards & password fallback), stream rg hits, and clean up."""
-        date_tag = msg_date.isoformat() if msg_date else "unknown"
-        raw_label = f"{channel_label}_{date_tag}_{msg_id}"
-        observations: list[RawObservation] = []
-
-        def _collect_hits(target_path: Path) -> None:
-            for raw_line in scan_scope_lines(target_path, scope, rg_pattern):
-                parsed = parse_ulp_line(raw_line)
-                if not parsed:
-                    continue
-                host, username, hit_pw = parsed
-                if not matches_scope_target(host, username, scope.company_domains, scope.exclusion_patterns):
-                    continue
-                observations.append(
-                    RawObservation(
-                        domain=host,
-                        login_host=host,
-                        username=username,
-                        password=hit_pw,
-                        source_label="Telegram: channel drop",
-                        occurred_date=msg_date,
-                        raw_source_file=raw_label,
-                        external_record_id=f"{channel_label}:{msg_id}",
-                        metadata={"channel": channel_label, "msg_id": msg_id},
-                    )
-                )
-
-        low = archive.name.lower()
-        logger = logging.getLogger(__name__)
-        if isinstance(password, str):
-            pw_candidates = [password]
-        else:
-            pw_candidates = list(dict.fromkeys(str(p) for p in password)) or [""]
-        try:
-            if low.endswith(_ARCHIVE_SUFFIXES):
-                last_error: TelegramArchiveExtractionError | None = None
-                for pw in pw_candidates:
-                    meta = inspect_archive_limits(archive, pw)
-                    if meta is not None:
-                        declared_members, declared_bytes = meta
-                        if declared_members > max_members or declared_bytes > max_extracted_bytes:
-                            logger.warning(
-                                "Skipping Telegram archive msg=%s: declared members=%d bytes=%d exceed caps (%d / %d)",
-                                msg_id,
-                                declared_members,
-                                declared_bytes,
-                                max_members,
-                                max_extracted_bytes,
-                            )
-                            return []
-                    with TemporaryDirectory(
-                        prefix="tg-extract-", dir=archive.parent, ignore_cleanup_errors=True,
-                    ) as directory:
-                        ext_dir = Path(directory).resolve()
-                        cmd = ["7z", "x", "-y", "-snl-", f"-p{pw}", f"-o{ext_dir}", "--", str(archive)]
-                        try:
-                            completed = cls._run_7z_extract_bounded(
-                                cmd, ext_dir, max_bytes=max_extracted_bytes, max_members=max_members
-                            )
-                        except TelegramArchiveExtractionError as exc:
-                            last_error = exc
-                            continue
-                        if not completed:
-                            logger.warning(
-                                "Aborted Telegram archive msg=%s extraction: exceeded size or member limit",
-                                msg_id,
-                            )
-                            return []
-                        file_count, total_bytes, exceeded = cls._scan_extracted_tree(
-                            ext_dir, max_bytes=max_extracted_bytes, max_members=max_members, scrub=True
-                        )
-                        if exceeded:
-                            logger.warning(
-                                "Skipping Telegram archive msg=%s scan: extracted files=%d bytes=%d exceed caps",
-                                msg_id,
-                                file_count,
-                                total_bytes,
-                            )
-                            return []
-                        if file_count > 0:
-                            _collect_hits(ext_dir)
-                        last_error = None
-                        break
-                if last_error is not None:
-                    raise last_error
-            else:
-                _collect_hits(archive)
-        finally:
-            archive.unlink(missing_ok=True)
-        return observations
+        return extract_and_scan_archive(
+            archive,
+            password,
+            channel_label,
+            msg_date,
+            msg_id,
+            rg_pattern,
+            scope=scope,
+            max_extracted_bytes=max_extracted_bytes,
+            max_members=max_members,
+            subprocess_mod=subprocess,
+            inspect_limits=inspect_archive_limits,
+            scan_lines=scan_scope_lines,
+            run_extract=cls._run_7z_extract_bounded,
+        )
 
     @staticmethod
     async def _fetch_channel_passwords(client: Any, entity: Any, label: str) -> list[str]:
