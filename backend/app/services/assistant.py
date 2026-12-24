@@ -117,7 +117,7 @@ class AuditActivityQuery(Arguments):
 
 
 class CollectorScriptQuery(Arguments):
-    status: Literal["draft", "approved", "rejected", "archived"] | None = None
+    status: Literal["draft", "approved", "revoked", "rejected", "archived"] | None = None
     limit: int = Field(default=25, strict=True, ge=1, le=50)
 
 
@@ -131,6 +131,12 @@ class AssistantDraft(Arguments):
         )
     )
 
+
+_ADMIN_ONLY_TOOLS: frozenset[str] = frozenset({
+    "draft_source_config",
+    "list_audit_activity",
+    "list_collector_scripts",
+})
 
 TOOLS: dict[str, type[Arguments]] = {
     "get_system_summary": Arguments,
@@ -286,7 +292,7 @@ async def complete(
             },
         }
         for name, schema in TOOLS.items()
-        if admin or schema is not AssistantDraft
+        if admin or name not in _ADMIN_ONLY_TOOLS
     ]
     reported_tokens = 0
     estimated_tokens = 0
@@ -403,7 +409,7 @@ async def complete(
                     safe_raw = "" if key in raw_args else raw_args
                     if name == "list_findings":
                         name = "query_findings"
-                    if name not in TOOLS or (name == "draft_source_config" and not admin):
+                    if name not in TOOLS or (name in _ADMIN_ONLY_TOOLS and not admin):
                         if on_tool_error is not None:
                             await on_tool_error(name, safe_raw, "Tool unavailable")
                         raise ValueError("Tool unavailable")

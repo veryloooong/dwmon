@@ -182,7 +182,7 @@ async def test_draft_tool_is_absent_from_the_non_admin_tool_list(monkeypatch):
     client, _ = await _run(monkeypatch, [[_text_chunk("ok", finish="stop")]], admin=False)
     names = {t["function"]["name"] for t in client.bodies[0]["tools"]}
     assert "draft_source_config" not in names
-    assert names == set(assistant.TOOLS) - {"draft_source_config"}
+    assert names == set(assistant.TOOLS) - assistant._ADMIN_ONLY_TOOLS
 
 
 def test_every_tool_is_read_only_and_bounded():
@@ -443,5 +443,51 @@ async def test_complete_caps_provider_max_tokens_when_budget_below_default_ceili
         )
     ]
     assert "max_tokens" not in default_client.bodies[0]
+
+
+@pytest.mark.parametrize("tool_name", ["list_audit_activity", "list_collector_scripts", "draft_source_config"])
+async def test_non_admin_cannot_see_or_invoke_admin_only_tools(monkeypatch, tool_name):
+    client = _FakeClient([[_text_chunk("ok", finish="stop")]])
+    monkeypatch.setattr(assistant, "AsyncOpenAI", lambda **_kw: client)
+    monkeypatch.setattr(assistant, "make_pinned_async_client", _FakeHttp)
+
+    _ = [
+        e
+        async for e in assistant.complete(
+            "https://api.example/v1/chat/completions",
+            "m",
+            "sk-test-secret",
+            [{"role": "user", "content": "hi"}],
+            False,
+            lambda *_a: None,
+        )
+    ]
+    advertised = {t["function"]["name"] for t in client.bodies[0]["tools"]}
+    assert tool_name not in advertised
+
+    with pytest.raises(ValueError, match="Tool unavailable"):
+        await _run(monkeypatch, [[_tool_chunk(tool_name, "{}")]], admin=False)
+
+
+async def test_admin_can_invoke_audit_and_collector_script_tools_including_revoked(monkeypatch):
+    called = []
+
+    async def invoke(name, args):
+        called.append((name, args))
+        return {"scripts": []}
+
+    client, events = await _run(
+        monkeypatch,
+        [
+            [_tool_chunk("list_collector_scripts", '{"status": "revoked"}')],
+            [_text_chunk("No revoked scripts.", finish="stop")],
+        ],
+        admin=True,
+        invoke=invoke,
+    )
+    advertised = {t["function"]["name"] for t in client.bodies[0]["tools"]}
+    assert {"list_audit_activity", "list_collector_scripts", "draft_source_config"} <= advertised
+    assert called == [("list_collector_scripts", {"status": "revoked", "limit": 25})]
+    assert ("delta", {"text": "No revoked scripts."}) in events
 
 
