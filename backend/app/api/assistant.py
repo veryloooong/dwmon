@@ -500,6 +500,11 @@ async def chat(body: Question, request: Request, session: Session, user: Member)
             provider_host=provider_host,
             model=cfg.model,
         )
+        max_total_tokens = (
+            min(131_072, store.last_remaining_tokens)
+            if getattr(store, "last_remaining_tokens", None) is not None
+            else 131_072
+        )
         history_rows, session_id = await store.load_with_session(cfg.revision)
         messages = context(history_rows, cfg.revision, body.message)
         extra_headers = dict(cfg.extra_headers or {})
@@ -584,6 +589,7 @@ async def chat(body: Question, request: Request, session: Session, user: Member)
                     messages,
                     user.role == Role.ADMIN,
                     invoke,
+                    max_total_tokens=max_total_tokens,
                     usage_sink=usage_sink,
                     on_tool_error=on_tool_error,
                     session_id=session_id,

@@ -1226,6 +1226,18 @@ async def test_chat_enforces_durable_daily_token_budget(api_client, api_app, con
     assert len(provider[0]) == 1
 
 
+async def test_chat_passes_remaining_daily_budget_to_provider_max_tokens(
+    api_client, api_app, configure_assistant, provider,
+):
+    headers = await configure_assistant()
+    api_app.state.settings.assistant_daily_token_budget = 250
+
+    provider[1].append(completion({"content": "Short reply."}, "stop"))
+    resp = await chat(api_client, headers, "Budgeted request.")
+    assert read_events(resp)[-1][0] == "done"
+    assert provider[0][0]["max_tokens"] == 250
+
+
 async def test_chat_failure_records_usage_error_and_logs_class(
     api_client, configure_assistant, provider, caplog,
 ):

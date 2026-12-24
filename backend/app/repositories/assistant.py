@@ -870,6 +870,7 @@ class Conversations:
 
     async def admit(self, action: str, *, daily_token_budget: int | None = None) -> bool:
         await self.lock()
+        self.last_remaining_tokens: int | None = None
         count = await self.session.scalar(
             select(func.count(AuditEvent.id)).where(
                 AuditEvent.target_id == self.user_id,
@@ -879,6 +880,9 @@ class Conversations:
         )
         if (count or 0) >= 10:
             return False
-        if daily_token_budget is not None and await self.tokens_used_24h() >= daily_token_budget:
-            return False
+        if daily_token_budget is not None:
+            used = await self.tokens_used_24h()
+            self.last_remaining_tokens = max(0, daily_token_budget - used)
+            if used >= daily_token_budget:
+                return False
         return True

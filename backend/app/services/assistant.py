@@ -258,6 +258,9 @@ def _estimate_tokens(chars: int) -> int:
     return max(1, (chars + 3) // 4) if chars > 0 else 0
 
 
+_DEFAULT_MAX_TOTAL_TOKENS = 131_072
+
+
 async def complete(
     endpoint_url: str,
     model: str,
@@ -267,7 +270,7 @@ async def complete(
     invoke: Callable[[str, dict], Awaitable[dict]],
     *,
     max_tokens: int | None = None,
-    max_total_tokens: int = 131_072,
+    max_total_tokens: int = _DEFAULT_MAX_TOTAL_TOKENS,
     usage_sink: dict[str, int] | None = None,
     on_tool_error: Callable[[str, str, str], Awaitable[None]] | None = None,
     session_id: str | None = None,
@@ -288,6 +291,8 @@ async def complete(
     reported_tokens = 0
     estimated_tokens = 0
     output_tokens_used = 0
+    round_out_chars = 0
+    round_reported = 0
     request_headers = build_provider_headers(endpoint_url, session_id or str(uuid4()), extra_headers)
     try:
         async with make_pinned_async_client() as http:
@@ -310,6 +315,8 @@ async def complete(
                 }
                 if max_tokens is not None:
                     body["max_tokens"] = min(max_tokens, remaining_output)
+                elif max_total_tokens < _DEFAULT_MAX_TOTAL_TOKENS:
+                    body["max_tokens"] = remaining_output
                 stream = await client.post(
                     endpoint_url,
                     body=body,
@@ -370,6 +377,8 @@ async def complete(
                 output_tokens_used += round_out_est
                 estimated_tokens += round_out_est
                 reported_tokens += round_reported
+                round_out_chars = 0
+                round_reported = 0
                 if not calls:
                     if finished == "stop":
                         if pending:
@@ -417,5 +426,8 @@ async def complete(
                     )
             raise ValueError("Round limit")
     finally:
+        if round_out_chars or round_reported:
+            estimated_tokens += _estimate_tokens(round_out_chars)
+            reported_tokens += round_reported
         if usage_sink is not None:
             usage_sink["tokens"] = max(reported_tokens, estimated_tokens)

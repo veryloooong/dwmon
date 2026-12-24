@@ -64,28 +64,52 @@ def validate_jwt_secret(secret: str) -> str:
 class JwtTokenProvider:
     """HS256 JWT issuer and validator."""
 
-    def __init__(self, secret: str, expire_minutes: int = 480, algorithm: str = "HS256") -> None:
+    ISSUER = "dwmon"
+    AUDIENCE = "dwmon-api"
+
+    def __init__(
+        self,
+        secret: str,
+        expire_minutes: int = 480,
+        algorithm: str = "HS256",
+        *,
+        issuer: str = ISSUER,
+        audience: str = AUDIENCE,
+    ) -> None:
         self._secret = validate_jwt_secret(secret)
         self._expire_minutes = expire_minutes
         self._algorithm = algorithm
+        self._issuer = issuer
+        self._audience = audience
 
     def create_access_token(
         self, user_id: str, username: str, role: Role, *, jwt_version: UUID | None = None,
     ) -> str:
         now = datetime.now(UTC)
+        issued_at = int(now.timestamp())
         payload = {
             "sub": user_id,
             "username": username,
             "role": role.value,
             "jti": str(uuid4()),
             "ver": str(jwt_version) if jwt_version is not None else None,
-            "iat": int(now.timestamp()),
+            "iss": self._issuer,
+            "aud": self._audience,
+            "iat": issued_at,
+            "nbf": issued_at,
             "exp": int((now + timedelta(minutes=self._expire_minutes)).timestamp()),
         }
         return jwt.encode(payload, self._secret, algorithm=self._algorithm)
 
     def decode_token(self, token: str) -> TokenClaims:
-        data = jwt.decode(token, self._secret, algorithms=[self._algorithm])
+        data = jwt.decode(
+            token,
+            self._secret,
+            algorithms=[self._algorithm],
+            issuer=self._issuer,
+            audience=self._audience,
+            options={"require": ["exp", "iat", "sub", "iss", "aud"]},
+        )
         version = data.get("ver")
         # Derive the revocation key from the signed input, including for older tokens without a jti.
         signed_input = token.rsplit(".", 1)[0]

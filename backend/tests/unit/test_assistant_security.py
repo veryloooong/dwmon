@@ -379,3 +379,69 @@ def test_assistant_failure_surfaces_only_known_static_labels():
     assert _assistant_failure(ValueError("secret-provider-detail")) == "invalid tool call or response"
 
 
+async def test_complete_counts_streamed_output_tokens_when_cancelled_mid_stream(monkeypatch):
+    client = _FakeClient(
+        [
+            [
+                _text_chunk("X" * 2000),
+                _text_chunk("Y" * 2000, finish="stop"),
+            ]
+        ]
+    )
+    monkeypatch.setattr(assistant, "AsyncOpenAI", lambda **_kw: client)
+    monkeypatch.setattr(assistant, "make_pinned_async_client", _FakeHttp)
+
+    usage_sink = {"tokens": 0}
+    gen = assistant.complete(
+        "https://api.example/v1/chat/completions",
+        "m",
+        "sk-test-secret",
+        [{"role": "user", "content": "hi"}],
+        False,
+        lambda *_a: None,
+        usage_sink=usage_sink,
+    )
+    first_event = await gen.__anext__()
+    assert first_event[0] == "delta"
+    await gen.aclose()
+
+    # Prompt is tiny (<20 tokens); 2000 streamed chars = ~500 tokens must be billed on cancel.
+    assert usage_sink["tokens"] >= 500
+
+
+async def test_complete_caps_provider_max_tokens_when_budget_below_default_ceiling(monkeypatch):
+    client = _FakeClient([[_text_chunk("ok", finish="stop")]])
+    monkeypatch.setattr(assistant, "AsyncOpenAI", lambda **_kw: client)
+    monkeypatch.setattr(assistant, "make_pinned_async_client", _FakeHttp)
+
+    events = [
+        e
+        async for e in assistant.complete(
+            "https://api.example/v1/chat/completions",
+            "m",
+            "sk-test-secret",
+            [{"role": "user", "content": "hi"}],
+            False,
+            lambda *_a: None,
+            max_total_tokens=250,
+        )
+    ]
+    assert ("delta", {"text": "ok"}) in events
+    assert client.bodies[0]["max_tokens"] == 250
+
+    default_client = _FakeClient([[_text_chunk("ok", finish="stop")]])
+    monkeypatch.setattr(assistant, "AsyncOpenAI", lambda **_kw: default_client)
+    _ = [
+        e
+        async for e in assistant.complete(
+            "https://api.example/v1/chat/completions",
+            "m",
+            "sk-test-secret",
+            [{"role": "user", "content": "hi"}],
+            False,
+            lambda *_a: None,
+        )
+    ]
+    assert "max_tokens" not in default_client.bodies[0]
+
+

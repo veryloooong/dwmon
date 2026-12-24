@@ -49,6 +49,42 @@ def test_jwt_token_provider() -> None:
     assert claims.role == Role.ANALYST
 
 
+def test_jwt_token_provider_enforces_iss_aud_nbf_and_required_exp() -> None:
+    import time
+
+    import jwt as pyjwt
+
+    secret = token_hex(32)
+    provider = JwtTokenProvider(secret=secret, expire_minutes=30)
+    token = provider.create_access_token(user_id="user-123", username="alice", role=Role.ANALYST)
+    raw = pyjwt.decode(token, secret, algorithms=["HS256"], options={"verify_aud": False})
+    assert raw["iss"] == "dwmon"
+    assert raw["aud"] == "dwmon-api"
+    assert isinstance(raw["nbf"], int)
+
+    now = int(time.time())
+    base = {
+        "sub": "user-123",
+        "username": "alice",
+        "role": Role.ANALYST.value,
+        "iat": now,
+        "nbf": now,
+        "exp": now + 600,
+        "iss": "dwmon",
+        "aud": "dwmon-api",
+    }
+
+    no_exp = {k: v for k, v in base.items() if k != "exp"}
+    wrong_iss = {**base, "iss": "other-service"}
+    wrong_aud = {**base, "aud": "other-api"}
+    future_nbf = {**base, "nbf": now + 3600}
+
+    for payload in (no_exp, wrong_iss, wrong_aud, future_nbf):
+        forged = pyjwt.encode(payload, secret, algorithm="HS256")
+        with pytest.raises(pyjwt.InvalidTokenError):
+            provider.decode_token(forged)
+
+
 @pytest.mark.parametrize(
     "bad_secret",
     [
