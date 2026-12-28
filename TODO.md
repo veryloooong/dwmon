@@ -72,3 +72,12 @@
 - [x] Implement `mcp.server.fastmcp.FastMCP` stateless Streamable HTTP adapter (`/mcp`) wrapping the strictly redacted service layer with API-key-only auth (`findings:read`, `accounts:read`, `admin`), per-key rate limiting, same-host `Origin` validation, `mcp.tool` auditing, and 9 read-only tools (blocking `reveal_password`, `include_deleted`, and invalid limits)
 - [x] Wire `/mcp` route and lifespan cleanly in FastAPI + Nginx proxy (`/mcp` with `proxy_buffering off`) and expose `accounts:read` in Settings API key scopes
 - [x] Pass `pytest -m phase5` (`backend/tests/integration/test_phase5_mcp.py`) and live `/mcp` smoke checks
+
+## Extra features
+
+- [ ] **Password reuse & infected-host pivoting** — use indexed `password_sha256_prefix` (zero plaintext) to flag same-user password reuse across 3rd-party breaches + company hosts and shared/default password clusters across accounts; add `victim_hash` incident grouping ("1 infected device -> N creds across M hosts").
+- [ ] **Passive IAM reconciliation** — v1: upload Entra/AD/Okta CSV (`upn, enabled, last_pwd_set`) to auto-tag `remediated` (`last_pwd_set > occurred_date`), `disabled_account`, or escalate active unrotated plaintext leaks to P1 with audit logging; v2: read-only Graph/Okta `EnricherPlugin`.
+- [ ] **VIP & critical-host watchlist** — add VIP account/pattern (`svc-*`, execs) and critical login-host (`vpn.*`, `sso.*`, `admin.*`) rules in `scope_rules` for auto-tagging, priority badges, and immediate webhook/notification escalation.
+- [ ] **Freshness vs recycled-dump scoring & spike alerts** — score findings as fresh stealer vs recycled combo (by `occurred_date` age, `hibp_pwned_count`, and prior `password_sha256_prefix` sightings) and alert when a run exceeds >3x rolling 14-day baseline or surfaces a new `login_host`.
+- [ ] **Triage SLA tracker & redacted ticket/comms draft** — Overview SLA widget highlighting `unverified` P1/P2 findings past 24h/72h, plus 1-click strictly masked "Copy Redacted Ticket / User Reset Notice" in `FindingDrawer` for Jira/ServiceNow/email.
+- [ ] **Automated weekly delta digest** — scheduled or on-demand strictly redacted Markdown/DOCX/webhook summary (+new findings, new accounts, remediated count, newly exposed hosts, SLA backlog, source health).
