@@ -39,7 +39,6 @@ from app.repositories.sqlalchemy import (
     SqlAlchemySourceRepository,
 )
 from app.security.crypto import FernetPasswordCipher
-from app.services.notification_service import NotificationService
 from app.services.retention_service import ArtifactRetentionService
 
 
@@ -248,7 +247,7 @@ async def run_source_job(
             retention=ArtifactRetentionService(
                 session, SqlAlchemyArtifactRepository(session), Path(cfg.artifact_dir), cipher=ctx["cipher"]
             ),
-            notifications=NotificationService(session, SqlAlchemyNotificationRepository(session)),
+            notifications=SqlAlchemyNotificationRepository(session),
             publisher=CompositePublisher(
                 redis_publisher=RedisStreamPublisher(ctx["redis_client"]),
                 webhook_publisher=WebhookPublisher(),

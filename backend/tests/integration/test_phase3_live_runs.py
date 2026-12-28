@@ -438,7 +438,6 @@ async def test_cancel_during_ingest_rolls_back_findings_skips_output_and_preserv
         SqlAlchemyScopeRepository,
         SqlAlchemySourceRepository,
     )
-    from app.services.notification_service import NotificationService
     from app.services.retention_service import ArtifactRetentionService
 
     entered_ingest = asyncio.Event()
@@ -520,7 +519,7 @@ async def test_cancel_during_ingest_rolls_back_findings_skips_output_and_preserv
                     retention=ArtifactRetentionService(
                         session, SqlAlchemyArtifactRepository(session), Path(settings.artifact_dir), cipher=app.state.cipher
                     ),
-                    notifications=NotificationService(session, SqlAlchemyNotificationRepository(session)),
+                    notifications=SqlAlchemyNotificationRepository(session),
                     publisher=_SpyPublisher(),
                     cipher=app.state.cipher,
                     hibp=_PausingHibp(),

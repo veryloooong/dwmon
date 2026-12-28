@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
-import { apiClient, setStoredToken } from "../../src/api/client"
+import { setStoredToken } from "../../src/api/client"
 import { AuthProvider, useAuth } from "../../src/auth/AuthContext"
 
 function Harness() {
@@ -33,11 +33,11 @@ describe("AuthProvider logout", () => {
           { status: 200, headers: { "Content-Type": "application/json" } },
         )
       }
+      if (url.endsWith("/auth/logout")) {
+        return new Response(null, { status: 204 })
+      }
       return new Response(null, { status: 404 })
     })
-    vi.spyOn(apiClient, "POST").mockResolvedValue({
-      response: new Response(null, { status: 204 }),
-    } as never)
 
     const queryClient = new QueryClient()
     queryClient.setQueryData(["assistant", "settings"], {

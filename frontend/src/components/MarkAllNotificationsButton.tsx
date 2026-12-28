@@ -1,7 +1,7 @@
 import { Button, Stack, Text } from "@mantine/core"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 
-import { apiClient } from "../api/client"
+import { apiFetch } from "../api/client"
 import { useAuth } from "../auth/AuthContext"
 
 export function MarkAllNotificationsButton({ unreadCount }: { unreadCount: number }) {
@@ -10,8 +10,9 @@ export function MarkAllNotificationsButton({ unreadCount }: { unreadCount: numbe
   const markAll = useMutation({
     mutationFn: async () => {
       while (true) {
-        const { response, data } = await apiClient.PATCH("/api/v1/notifications/read-all")
-        if (!response.ok) throw new Error("Could not mark alerts as read")
+        const data = await apiFetch<{ marked: number; has_more: boolean }>("/notifications/read-all", {
+          method: "PATCH",
+        })
         if (!data?.has_more) return
       }
     },

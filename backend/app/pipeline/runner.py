@@ -51,6 +51,7 @@ from app.publishers.sinks import EventPublisher
 from app.repositories.protocols import (
     AccountRepository,
     FindingRepository,
+    NotificationRepository,
     RunLogRepository,
     RunRepository,
     ScopeRepository,
@@ -59,7 +60,6 @@ from app.repositories.protocols import (
 )
 from app.security.crypto import PasswordCipher
 from app.services.hibp_service import HibpEnrichmentService
-from app.services.notification_service import NotificationService
 from app.services.retention_service import ArtifactRetentionService
 from app.services.run_log_failures import safe_failure
 
@@ -130,7 +130,7 @@ class PipelineRunner:
         findings: FindingRepository,
         scope_repo: ScopeRepository,
         retention: ArtifactRetentionService,
-        notifications: NotificationService,
+        notifications: NotificationRepository,
         publisher: EventPublisher,
         cipher: PasswordCipher,
         hibp: EnricherPlugin,

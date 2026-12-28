@@ -128,6 +128,14 @@ class ArtifactRepository(Protocol):
 
 class NotificationRepository(Protocol):
     async def add(self, notification: Notification) -> Notification: ...
+    async def notify(
+        self,
+        level: str,
+        title: str,
+        body: str,
+        run_id: UUID | None = None,
+        finding_id: UUID | None = None,
+    ) -> Notification: ...
     async def list_notifications(
         self, user_id: UUID, unread_only: bool = False, limit: int = 50, offset: int = 0
     ) -> tuple[list[tuple[Notification, bool]], int]: ...

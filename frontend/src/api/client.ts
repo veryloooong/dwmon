@@ -1,7 +1,3 @@
-import createClient from "openapi-fetch"
-
-import type { paths } from "./schema.generated"
-
 const TOKEN_KEY = "dwmon_access_token"
 
 export function getStoredToken(): string | null {
@@ -29,22 +25,6 @@ export function notifyIfUnauthorized(status: number, path?: string): void {
   setStoredToken(null)
   unauthorizedHandler?.()
 }
-
-export const apiClient = createClient<paths>({ baseUrl: "" })
-
-apiClient.use({
-  onRequest({ request }) {
-    const token = getStoredToken()
-    if (token && !request.headers.has("Authorization")) {
-      request.headers.set("Authorization", `Bearer ${token}`)
-    }
-    return request
-  },
-  onResponse({ request, response }) {
-    notifyIfUnauthorized(response.status, request.url)
-    return response
-  },
-})
 
 export class ApiError extends Error {
   status: number

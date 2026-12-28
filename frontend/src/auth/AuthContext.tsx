@@ -1,7 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query"
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react"
 
-import { apiClient, apiFetch, getStoredToken, registerUnauthorizedHandler, setStoredToken } from "../api/client"
+import { ApiError, apiFetch, getStoredToken, registerUnauthorizedHandler, setStoredToken } from "../api/client"
 import type { TokenResponse, UserOut } from "../api/types"
 
 interface AuthContextValue {
@@ -73,11 +73,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const logout = useCallback(async () => {
     const token = getStoredToken()
     if (token) {
-      const { response } = await apiClient.POST("/api/v1/auth/logout", {
-        headers: { Authorization: `Bearer ${token}` },
-        keepalive: true,
-      })
-      if (!response.ok && response.status !== 401) throw new Error("Sign-out failed")
+      try {
+        await apiFetch<void>("/auth/logout", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${token}` },
+          keepalive: true,
+        })
+      } catch (err) {
+        if (!(err instanceof ApiError && err.status === 401)) {
+          throw new Error("Sign-out failed")
+        }
+      }
     }
     if (getStoredToken() === token) {
       setStoredToken(null)

@@ -27,7 +27,6 @@ from app.repositories.sqlalchemy import (
     SqlAlchemySourceRepository,
 )
 from app.security.crypto import FernetPasswordCipher
-from app.services.notification_service import NotificationService
 from app.services.retention_service import ArtifactRetentionService
 
 
@@ -160,7 +159,7 @@ async def test_pipeline_runner_4_stages_exclusions_hibp_and_siem_output(db_sessi
         retention=ArtifactRetentionService(
             db_session, SqlAlchemyArtifactRepository(db_session), tmp_path, cipher=cipher
         ),
-        notifications=NotificationService(db_session, SqlAlchemyNotificationRepository(db_session)),
+        notifications=SqlAlchemyNotificationRepository(db_session),
         publisher=CompositePublisher(redis_publisher=RedisStreamPublisher(fake_redis)),
         cipher=cipher,
         hibp=HibpRangeEnricher(client=hibp_client),
@@ -435,7 +434,7 @@ async def test_pipeline_isolates_webhook_output_failure_and_preserves_findings_a
         retention=ArtifactRetentionService(
             db_session, SqlAlchemyArtifactRepository(db_session), tmp_path / "artifacts", cipher=cipher
         ),
-        notifications=NotificationService(db_session, SqlAlchemyNotificationRepository(db_session)),
+        notifications=SqlAlchemyNotificationRepository(db_session),
         publisher=CompositePublisher(
             redis_publisher=RedisStreamPublisher(fake_redis),
             webhook_publisher=_FailingWebhook(),
@@ -525,7 +524,7 @@ async def test_pipeline_isolates_oversized_fields_and_invalid_exclusion_regex(
         retention=ArtifactRetentionService(
             db_session, SqlAlchemyArtifactRepository(db_session), tmp_path / "artifacts", cipher=cipher
         ),
-        notifications=NotificationService(db_session, SqlAlchemyNotificationRepository(db_session)),
+        notifications=SqlAlchemyNotificationRepository(db_session),
         publisher=CompositePublisher(redis_publisher=None),
         cipher=cipher,
         hibp=_NoopHibp(),
@@ -590,7 +589,7 @@ async def test_pipeline_does_not_advance_checkpoint_when_ingest_error_occurs(
         retention=ArtifactRetentionService(
             db_session, SqlAlchemyArtifactRepository(db_session), tmp_path / "artifacts", cipher=cipher
         ),
-        notifications=NotificationService(db_session, SqlAlchemyNotificationRepository(db_session)),
+        notifications=SqlAlchemyNotificationRepository(db_session),
         publisher=CompositePublisher(redis_publisher=None),
         cipher=cipher,
         hibp=_NoopHibp(),
@@ -662,7 +661,7 @@ async def test_ingest_error_logs_failure_notifies_and_marks_stage_failed(
         retention=ArtifactRetentionService(
             db_session, SqlAlchemyArtifactRepository(db_session), tmp_path / "artifacts", cipher=cipher
         ),
-        notifications=NotificationService(db_session, SqlAlchemyNotificationRepository(db_session)),
+        notifications=SqlAlchemyNotificationRepository(db_session),
         publisher=CompositePublisher(redis_publisher=None),
         cipher=cipher,
         hibp=_NoopHibp(),
@@ -821,7 +820,7 @@ async def test_pipeline_run_does_not_wedge_when_on_run_started_fails(db_session,
         retention=ArtifactRetentionService(
             db_session, SqlAlchemyArtifactRepository(db_session), tmp_path / "artifacts", cipher=cipher
         ),
-        notifications=NotificationService(db_session, SqlAlchemyNotificationRepository(db_session)),
+        notifications=SqlAlchemyNotificationRepository(db_session),
         publisher=CompositePublisher(redis_publisher=None),
         cipher=cipher,
         hibp=_NoopHibp(),
@@ -1149,7 +1148,7 @@ async def test_interrupted_output_rolls_back_findings_and_checkpoint_for_siem_re
             retention=ArtifactRetentionService(
                 session, SqlAlchemyArtifactRepository(session), tmp_path / "artifacts", cipher=cipher
             ),
-            notifications=NotificationService(session, SqlAlchemyNotificationRepository(session)),
+            notifications=SqlAlchemyNotificationRepository(session),
             publisher=pub,
             cipher=cipher,
             hibp=_NoopHibp(),
@@ -1222,7 +1221,7 @@ async def test_interrupted_fetch_preserves_incremental_checkpoint_seen_ids(tmp_p
             retention=ArtifactRetentionService(
                 session, SqlAlchemyArtifactRepository(session), tmp_path / "artifacts", cipher=cipher
             ),
-            notifications=NotificationService(session, SqlAlchemyNotificationRepository(session)),
+            notifications=SqlAlchemyNotificationRepository(session),
             publisher=CompositePublisher(redis_publisher=None),
             cipher=cipher,
             hibp=_NoopHibp(),
@@ -1271,7 +1270,7 @@ async def test_failed_archives_follow_run_retention_and_size_limit(db_session, t
     runner = PipelineRunner(
         db_session, registry, SqlAlchemySourceRepository(db_session), SqlAlchemyRunRepository(db_session),
         SqlAlchemyAccountRepository(db_session), SqlAlchemyFindingRepository(db_session), scopes, service,
-        NotificationService(db_session, SqlAlchemyNotificationRepository(db_session)), CompositePublisher(), cipher,
+        SqlAlchemyNotificationRepository(db_session), CompositePublisher(), cipher,
         HibpRangeEnricher(),
     )
     await runner.run_source(src.id, dry_run=True)
@@ -1318,7 +1317,6 @@ async def test_cancel_during_output_stops_publishing_and_rolls_back(db_session, 
         SqlAlchemySourceRepository,
     )
     from app.security.crypto import FernetPasswordCipher
-    from app.services.notification_service import NotificationService
     from app.services.retention_service import ArtifactRetentionService
 
     src = Source(name="cancel-out-src", kind="fake_cancel_out", enabled=True, config={}, checkpoint={"old": 1})
@@ -1379,7 +1377,7 @@ async def test_cancel_during_output_stops_publishing_and_rolls_back(db_session, 
         SqlAlchemyFindingRepository(db_session),
         scopes,
         ArtifactRetentionService(db_session, SqlAlchemyArtifactRepository(db_session), tmp_path / "store", cipher),
-        NotificationService(db_session, SqlAlchemyNotificationRepository(db_session)),
+        SqlAlchemyNotificationRepository(db_session),
         _CancellingPublisher(),
         cipher,
         _NoopHibp(),
@@ -1592,7 +1590,7 @@ async def test_pipeline_notifies_for_new_company_accounts_only_once_and_skips_p1
         retention=ArtifactRetentionService(
             db_session, SqlAlchemyArtifactRepository(db_session), tmp_path, cipher=cipher
         ),
-        notifications=NotificationService(db_session, SqlAlchemyNotificationRepository(db_session)),
+        notifications=SqlAlchemyNotificationRepository(db_session),
         publisher=CompositePublisher(),
         cipher=cipher,
         hibp=_NoopHibp(),
@@ -1701,7 +1699,7 @@ async def test_pipeline_promotes_account_identity_class_on_higher_ranked_finding
             db_session, SqlAlchemyArtifactRepository(db_session), tmp_path,
             cipher=FernetPasswordCipher(Fernet.generate_key().decode()),
         ),
-        notifications=NotificationService(db_session, SqlAlchemyNotificationRepository(db_session)),
+        notifications=SqlAlchemyNotificationRepository(db_session),
         publisher=CompositePublisher(redis_publisher=None, webhook_publisher=None),
         cipher=FernetPasswordCipher(Fernet.generate_key().decode()),
         hibp=_NoopHibp(),
@@ -1909,7 +1907,7 @@ async def test_output_stage_refreshes_scope_output_settings_mid_run(db_session, 
         retention=ArtifactRetentionService(
             db_session, SqlAlchemyArtifactRepository(db_session), tmp_path / "artifacts", cipher=cipher
         ),
-        notifications=NotificationService(db_session, SqlAlchemyNotificationRepository(db_session)),
+        notifications=SqlAlchemyNotificationRepository(db_session),
         publisher=_RecordingPublisher(),
         cipher=cipher,
         hibp=None,

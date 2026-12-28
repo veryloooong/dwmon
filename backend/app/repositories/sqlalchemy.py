@@ -413,6 +413,25 @@ class SqlAlchemyNotificationRepository:
         await self._s.flush()
         return notification
 
+    async def notify(
+        self,
+        level: str,
+        title: str,
+        body: str,
+        run_id: UUID | None = None,
+        finding_id: UUID | None = None,
+    ) -> Notification:
+        return await self.add(
+            Notification(
+                level=level,
+                title=title,
+                body=body,
+                run_id=run_id,
+                finding_id=finding_id,
+                read=False,
+            )
+        )
+
     @staticmethod
     def _is_read(user_id: UUID) -> Exists:
         return select(NotificationRead.notification_id).where(
