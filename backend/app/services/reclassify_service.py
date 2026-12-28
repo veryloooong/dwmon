@@ -5,12 +5,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db.models import AuditEvent, ScopeRule
 from app.domain.classifiers import classify_identity, classify_severity
 from app.domain.enums import IDENTITY_RANK, SEVERITY_RANK, PasswordStatus, Severity, VerificationStatus
-from app.repositories.protocols import (
-    AccountRepository,
-    ArtifactRepository,
-    AuditRepository,
-    FindingRepository,
-    ScopeRepository,
+from app.repositories.sqlalchemy import (
+    SqlAlchemyAccountRepository,
+    SqlAlchemyArtifactRepository,
+    SqlAlchemyAuditRepository,
+    SqlAlchemyFindingRepository,
+    SqlAlchemyScopeRepository,
 )
 
 
@@ -20,11 +20,11 @@ class ReclassifyService:
     def __init__(
         self,
         session: AsyncSession,
-        scope_repo: ScopeRepository,
-        findings: FindingRepository,
-        accounts: AccountRepository,
-        audit: AuditRepository,
-        artifacts: ArtifactRepository,
+        scope_repo: SqlAlchemyScopeRepository,
+        findings: SqlAlchemyFindingRepository,
+        accounts: SqlAlchemyAccountRepository,
+        audit: SqlAlchemyAuditRepository,
+        artifacts: SqlAlchemyArtifactRepository,
     ) -> None:
         self._session = session
         self._scope = scope_repo

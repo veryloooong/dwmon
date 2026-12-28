@@ -10,7 +10,6 @@ from app.config import Settings
 from app.db.models import User
 from app.domain.enums import Role
 from app.repositories.jwt import SqlAlchemyJwtRepository
-from app.repositories.protocols import JwtRepository
 from app.repositories.sqlalchemy import SqlAlchemyApiKeyRepository, SqlAlchemyUserRepository
 from app.security.auth import JwtTokenProvider, PasswordHasher, TokenClaims
 from app.security.crypto import FernetPasswordCipher
@@ -37,7 +36,7 @@ async def get_session(request: Request) -> AsyncGenerator[AsyncSession, None]:
         yield session
 
 
-def get_jwt_repository(session: AsyncSession = Depends(get_session)) -> JwtRepository:
+def get_jwt_repository(session: AsyncSession = Depends(get_session)) -> SqlAlchemyJwtRepository:
     return SqlAlchemyJwtRepository(session)
 
 

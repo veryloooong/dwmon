@@ -10,7 +10,12 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from app.db.models import AuditEvent
 from app.domain.classifiers import is_third_party, mask_password, password_status
 from app.domain.enums import VerificationStatus
-from app.repositories.protocols import AuditRepository, FindingFilter, FindingRepository, ScopeRepository
+from app.repositories.sqlalchemy import (
+    FindingFilter,
+    SqlAlchemyAuditRepository,
+    SqlAlchemyFindingRepository,
+    SqlAlchemyScopeRepository,
+)
 from app.security.crypto import PasswordCipher
 
 MAX_EXPORT_ROWS = 50_000
@@ -51,10 +56,10 @@ class ExportService:
 
     def __init__(
         self,
-        findings: FindingRepository,
-        scope_repo: ScopeRepository,
+        findings: SqlAlchemyFindingRepository,
+        scope_repo: SqlAlchemyScopeRepository,
         cipher: PasswordCipher,
-        audit: AuditRepository | None = None,
+        audit: SqlAlchemyAuditRepository | None = None,
         max_rows: int = MAX_EXPORT_ROWS,
     ) -> None:
         self._findings = findings

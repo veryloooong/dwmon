@@ -48,15 +48,15 @@ from app.enrichers.hibp import EnricherPlugin
 from app.enrichers.quota import QuotaCircuitOpenError
 from app.publishers.mappers import FindingEventDTO, RunEventDTO
 from app.publishers.sinks import EventPublisher
-from app.repositories.protocols import (
-    AccountRepository,
-    FindingRepository,
-    NotificationRepository,
-    RunLogRepository,
-    RunRepository,
-    ScopeRepository,
-    SourceQuotaRepository,
-    SourceRepository,
+from app.repositories.quota import SqlAlchemySourceQuotaRepository
+from app.repositories.sqlalchemy import (
+    SqlAlchemyAccountRepository,
+    SqlAlchemyFindingRepository,
+    SqlAlchemyNotificationRepository,
+    SqlAlchemyRunLogRepository,
+    SqlAlchemyRunRepository,
+    SqlAlchemyScopeRepository,
+    SqlAlchemySourceRepository,
 )
 from app.security.crypto import PasswordCipher
 from app.services.hibp_service import HibpEnrichmentService
@@ -124,18 +124,18 @@ class PipelineRunner:
         self,
         session: AsyncSession,
         registry: CollectorRegistry,
-        sources: SourceRepository,
-        runs: RunRepository,
-        accounts: AccountRepository,
-        findings: FindingRepository,
-        scope_repo: ScopeRepository,
+        sources: SqlAlchemySourceRepository,
+        runs: SqlAlchemyRunRepository,
+        accounts: SqlAlchemyAccountRepository,
+        findings: SqlAlchemyFindingRepository,
+        scope_repo: SqlAlchemyScopeRepository,
         retention: ArtifactRetentionService,
-        notifications: NotificationRepository,
+        notifications: SqlAlchemyNotificationRepository,
         publisher: EventPublisher,
         cipher: PasswordCipher,
         hibp: EnricherPlugin,
-        run_logs: RunLogRepository | None = None,
-        hibp_quota: SourceQuotaRepository | None = None,
+        run_logs: SqlAlchemyRunLogRepository | None = None,
+        hibp_quota: SqlAlchemySourceQuotaRepository | None = None,
         acquire_run_lock: Callable[[UUID | str], Awaitable[None]] | None = None,
     ) -> None:
         self._session = session

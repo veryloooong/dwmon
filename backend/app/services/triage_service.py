@@ -5,7 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import Account, AuditEvent, Finding
 from app.domain.enums import SEVERITY_RANK, Severity, VerificationStatus
-from app.repositories.protocols import AuditRepository, FindingRepository
+from app.repositories.sqlalchemy import SqlAlchemyAuditRepository, SqlAlchemyFindingRepository
 from app.security.crypto import PasswordCipher
 
 
@@ -15,8 +15,8 @@ class TriageService:
     def __init__(
         self,
         session: AsyncSession,
-        findings: FindingRepository,
-        audit: AuditRepository,
+        findings: SqlAlchemyFindingRepository,
+        audit: SqlAlchemyAuditRepository,
         cipher: PasswordCipher,
     ) -> None:
         self._session = session

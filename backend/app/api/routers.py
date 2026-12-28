@@ -46,8 +46,9 @@ from app.api.schemas import (
 from app.db.models import AuditEvent, Finding, PipelineRun, Source, User
 from app.domain.enums import Role
 from app.enrichers.quota import QuotaGuard
-from app.repositories.protocols import FindingFilter, JwtRepository
+from app.repositories.jwt import SqlAlchemyJwtRepository
 from app.repositories.sqlalchemy import (
+    FindingFilter,
     SqlAlchemyAccountRepository,
     SqlAlchemyApiKeyRepository,
     SqlAlchemyArtifactRepository,
@@ -194,7 +195,7 @@ async def logout(
     request: Request,
     user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_session),
-    jwt_repository: JwtRepository = Depends(get_jwt_repository),
+    jwt_repository: SqlAlchemyJwtRepository = Depends(get_jwt_repository),
 ) -> Response:
     claims = getattr(request.state, "jwt_claims", None)
     if claims is None:

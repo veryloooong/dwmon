@@ -26,7 +26,7 @@ Follow **Test-Driven Development (TDD)** and **SOLID** design strictly across ev
 1. **TDD first:** Write failing unit/integration tests before implementing production logic for domain classifiers, parsers, API routes, pipeline stages, publishers, and UI components.
 2. **SOLID module boundaries (`backend/app/`):**
    - `domain/`: Pure entities, enums, scope/password classifiers, and dedupe-key builders. **Zero** framework, DB, or HTTP imports.
-   - `repositories/`: Abstract `Protocol` interfaces + SQLAlchemy async implementations.
+   - `repositories/`: SQLAlchemy async repositories (concrete classes; use `Protocol` only where multiple implementations exist).
    - `services/`: Single-responsibility use-case services (`IngestService`, `TriageService`, `ReclassifyService`, `ExportService`, `AuthService`, `RetentionService`, `NotificationService`) receiving dependencies via injection.
    - `collectors/`, `enrichers/`, `publishers/`: `Protocol`-based plugin interfaces (`CollectorPlugin`, `EnricherPlugin`, `EventPublisher`, `EventMapper`) with explicit registries so new sources or SIEM schemas can be added without modifying core orchestration.
 3. **Clean schema discipline:**

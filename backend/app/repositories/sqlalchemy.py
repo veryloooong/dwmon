@@ -1,3 +1,4 @@
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
@@ -23,7 +24,23 @@ from app.db.models import (
     User,
 )
 from app.domain.enums import RunStatus
-from app.repositories.protocols import FindingFilter
+
+
+@dataclass(slots=True)
+class FindingFilter:
+    domain: str | None = None
+    username: str | None = None
+    identity_class: str | None = None
+    password_status: str | None = None
+    verification_status: str | None = None
+    severity: str | None = None
+    source_label: str | None = None
+    run_id: UUID | None = None
+    include_deleted: bool = False
+    sort_by: str = "retrieved_at"
+    sort_dir: str = "desc"
+    limit: int = 50
+    offset: int = 0
 
 
 class SqlAlchemyUserRepository:

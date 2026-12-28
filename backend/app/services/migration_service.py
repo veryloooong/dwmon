@@ -19,7 +19,11 @@ from app.domain.classifiers import (
 )
 from app.domain.enums import IDENTITY_RANK, SEVERITY_RANK, VerificationStatus
 from app.domain.legacy_parser import LegacyNoteParser
-from app.repositories.protocols import AccountRepository, FindingRepository, ScopeRepository
+from app.repositories.sqlalchemy import (
+    SqlAlchemyAccountRepository,
+    SqlAlchemyFindingRepository,
+    SqlAlchemyScopeRepository,
+)
 from app.security.crypto import PasswordCipher
 
 
@@ -44,9 +48,9 @@ class MigrationService:
     def __init__(
         self,
         session: AsyncSession,
-        accounts: AccountRepository,
-        findings: FindingRepository,
-        scope_repo: ScopeRepository,
+        accounts: SqlAlchemyAccountRepository,
+        findings: SqlAlchemyFindingRepository,
+        scope_repo: SqlAlchemyScopeRepository,
         cipher: PasswordCipher,
     ) -> None:
         self._session = session

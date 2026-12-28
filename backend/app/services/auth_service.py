@@ -3,7 +3,7 @@ from uuid import UUID, uuid4
 
 from app.db.models import ApiKey, User
 from app.domain.enums import Role
-from app.repositories.protocols import ApiKeyRepository, UserRepository
+from app.repositories.sqlalchemy import SqlAlchemyApiKeyRepository, SqlAlchemyUserRepository
 from app.security.auth import ApiKeyService, JwtTokenProvider, PasswordHasher
 
 ALLOWED_API_KEY_SCOPES = frozenset(
@@ -28,7 +28,7 @@ def _validate_password(password: str) -> None:
         raise ValueError(f"Password must be at least {_MIN_PASSWORD_LENGTH} characters")
 
 
-async def resolve_active_api_key(key: ApiKey | None, users: UserRepository) -> tuple[User, ApiKey] | None:
+async def resolve_active_api_key(key: ApiKey | None, users: SqlAlchemyUserRepository) -> tuple[User, ApiKey] | None:
     if key is None:
         return None
     if key.expires_at is not None:
@@ -46,8 +46,8 @@ class AuthService:
 
     def __init__(
         self,
-        users: UserRepository,
-        api_keys: ApiKeyRepository,
+        users: SqlAlchemyUserRepository,
+        api_keys: SqlAlchemyApiKeyRepository,
         hasher: PasswordHasher,
         jwt_provider: JwtTokenProvider,
     ) -> None:

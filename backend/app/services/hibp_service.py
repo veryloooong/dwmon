@@ -6,7 +6,7 @@ import httpx
 
 from app.enrichers.hibp import EnricherPlugin
 from app.enrichers.quota import QuotaGuard
-from app.repositories.protocols import SourceQuotaRepository
+from app.repositories.quota import SqlAlchemySourceQuotaRepository
 
 
 def _retry_after(value: str | None, now: datetime) -> datetime | None:
@@ -22,7 +22,7 @@ def _retry_after(value: str | None, now: datetime) -> datetime | None:
 
 
 class HibpEnrichmentService:
-    def __init__(self, enricher: EnricherPlugin, quotas: SourceQuotaRepository | None) -> None:
+    def __init__(self, enricher: EnricherPlugin, quotas: SqlAlchemySourceQuotaRepository | None) -> None:
         self._enricher = enricher
         self._quotas = quotas
 

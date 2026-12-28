@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
 from app.db.models import Artifact
-from app.repositories.protocols import ArtifactRepository
+from app.repositories.sqlalchemy import SqlAlchemyArtifactRepository
 from app.security.crypto import FernetPasswordCipher
 
 _ARCHIVE_HEADER = b"dwmon-fernet-chunks-v1\n"
@@ -24,7 +24,7 @@ class ArtifactRetentionService:
     def __init__(
         self,
         session: AsyncSession,
-        artifacts: ArtifactRepository,
+        artifacts: SqlAlchemyArtifactRepository,
         artifact_dir: Path,
         cipher: FernetPasswordCipher | None = None,
     ) -> None:
