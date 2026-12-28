@@ -166,6 +166,58 @@ def test_manual_upload_oathnet_html_parser() -> None:
     assert row.occurred_date.isoformat() == "2026-10-01"
 
 
+def test_manual_upload_oathnet_breach_results_html_parser() -> None:
+    html = """
+    <html><body>
+      <div>
+        <h4>example-breach.invalid</h4>
+        <span aria-label="Known breach date">2013-09-01</span>
+      </div>
+      <div data-breach-results>
+        <div data-log-index="0">
+          <div>Breach</div>
+          <span class="text-muted-foreground font-mono">6a770c2f72c5c1324d94755d8b701649</span>
+          <button aria-label="Copy breach ID 6a770c2f72c5c1324d94755d8b701649"></button>
+          <img alt="example-breach.invalid logo" />
+          <span class="text-[10px] text-muted-foreground font-mono max-w-24">example-breach.invalid</span>
+          <div class="group/field">username|alice@monitored.example</div>
+          <div class="group/field">password|BreachPass99</div>
+          <div class="group/field">email domain|monitored.example</div>
+        </div>
+        <div data-log-index="1">
+          <div>Breach</div>
+          <span class="text-muted-foreground font-mono">1d2dd61ec9ee72fd2085</span>
+          <button aria-label="Copy breach ID 1d2dd61ec9ee72fd2085"></button>
+          <span aria-label="When we first discovered and saved this record">2026-11-06</span>
+          <img alt="news.example.invalid logo" />
+          <div class="group/field">email|alice@monitored.example</div>
+          <div class="group/field">email domain|monitored.example</div>
+        </div>
+      </div>
+    </body></html>
+    """
+    obs = ManualUploadCollector.parse_oathnet_html(html, filename="alice_monitored_example.html")
+    assert len(obs) == 2
+
+    first, second = obs
+    assert first.domain == "example-breach.invalid"
+    assert first.username == "alice@monitored.example"
+    assert first.password == "BreachPass99"
+    assert first.source_label == "OathNet: credential leak"
+    assert first.breach_name == "example-breach.invalid"
+    assert first.external_record_id == "6a770c2f72c5c1324d94755d8b701649"
+    assert first.occurred_date is not None and first.occurred_date.isoformat() == "2013-09-01"
+
+    assert second.domain == "news.example.invalid"
+    assert second.username == "alice@monitored.example"
+    assert second.password == ""
+    assert second.source_label == "OathNet: credential leak"
+    assert second.breach_name == "news.example.invalid"
+    assert second.external_record_id == "1d2dd61ec9ee72fd2085"
+    assert second.occurred_date is None
+    assert second.discovered_at is not None and second.discovered_at.date().isoformat() == "2026-11-06"
+
+
 def test_telegram_catchup_and_caption_password() -> None:
     now = datetime(2026, 12, 2, 12, 0, tzinfo=UTC)
     # Catch-up scans two hours before the last run to cover late arrivals.
