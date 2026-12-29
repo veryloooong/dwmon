@@ -137,6 +137,28 @@ class SoftDeleteRequest(BaseModel):
     reason: str = Field(min_length=1)
 
 
+class ManualFindingItemIn(BaseModel):
+    domain: str = Field(min_length=1, max_length=1024)
+    username: str = Field(min_length=1, max_length=320)
+    password: str = Field(default="", max_length=1024)
+    source_label: str = Field(default="Manual entry", max_length=128)
+    occurred_date: date | None = None
+    source_url: str | None = Field(default=None, max_length=2048)
+    breach_name: str | None = Field(default=None, max_length=255)
+    admin_notes: str | None = Field(default=None, max_length=4000)
+
+
+class ManualFindingsCreateRequest(BaseModel):
+    items: list[ManualFindingItemIn] = Field(min_length=1, max_length=200)
+
+
+class ManualFindingsCreateOut(BaseModel):
+    created_count: int
+    duplicate_count: int
+    rejected_count: int
+    findings: list[FindingOut]
+
+
 class AccountOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: UUID

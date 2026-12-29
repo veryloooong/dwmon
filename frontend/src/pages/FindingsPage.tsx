@@ -17,7 +17,7 @@ import {
   useCombobox,
 } from "@mantine/core"
 import { createColumnHelper, flexRender, getCoreRowModel, useReactTable } from "@tanstack/react-table"
-import { ChevronRight, Download, Upload } from "lucide-react"
+import { ChevronRight, Download, Plus, Upload } from "lucide-react"
 import { useNavigate, useSearchParams } from "react-router-dom"
 
 import { apiFetch, downloadExport } from "../api/client"
@@ -25,6 +25,7 @@ import { SEVERITIES, VERIFICATION_STATUSES } from "../api/enums.generated"
 import type { FindingOut, OverviewStatsOut, Paginated, RevealResponse } from "../api/types"
 import { useAuth } from "../auth/AuthContext"
 import { FindingDrawer } from "../components/FindingDrawer"
+import { ManualFindingModal } from "../components/ManualFindingModal"
 import { OathnetUploadModal } from "../components/OathnetUploadModal"
 import { PaginationBar } from "../components/PaginationBar"
 import { QueryErrorAlert } from "../components/QueryErrorAlert"
@@ -118,6 +119,7 @@ export function FindingsPage() {
   const selectedId = searchParams.get("finding")
 
   const [uploadOpen, setUploadOpen] = useState(false)
+  const [manualAddOpen, setManualAddOpen] = useState(false)
   const [selectedIds, setSelectedIds] = useState<string[]>([])
   const [bulkStatusOpen, setBulkStatusOpen] = useState(false)
   const [bulkStatusValue, setBulkStatusValue] = useState<string>("remediated")
@@ -456,6 +458,9 @@ export function FindingsPage() {
 
         {canTriage && (
           <Group gap="xs">
+            <Button size="xs" variant="default" leftSection={<Plus size={13} />} onClick={() => setManualAddOpen(true)}>
+              Add finding
+            </Button>
             <Button size="xs" variant="default" leftSection={<Upload size={13} />} onClick={() => setUploadOpen(true)}>
               Upload OathNet HTML
             </Button>
@@ -783,6 +788,15 @@ export function FindingsPage() {
           </Group>
         </Stack>
       </Modal>
+
+      <ManualFindingModal
+        opened={manualAddOpen}
+        onClose={() => setManualAddOpen(false)}
+        onCreated={() => {
+          void queryClient.invalidateQueries({ queryKey: ["findings"] })
+          void queryClient.invalidateQueries({ queryKey: ["overview-stats"] })
+        }}
+      />
 
       <OathnetUploadModal
         opened={uploadOpen}

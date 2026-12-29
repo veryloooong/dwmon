@@ -77,6 +77,42 @@
         "title": "AccountOut",
         "type": "object"
       },
+      "ActiveChatView": {
+        "properties": {
+          "active": {
+            "title": "Active",
+            "type": "boolean"
+          },
+          "job_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Job Id"
+          },
+          "message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Message"
+          }
+        },
+        "required": [
+          "active"
+        ],
+        "title": "ActiveChatView",
+        "type": "object"
+      },
       "ApiKeyCreatedOut": {
         "properties": {
           "api_key": {
@@ -392,6 +428,16 @@
       "FetchPolicy": {
         "additionalProperties": false,
         "properties": {
+          "actions": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "title": "Actions",
+            "type": "object"
+          },
           "downloads": {
             "additionalProperties": {
               "items": {
@@ -745,6 +791,137 @@
           "password"
         ],
         "title": "LoginRequest",
+        "type": "object"
+      },
+      "ManualFindingItemIn": {
+        "properties": {
+          "admin_notes": {
+            "anyOf": [
+              {
+                "maxLength": 4000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Admin Notes"
+          },
+          "breach_name": {
+            "anyOf": [
+              {
+                "maxLength": 255,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Breach Name"
+          },
+          "domain": {
+            "maxLength": 1024,
+            "minLength": 1,
+            "title": "Domain",
+            "type": "string"
+          },
+          "occurred_date": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Occurred Date"
+          },
+          "password": {
+            "default": "",
+            "maxLength": 1024,
+            "title": "Password",
+            "type": "string"
+          },
+          "source_label": {
+            "default": "Manual entry",
+            "maxLength": 128,
+            "title": "Source Label",
+            "type": "string"
+          },
+          "source_url": {
+            "anyOf": [
+              {
+                "maxLength": 2048,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Url"
+          },
+          "username": {
+            "maxLength": 320,
+            "minLength": 1,
+            "title": "Username",
+            "type": "string"
+          }
+        },
+        "required": [
+          "domain",
+          "username"
+        ],
+        "title": "ManualFindingItemIn",
+        "type": "object"
+      },
+      "ManualFindingsCreateOut": {
+        "properties": {
+          "created_count": {
+            "title": "Created Count",
+            "type": "integer"
+          },
+          "duplicate_count": {
+            "title": "Duplicate Count",
+            "type": "integer"
+          },
+          "findings": {
+            "items": {
+              "$ref": "#/components/schemas/FindingOut"
+            },
+            "title": "Findings",
+            "type": "array"
+          },
+          "rejected_count": {
+            "title": "Rejected Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "created_count",
+          "duplicate_count",
+          "rejected_count",
+          "findings"
+        ],
+        "title": "ManualFindingsCreateOut",
+        "type": "object"
+      },
+      "ManualFindingsCreateRequest": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ManualFindingItemIn"
+            },
+            "maxItems": 200,
+            "minItems": 1,
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "ManualFindingsCreateRequest",
         "type": "object"
       },
       "NotificationOut": {
@@ -1127,18 +1304,31 @@
         "additionalProperties": false,
         "properties": {
           "api_key": {
-            "format": "password",
-            "maxLength": 1024,
-            "minLength": 1,
-            "title": "Api Key",
-            "type": "string",
-            "writeOnly": true
+            "anyOf": [
+              {
+                "format": "password",
+                "maxLength": 1024,
+                "type": "string",
+                "writeOnly": true
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Api Key"
           },
           "endpoint_url": {
             "description": "Full public HTTPS URL that accepts OpenAI-compatible Chat Completions requests.",
             "maxLength": 529,
             "title": "Endpoint Url",
             "type": "string"
+          },
+          "extra_headers": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Extra Headers",
+            "type": "object"
           },
           "model": {
             "maxLength": 128,
@@ -1149,8 +1339,7 @@
         },
         "required": [
           "endpoint_url",
-          "model",
-          "api_key"
+          "model"
         ],
         "title": "ProviderInput",
         "type": "object"
@@ -1174,6 +1363,13 @@
             "description": "Full Chat Completions URL, or empty if unconfigured.",
             "title": "Endpoint Url",
             "type": "string"
+          },
+          "extra_headers": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Extra Headers",
+            "type": "object"
           },
           "key_configured": {
             "default": false,
@@ -1563,7 +1759,7 @@
           },
           "config": {
             "additionalProperties": true,
-            "description": "telegram_channel accepts api_hash, api_id, archive_passwords, catch_up, channel, download_connections, exclude_filename_keywords, hours, max_catchup_days, max_gb, max_run_minutes, rg_pattern, session_name. web_bs4 accepts base_url, fields, headers, item_selector, pagination, skip_if_regex, source_label. rest_api accepts fields, records_path, url. scripted accepts version_id. manual_upload uses an empty config.",
+            "description": "telegram_channel accepts api_hash, api_id, archive_passwords, catch_up, channel, download_connections, exclude_filename_keywords, hours, lookback_days, max_catchup_days, max_gb, max_run_minutes, rg_pattern, session_name. web_bs4 accepts base_url, fields, headers, item_selector, pagination, skip_if_regex, source_label. rest_api accepts fields, records_path, url. scripted accepts version_id. manual_upload uses an empty config.",
             "title": "Config",
             "type": "object"
           },
@@ -1715,7 +1911,7 @@
                 "type": "null"
               }
             ],
-            "description": "telegram_channel accepts api_hash, api_id, archive_passwords, catch_up, channel, download_connections, exclude_filename_keywords, hours, max_catchup_days, max_gb, max_run_minutes, rg_pattern, session_name. web_bs4 accepts base_url, fields, headers, item_selector, pagination, skip_if_regex, source_label. rest_api accepts fields, records_path, url. scripted accepts version_id. manual_upload uses an empty config.",
+            "description": "telegram_channel accepts api_hash, api_id, archive_passwords, catch_up, channel, download_connections, exclude_filename_keywords, hours, lookback_days, max_catchup_days, max_gb, max_run_minutes, rg_pattern, session_name. web_bs4 accepts base_url, fields, headers, item_selector, pagination, skip_if_regex, source_label. rest_api accepts fields, records_path, url. scripted accepts version_id. manual_upload uses an empty config.",
             "title": "Config"
           },
           "cron_expr": {
@@ -2334,6 +2530,114 @@
           }
         ],
         "summary": "Chat",
+        "tags": [
+          "assistant"
+        ]
+      }
+    },
+    "/api/v1/assistant/chat/active": {
+      "get": {
+        "operationId": "active_chat_api_v1_assistant_chat_active_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActiveChatView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Active Chat",
+        "tags": [
+          "assistant"
+        ]
+      }
+    },
+    "/api/v1/assistant/chat/{job_id}": {
+      "delete": {
+        "operationId": "cancel_chat_api_v1_assistant_chat__job_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Cancel Chat",
+        "tags": [
+          "assistant"
+        ]
+      }
+    },
+    "/api/v1/assistant/chat/{job_id}/stream": {
+      "get": {
+        "operationId": "stream_active_chat_api_v1_assistant_chat__job_id__stream_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Stream Active Chat",
         "tags": [
           "assistant"
         ]
@@ -3037,7 +3341,10 @@
             "HTTPBearer": []
           }
         ],
-        "summary": "Export Csv"
+        "summary": "Export Csv",
+        "tags": [
+          "exports"
+        ]
       }
     },
     "/api/v1/exports/xlsx": {
@@ -3058,7 +3365,10 @@
             "HTTPBearer": []
           }
         ],
-        "summary": "Export Xlsx Full"
+        "summary": "Export Xlsx Full",
+        "tags": [
+          "exports"
+        ]
       }
     },
     "/api/v1/exports/xlsx-redacted": {
@@ -3079,7 +3389,10 @@
             "HTTPBearer": []
           }
         ],
-        "summary": "Export Xlsx Redacted"
+        "summary": "Export Xlsx Redacted",
+        "tags": [
+          "exports"
+        ]
       }
     },
     "/api/v1/findings": {
@@ -3309,6 +3622,49 @@
           }
         ],
         "summary": "List Findings"
+      }
+    },
+    "/api/v1/findings/manual": {
+      "post": {
+        "operationId": "create_manual_findings_api_v1_findings_manual_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ManualFindingsCreateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManualFindingsCreateOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Create Manual Findings"
       }
     },
     "/api/v1/findings/{finding_id}": {
@@ -3639,7 +3995,10 @@
             "HTTPBearer": []
           }
         ],
-        "summary": "List Notifications"
+        "summary": "List Notifications",
+        "tags": [
+          "notifications"
+        ]
       }
     },
     "/api/v1/notifications/read-all": {
@@ -3662,7 +4021,10 @@
             "HTTPBearer": []
           }
         ],
-        "summary": "Mark All Notifications Read"
+        "summary": "Mark All Notifications Read",
+        "tags": [
+          "notifications"
+        ]
       }
     },
     "/api/v1/notifications/{notification_id}/read": {
@@ -3707,7 +4069,10 @@
             "HTTPBearer": []
           }
         ],
-        "summary": "Mark Notification Read"
+        "summary": "Mark Notification Read",
+        "tags": [
+          "notifications"
+        ]
       }
     },
     "/api/v1/overview/stats": {
@@ -3911,6 +4276,17 @@
               "title": "Run Id",
               "type": "string"
             }
+          },
+          {
+            "in": "query",
+            "name": "after_id",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "After Id",
+              "type": "integer"
+            }
           }
         ],
         "responses": {
@@ -4019,7 +4395,10 @@
             "HTTPBearer": []
           }
         ],
-        "summary": "List Script Cookies"
+        "summary": "List Script Cookies",
+        "tags": [
+          "script-cookies"
+        ]
       }
     },
     "/api/v1/script-cookies/{host}": {
@@ -4056,7 +4435,10 @@
             "HTTPBearer": []
           }
         ],
-        "summary": "Delete Script Cookie"
+        "summary": "Delete Script Cookie",
+        "tags": [
+          "script-cookies"
+        ]
       },
       "put": {
         "operationId": "upsert_script_cookie_api_v1_script_cookies__host__put",
@@ -4108,7 +4490,10 @@
             "HTTPBearer": []
           }
         ],
-        "summary": "Upsert Script Cookie"
+        "summary": "Upsert Script Cookie",
+        "tags": [
+          "script-cookies"
+        ]
       }
     },
     "/api/v1/settings": {
@@ -4490,7 +4875,10 @@
             "HTTPBearer": []
           }
         ],
-        "summary": "List Telegram Sessions"
+        "summary": "List Telegram Sessions",
+        "tags": [
+          "telegram-sessions"
+        ]
       }
     },
     "/api/v1/telegram-sessions/login/start": {
@@ -4533,7 +4921,10 @@
             "HTTPBearer": []
           }
         ],
-        "summary": "Start Telegram Session Login"
+        "summary": "Start Telegram Session Login",
+        "tags": [
+          "telegram-sessions"
+        ]
       }
     },
     "/api/v1/telegram-sessions/login/{login_id}": {
@@ -4570,7 +4961,10 @@
             "HTTPBearer": []
           }
         ],
-        "summary": "Cancel Telegram Session Login"
+        "summary": "Cancel Telegram Session Login",
+        "tags": [
+          "telegram-sessions"
+        ]
       }
     },
     "/api/v1/telegram-sessions/login/{login_id}/verify": {
@@ -4624,7 +5018,10 @@
             "HTTPBearer": []
           }
         ],
-        "summary": "Verify Telegram Session Login"
+        "summary": "Verify Telegram Session Login",
+        "tags": [
+          "telegram-sessions"
+        ]
       }
     },
     "/api/v1/telegram-sessions/{name}": {
@@ -4661,7 +5058,10 @@
             "HTTPBearer": []
           }
         ],
-        "summary": "Delete Telegram Session"
+        "summary": "Delete Telegram Session",
+        "tags": [
+          "telegram-sessions"
+        ]
       }
     },
     "/api/v1/uploads/oathnet-html": {

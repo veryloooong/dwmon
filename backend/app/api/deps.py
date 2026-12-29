@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import Settings
 from app.db.models import User
 from app.domain.enums import Role
+from app.enrichers.hibp import EnricherPlugin, HibpRangeEnricher
 from app.repositories.jwt import SqlAlchemyJwtRepository
 from app.repositories.sqlalchemy import SqlAlchemyApiKeyRepository, SqlAlchemyUserRepository
 from app.security.auth import JwtTokenProvider, PasswordHasher, TokenClaims
@@ -24,6 +25,11 @@ def get_app_settings(request: Request) -> Settings:
 
 def get_cipher(request: Request) -> FernetPasswordCipher:
     return request.app.state.cipher
+
+
+def get_hibp_enricher(request: Request) -> EnricherPlugin:
+    enricher = getattr(request.app.state, "hibp_enricher", None)
+    return enricher if enricher is not None else HibpRangeEnricher()
 
 
 def get_jwt_provider(request: Request) -> JwtTokenProvider:

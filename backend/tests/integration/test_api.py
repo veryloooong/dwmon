@@ -269,3 +269,74 @@ async def test_admin_cannot_revoke_another_admins_api_key(api_client, api_app, l
     own_delete = await api_client.delete(f"/api/v1/auth/api-keys/{key_id}", headers=admin2)
     assert own_delete.status_code == 204
 
+
+async def test_manual_findings_create_classifies_encrypts_enriches_and_enforces_rbac(
+    api_client, api_app, login_as
+):
+    class _StubHibp:
+        async def lookup_password(self, plaintext: str) -> int | None:
+            return 33 if plaintext == "ManualSecret99!" else 0
+
+    api_app.state.hibp_enricher = _StubHibp()
+
+    viewer = await login_as("viewer")
+    denied = await api_client.post(
+        "/api/v1/findings/manual",
+        headers=viewer,
+        json={"items": [{"domain": "monitored.example", "username": "x@monitored.example"}]},
+    )
+    assert denied.status_code == 403
+
+    analyst = await login_as("analyst")
+    empty = await api_client.post("/api/v1/findings/manual", headers=analyst, json={"items": []})
+    assert empty.status_code == 422
+
+    resp = await api_client.post(
+        "/api/v1/findings/manual",
+        headers=analyst,
+        json={
+            "items": [
+                {
+                    "domain": "https://portal.monitored.example/login",
+                    "username": "manual.user@monitored.example",
+                    "password": "ManualSecret99!",
+                    "source_label": "OathNet: credential leak",
+                    "occurred_date": "2026-08-01",
+                    "breach_name": "example-breach.invalid",
+                    "admin_notes": "Added from offline note",
+                },
+                {
+                    "domain": "https://portal.monitored.example/login",
+                    "username": "manual.user@monitored.example",
+                    "password": "ManualSecret99!",
+                    "source_label": "OathNet: credential leak",
+                    "occurred_date": "2026-08-01",
+                },
+                {
+                    "domain": "thirdparty.invalid",
+                    "username": "manual.user@monitored.example",
+                    "password": "abc***",
+                },
+            ]
+        },
+    )
+    assert resp.status_code == 201
+    body = resp.json()
+    assert body["created_count"] == 2
+    assert body["duplicate_count"] == 1
+    assert body["rejected_count"] == 0
+    assert len(body["findings"]) == 2
+    assert "ManualSecret99!" not in resp.text
+
+    first = body["findings"][0]
+    assert first["domain"] == "portal.monitored.example"
+    assert first["identity_class"] == "company_email"
+    assert first["password_status"] == "leaked"
+    assert first["severity"] == "p1_candidate"
+    assert first["hibp_pwned_count"] == 33
+    assert first["admin_notes"] == "Added from offline note"
+
+    revealed = await api_client.post(f"/api/v1/findings/{first['id']}/reveal", headers=analyst)
+    assert revealed.status_code == 200
+    assert revealed.json()["password"] == "ManualSecret99!"
+

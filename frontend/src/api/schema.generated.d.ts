@@ -55,6 +55,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/assistant/chat/active": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Active Chat */
+        get: operations["active_chat_api_v1_assistant_chat_active_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/assistant/chat/{job_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Cancel Chat */
+        delete: operations["cancel_chat_api_v1_assistant_chat__job_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/assistant/chat/{job_id}/stream": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Stream Active Chat */
+        get: operations["stream_active_chat_api_v1_assistant_chat__job_id__stream_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/assistant/drafts/dry-run": {
         parameters: {
             query?: never;
@@ -360,6 +411,23 @@ export interface paths {
         get: operations["list_findings_api_v1_findings_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/findings/manual": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Create Manual Findings */
+        post: operations["create_manual_findings_api_v1_findings_manual_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -922,6 +990,15 @@ export interface components {
             /** Username Lower */
             username_lower: string;
         };
+        /** ActiveChatView */
+        ActiveChatView: {
+            /** Active */
+            active: boolean;
+            /** Job Id */
+            job_id?: string | null;
+            /** Message */
+            message?: string | null;
+        };
         /** ApiKeyCreatedOut */
         ApiKeyCreatedOut: {
             /** Api Key */
@@ -1046,6 +1123,10 @@ export interface components {
         };
         /** FetchPolicy */
         FetchPolicy: {
+            /** Actions */
+            actions?: {
+                [key: string]: string[];
+            };
             /** Downloads */
             downloads: {
                 [key: string]: string[];
@@ -1159,6 +1240,47 @@ export interface components {
             password: string;
             /** Username */
             username: string;
+        };
+        /** ManualFindingItemIn */
+        ManualFindingItemIn: {
+            /** Admin Notes */
+            admin_notes?: string | null;
+            /** Breach Name */
+            breach_name?: string | null;
+            /** Domain */
+            domain: string;
+            /** Occurred Date */
+            occurred_date?: string | null;
+            /**
+             * Password
+             * @default
+             */
+            password: string;
+            /**
+             * Source Label
+             * @default Manual entry
+             */
+            source_label: string;
+            /** Source Url */
+            source_url?: string | null;
+            /** Username */
+            username: string;
+        };
+        /** ManualFindingsCreateOut */
+        ManualFindingsCreateOut: {
+            /** Created Count */
+            created_count: number;
+            /** Duplicate Count */
+            duplicate_count: number;
+            /** Findings */
+            findings: components["schemas"]["FindingOut"][];
+            /** Rejected Count */
+            rejected_count: number;
+        };
+        /** ManualFindingsCreateRequest */
+        ManualFindingsCreateRequest: {
+            /** Items */
+            items: components["schemas"]["ManualFindingItemIn"][];
         };
         /** NotificationOut */
         NotificationOut: {
@@ -1305,10 +1427,7 @@ export interface components {
         };
         /** ProviderInput */
         ProviderInput: {
-            /**
-             * Api Key
-             * Format: password
-             */
+            /** Api Key */
             api_key?: string | null;
             /**
              * Endpoint Url
@@ -1494,7 +1613,7 @@ export interface components {
             catch_up: boolean;
             /**
              * Config
-             * @description telegram_channel accepts api_hash, api_id, archive_passwords, catch_up, channel, download_connections, exclude_filename_keywords, hours, max_catchup_days, max_gb, max_run_minutes, rg_pattern, session_name. web_bs4 accepts base_url, fields, headers, item_selector, pagination, skip_if_regex, source_label. rest_api accepts fields, records_path, url. scripted accepts version_id. manual_upload uses an empty config.
+             * @description telegram_channel accepts api_hash, api_id, archive_passwords, catch_up, channel, download_connections, exclude_filename_keywords, hours, lookback_days, max_catchup_days, max_gb, max_run_minutes, rg_pattern, session_name. web_bs4 accepts base_url, fields, headers, item_selector, pagination, skip_if_regex, source_label. rest_api accepts fields, records_path, url. scripted accepts version_id. manual_upload uses an empty config.
              */
             config?: {
                 [key: string]: unknown;
@@ -1563,7 +1682,7 @@ export interface components {
             catch_up?: boolean | null;
             /**
              * Config
-             * @description telegram_channel accepts api_hash, api_id, archive_passwords, catch_up, channel, download_connections, exclude_filename_keywords, hours, max_catchup_days, max_gb, max_run_minutes, rg_pattern, session_name. web_bs4 accepts base_url, fields, headers, item_selector, pagination, skip_if_regex, source_label. rest_api accepts fields, records_path, url. scripted accepts version_id. manual_upload uses an empty config.
+             * @description telegram_channel accepts api_hash, api_id, archive_passwords, catch_up, channel, download_connections, exclude_filename_keywords, hours, lookback_days, max_catchup_days, max_gb, max_run_minutes, rg_pattern, session_name. web_bs4 accepts base_url, fields, headers, item_selector, pagination, skip_if_regex, source_label. rest_api accepts fields, records_path, url. scripted accepts version_id. manual_upload uses an empty config.
              */
             config?: {
                 [key: string]: unknown;
@@ -1803,6 +1922,84 @@ export interface operations {
                 "application/json": components["schemas"]["Question"];
             };
         };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    active_chat_api_v1_assistant_chat_active_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActiveChatView"];
+                };
+            };
+        };
+    };
+    cancel_chat_api_v1_assistant_chat__job_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    stream_active_chat_api_v1_assistant_chat__job_id__stream_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
             200: {
@@ -2435,6 +2632,39 @@ export interface operations {
             };
         };
     };
+    create_manual_findings_api_v1_findings_manual_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ManualFindingsCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ManualFindingsCreateOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_finding_api_v1_findings__finding_id__get: {
         parameters: {
             query?: never;
@@ -2821,7 +3051,9 @@ export interface operations {
     };
     stream_run_logs_api_v1_runs__run_id__logs_get: {
         parameters: {
-            query?: never;
+            query?: {
+                after_id?: number;
+            };
             header?: never;
             path: {
                 run_id: string;

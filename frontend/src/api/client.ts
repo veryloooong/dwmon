@@ -1,3 +1,5 @@
+import type { ManualFindingItemIn, ManualFindingsCreateOut } from "./types"
+
 const TOKEN_KEY = "dwmon_access_token"
 
 export function getStoredToken(): string | null {
@@ -110,6 +112,15 @@ export async function uploadOathnetHtml(file: File): Promise<{ id: string; statu
   const form = new FormData()
   form.append("file", file)
   return apiFetch("/uploads/oathnet-html", { method: "POST", body: form })
+}
+
+export async function createManualFindings(
+  items: ManualFindingItemIn[],
+): Promise<ManualFindingsCreateOut> {
+  return apiFetch("/findings/manual", {
+    method: "POST",
+    body: JSON.stringify({ items }),
+  })
 }
 
 export type RunLogLine = {

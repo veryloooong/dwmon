@@ -11,6 +11,7 @@ from app.api.deps import (
     get_auth_service,
     get_cipher,
     get_current_user,
+    get_hibp_enricher,
     get_jwt_repository,
     get_optional_user,
     get_session,
@@ -29,6 +30,8 @@ from app.api.schemas import (
     FindingOut,
     FindingUpdateRequest,
     LoginRequest,
+    ManualFindingsCreateOut,
+    ManualFindingsCreateRequest,
     OverviewStatsOut,
     PaginatedAccountsOut,
     PaginatedAuditOut,
@@ -45,6 +48,7 @@ from app.api.schemas import (
 )
 from app.db.models import AuditEvent, Finding, PipelineRun, Source, User
 from app.domain.enums import Role
+from app.enrichers.hibp import EnricherPlugin
 from app.enrichers.quota import QuotaGuard
 from app.repositories.jwt import SqlAlchemyJwtRepository
 from app.repositories.sqlalchemy import (
@@ -59,6 +63,7 @@ from app.repositories.sqlalchemy import (
 )
 from app.security.crypto import FernetPasswordCipher
 from app.services.auth_service import AuthService
+from app.services.manual_ingest_service import ManualFindingInput, ManualIngestService
 from app.services.reclassify_service import ReclassifyService
 from app.services.triage_service import TriageService
 
@@ -375,6 +380,47 @@ async def update_user_route(
     )
     await session.commit()
     return UserOut.model_validate(updated)
+
+
+@router.post("/findings/manual", response_model=ManualFindingsCreateOut, status_code=status.HTTP_201_CREATED)
+async def create_manual_findings(
+    body: ManualFindingsCreateRequest,
+    user: User = Depends(require_roles(Role.ADMIN, Role.ANALYST, scope="findings:write")),
+    session: AsyncSession = Depends(get_session),
+    cipher: FernetPasswordCipher = Depends(get_cipher),
+    hibp: EnricherPlugin = Depends(get_hibp_enricher),
+) -> ManualFindingsCreateOut:
+    svc = ManualIngestService(
+        session=session,
+        accounts=SqlAlchemyAccountRepository(session),
+        findings=SqlAlchemyFindingRepository(session),
+        scope_repo=SqlAlchemyScopeRepository(session),
+        audit=SqlAlchemyAuditRepository(session),
+        cipher=cipher,
+        hibp=hibp,
+    )
+    res = await svc.ingest_batch(
+        items=[
+            ManualFindingInput(
+                domain=item.domain,
+                username=item.username,
+                password=item.password,
+                source_label=item.source_label,
+                occurred_date=item.occurred_date,
+                source_url=item.source_url,
+                breach_name=item.breach_name,
+                admin_notes=item.admin_notes,
+            )
+            for item in body.items
+        ],
+        actor=user.username,
+    )
+    return ManualFindingsCreateOut(
+        created_count=res.created_count,
+        duplicate_count=res.duplicate_count,
+        rejected_count=res.rejected_count,
+        findings=[FindingOut.model_validate(f) for f in res.findings],
+    )
 
 
 @router.get("/findings", response_model=PaginatedFindingsOut)
