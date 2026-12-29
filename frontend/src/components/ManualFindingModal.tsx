@@ -2,7 +2,6 @@ import { useMemo, useState } from "react"
 import {
   Alert,
   Button,
-  Checkbox,
   Group,
   Modal,
   PasswordInput,
@@ -110,7 +109,6 @@ export function ManualFindingModal({
   const [occurredDate, setOccurredDate] = useState("")
   const [breachName, setBreachName] = useState("")
   const [adminNotes, setAdminNotes] = useState("")
-  const [keepOpen, setKeepOpen] = useState(false)
 
   const [bulkText, setBulkText] = useState("")
   const [bulkSourceLabel, setBulkSourceLabel] = useState("Manual entry")
@@ -133,7 +131,7 @@ export function ManualFindingModal({
     setAdminNotes("")
   }
 
-  const handleSingleSubmit = async () => {
+  const handleSingleSubmit = async (closeAfter: boolean) => {
     if (!domain.trim() || !username.trim()) return
     setSubmitting(true)
     setError(null)
@@ -152,10 +150,10 @@ export function ManualFindingModal({
       ])
       onCreated()
       resetSingle()
-      if (keepOpen) {
-        setSummary(formatSummary(res))
-      } else {
+      if (closeAfter) {
         onClose()
+      } else {
+        setSummary(formatSummary(res))
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to add finding")
@@ -257,21 +255,24 @@ export function ManualFindingModal({
                 value={adminNotes}
                 onChange={(e) => setAdminNotes(e.currentTarget.value)}
               />
-              <Checkbox
-                label="Add & keep open"
-                checked={keepOpen}
-                onChange={(e) => setKeepOpen(e.currentTarget.checked)}
-              />
               <Group justify="flex-end" mt="xs">
                 <Button variant="default" onClick={onClose}>
                   Cancel
                 </Button>
                 <Button
+                  variant="light"
                   loading={submitting}
                   disabled={!domain.trim() || !username.trim()}
-                  onClick={() => void handleSingleSubmit()}
+                  onClick={() => void handleSingleSubmit(false)}
                 >
-                  Add finding
+                  Save
+                </Button>
+                <Button
+                  loading={submitting}
+                  disabled={!domain.trim() || !username.trim()}
+                  onClick={() => void handleSingleSubmit(true)}
+                >
+                  Save & close
                 </Button>
               </Group>
             </Stack>

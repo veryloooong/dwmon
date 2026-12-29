@@ -75,7 +75,7 @@ describe("parseManualBulkLines", () => {
 })
 
 describe("ManualFindingModal", () => {
-  it("submits a single finding, keeps open when requested, and displays created summary", async () => {
+  it("submits a single finding with Save (keeps open) and Save & close (closes)", async () => {
     const onSubmit = vi.fn().mockResolvedValue({
       created_count: 1,
       duplicate_count: 0,
@@ -91,6 +91,8 @@ describe("ManualFindingModal", () => {
       </MantineProvider>,
     )
 
+    expect(screen.queryByLabelText(/Add & keep open/i)).toBeNull()
+
     fireEvent.change(screen.getByLabelText(/Domain \/ URL/i), {
       target: { value: "https://sso.monitored.example/login" },
     })
@@ -100,8 +102,7 @@ describe("ManualFindingModal", () => {
     fireEvent.change(screen.getByLabelText(/^Password/i), {
       target: { value: "StrongPass99!" },
     })
-    fireEvent.click(screen.getByLabelText(/Add & keep open/i))
-    fireEvent.click(screen.getByRole("button", { name: /Add finding/i }))
+    fireEvent.click(screen.getByRole("button", { name: /^Save$/i }))
 
     await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1))
     expect(onSubmit).toHaveBeenCalledWith([
@@ -115,6 +116,18 @@ describe("ManualFindingModal", () => {
     expect(onCreated).toHaveBeenCalledTimes(1)
     expect(onClose).not.toHaveBeenCalled()
     expect(await screen.findByText(/1 created/i)).toBeTruthy()
+
+    fireEvent.change(screen.getByLabelText(/Domain \/ URL/i), {
+      target: { value: "imgur.com" },
+    })
+    fireEvent.change(screen.getByLabelText(/Username/i), {
+      target: { value: "bob@monitored.example" },
+    })
+    fireEvent.click(screen.getByRole("button", { name: /^Save & close$/i }))
+
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(2))
+    expect(onCreated).toHaveBeenCalledTimes(2)
+    expect(onClose).toHaveBeenCalledTimes(1)
   })
 
   it("parses and submits bulk pasted rows from the Bulk paste tab", async () => {
