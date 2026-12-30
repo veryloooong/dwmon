@@ -5,6 +5,7 @@ import { useAuth } from "./auth/AuthContext"
 import { AppShellLayout } from "./components/AppShellLayout"
 import { AccountDetailPage } from "./pages/AccountDetailPage"
 import { AccountsPage } from "./pages/AccountsPage"
+import { ArtifactsPage } from "./pages/ArtifactsPage"
 import { AuditLogPage } from "./pages/AuditLogPage"
 import { FindingsPage } from "./pages/FindingsPage"
 import { LoginPage } from "./pages/LoginPage"
@@ -79,6 +80,14 @@ export function App() {
         element={
           <ProtectedRoute>
             <RunDetailPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/artifacts"
+        element={
+          <ProtectedRoute>
+            <ArtifactsPage />
           </ProtectedRoute>
         }
       />

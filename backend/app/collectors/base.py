@@ -61,7 +61,7 @@ class CollectionScope:
     exclusion_patterns: tuple[str, ...]
     on_progress: Callable[[str, str], Awaitable[None]] | None = field(default=None, repr=False, compare=False)
     on_checkpoint: Callable[[dict[str, Any]], Awaitable[None]] | None = field(default=None, repr=False, compare=False)
-    on_failed_archive: Callable[[BinaryIO, int, str], Awaitable[bool]] | None = field(
+    on_failed_archive: Callable[..., Awaitable[bool]] | None = field(
         default=None, repr=False, compare=False
     )
 

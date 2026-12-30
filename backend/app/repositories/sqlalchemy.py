@@ -372,6 +372,36 @@ class SqlAlchemyArtifactRepository:
         await self._s.flush()
         return artifact
 
+    async def get_by_id(self, artifact_id: UUID) -> Artifact | None:
+        return await self._s.get(Artifact, artifact_id)
+
+    async def list_paginated(
+        self,
+        *,
+        q: str | None = None,
+        include_purged: bool = True,
+        run_id: UUID | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> tuple[list[Artifact], int]:
+        stmt = select(Artifact)
+        if not include_purged:
+            stmt = stmt.where(Artifact.purged_at.is_(None), Artifact.storage_path.is_not(None))
+        if run_id is not None:
+            stmt = stmt.where(Artifact.run_id == run_id)
+        if q and q.strip():
+            escaped = q.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            stmt = stmt.where(Artifact.filename.ilike(f"%{escaped}%", escape="\\"))
+        total = int((await self._s.scalar(select(func.count()).select_from(stmt.subquery()))) or 0)
+        rows = list(
+            (
+                await self._s.scalars(
+                    stmt.order_by(Artifact.created_at.desc(), Artifact.id.desc()).limit(limit).offset(offset)
+                )
+            ).all()
+        )
+        return rows, total
+
     async def shorten_retention(self, now: datetime, *, ttl_days: int | None, max_bytes: int | None) -> int:
         stmt = select(Artifact).where(Artifact.purged_at.is_(None), Artifact.storage_path.is_not(None))
         if ttl_days is None:

@@ -332,11 +332,17 @@ class PipelineRunner:
 
         failed_retained = 0
 
-        async def _retain_failed_archive(stream: BinaryIO, message_id: int, suffix: str) -> bool:
+        async def _retain_failed_archive(
+            stream: BinaryIO,
+            message_id: int,
+            suffix: str,
+            original_filename: str | None = None,
+        ) -> bool:
             nonlocal failed_retained
             saved = await self._retention.retain_failed_archive(
                 run.id, message_id, suffix, stream,
                 max_mb=rule.artifact_retention_max_mb, ttl_days=rule.artifact_retention_ttl_days,
+                original_filename=original_filename,
             )
             if saved:
                 failed_retained += 1

@@ -827,7 +827,10 @@ class TelegramChannelCollector:
                                 await scope.report(ProgressCode.SKIP_EXTRACT_FAILED, item=item.msg_id, detail=detail)
                                 if retain and original is not None:
                                     try:
-                                        saved = await retain(original, item.msg_id, dest.suffix.lower())
+                                        try:
+                                            saved = await retain(original, item.msg_id, dest.suffix.lower(), item.fname)
+                                        except TypeError:
+                                            saved = await retain(original, item.msg_id, dest.suffix.lower())
                                         code = (
                                             ProgressCode.ARCHIVE_RETAINED
                                             if saved

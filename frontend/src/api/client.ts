@@ -123,6 +123,56 @@ export async function createManualFindings(
   })
 }
 
+async function triggerBlobDownload(resp: Response, fallbackName: string): Promise<void> {
+  if (!resp.ok) {
+    let detail = `${resp.status} ${resp.statusText}`
+    try {
+      const body = (await resp.json()) as { detail?: string }
+      if (body.detail) detail = body.detail
+    } catch {
+      // ignore non-json error body
+    }
+    throw new Error(detail)
+  }
+  const blob = await resp.blob()
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement("a")
+  link.href = url
+  link.download = fallbackName
+  document.body.appendChild(link)
+  link.click()
+  link.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 5000)
+}
+
+export async function downloadArtifact(artifactId: string, filename: string): Promise<void> {
+  const token = getStoredToken()
+  const resp = await fetch(`/api/v1/artifacts/${encodeURIComponent(artifactId)}/download`, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  })
+  await triggerBlobDownload(resp, filename)
+}
+
+export async function downloadArchiveEntry(
+  artifactId: string,
+  memberPath: string,
+  password: string,
+): Promise<void> {
+  const token = getStoredToken()
+  const headers: Record<string, string> = { "Content-Type": "application/json" }
+  if (token) headers.Authorization = `Bearer ${token}`
+  const resp = await fetch(
+    `/api/v1/artifacts/${encodeURIComponent(artifactId)}/archive/download-entry`,
+    {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ member_path: memberPath, password }),
+    },
+  )
+  const base = memberPath.split("/").pop() || "entry.bin"
+  await triggerBlobDownload(resp, base)
+}
+
 export type RunLogLine = {
   id?: number
   level: string

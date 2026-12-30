@@ -28,6 +28,10 @@ export type ScriptCookieOut = Schemas["ScriptCookieOut"]
 export type TelegramSessionOut = Schemas["TelegramSessionOut"]
 export type TelegramLoginStepOut = Schemas["TelegramLoginStepOut"]
 export type AuditEventOut = Schemas["AuditEventOut"]
+export type ArtifactOut = Schemas["ArtifactOut"]
+export type ArchiveEntryOut = Schemas["ArchiveEntryOut"]
+export type ArchiveListOut = Schemas["ArchiveListOut"]
+export type ArtifactPreviewOut = Schemas["ArtifactPreviewOut"]
 
 export interface Paginated<T> {
   items: T[]

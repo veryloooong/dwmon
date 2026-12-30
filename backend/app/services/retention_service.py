@@ -1,6 +1,7 @@
 import asyncio
 import hashlib
 import os
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import BinaryIO
@@ -84,7 +85,15 @@ class ArtifactRetentionService:
             raise
 
     async def retain_failed_archive(
-        self, run_id: UUID, message_id: int, suffix: str, stream: BinaryIO, *, max_mb: int, ttl_days: int
+        self,
+        run_id: UUID,
+        message_id: int,
+        suffix: str,
+        stream: BinaryIO,
+        *,
+        max_mb: int,
+        ttl_days: int,
+        original_filename: str | None = None,
     ) -> bool:
         size = os.fstat(stream.fileno()).st_size
         if size > max_mb * 1024 * 1024:
@@ -110,6 +119,19 @@ class ArtifactRetentionService:
                 remaining -= len(block)
             return digest.hexdigest()
 
+        saved_filename = f"failed-telegram-{message_id}{suffix}"
+        if original_filename:
+            base = Path(original_filename.replace("\\", "/")).name
+            safe = "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in base).strip("._")
+            if safe:
+                prefix = f"failed-telegram-{message_id}_"
+                if suffix and not safe.lower().endswith(suffix.lower()):
+                    safe = f"{safe}{suffix}"
+                if len(prefix) + len(safe) > 255:
+                    keep = max(1, 255 - len(prefix) - len(suffix))
+                    safe = safe[:keep] + suffix
+                saved_filename = f"{prefix}{safe}"
+
         fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         try:
             with os.fdopen(fd, "wb") as output:
@@ -117,7 +139,7 @@ class ArtifactRetentionService:
             await self._artifacts.add(Artifact(
                 id=artifact_id,
                 run_id=run_id,
-                filename=f"failed-telegram-{message_id}{suffix}",
+                filename=saved_filename,
                 size_bytes=size,
                 sha256=digest,
                 storage_path=str(target),
@@ -128,19 +150,39 @@ class ArtifactRetentionService:
             raise
         return True
 
-    def read_retained(self, artifact: Artifact) -> bytes:
+    def iter_decrypted_chunks(self, artifact: Artifact) -> Iterator[bytes]:
         if not artifact.storage_path:
             raise FileNotFoundError("Artifact has no retained storage path")
-        with Path(artifact.storage_path).open("rb") as stored:
+        path = Path(artifact.storage_path)
+        if not path.is_file():
+            raise FileNotFoundError("Artifact file is missing from storage")
+        with path.open("rb") as stored:
             if stored.read(len(_ARCHIVE_HEADER)) != _ARCHIVE_HEADER:
                 stored.seek(0)
-                return self._cipher.decrypt_bytes(stored.read())
-            content = bytearray()
+                yield self._cipher.decrypt_bytes(stored.read())
+                return
+            digest = hashlib.sha256()
+            total = 0
             for token in stored:
-                content.extend(self._cipher.decrypt_bytes(token.rstrip(b"\n")))
-            if len(content) != artifact.size_bytes or hashlib.sha256(content).hexdigest() != artifact.sha256:
+                chunk = self._cipher.decrypt_bytes(token.rstrip(b"\n"))
+                digest.update(chunk)
+                total += len(chunk)
+                yield chunk
+            if total != artifact.size_bytes or digest.hexdigest() != artifact.sha256:
                 raise ValueError("Retained archive integrity check failed")
-            return bytes(content)
+
+    def decrypt_to_path(self, artifact: Artifact, dest: Path) -> None:
+        fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            with os.fdopen(fd, "wb") as out:
+                for chunk in self.iter_decrypted_chunks(artifact):
+                    out.write(chunk)
+        except BaseException:
+            dest.unlink(missing_ok=True)
+            raise
+
+    def read_retained(self, artifact: Artifact) -> bytes:
+        return b"".join(self.iter_decrypted_chunks(artifact))
 
     async def purge_expired(
         self, now: datetime | None = None, *, orphan_grace: timedelta = timedelta(hours=24)

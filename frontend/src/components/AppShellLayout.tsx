@@ -22,6 +22,7 @@ import {
   Bell,
   Database,
   FileSearch,
+  FolderArchive,
   History,
   LayoutDashboard,
   Menu as MenuIcon,
@@ -51,6 +52,7 @@ const NAV_SECTIONS = [
       { label: "Findings", to: "/findings", icon: Shield },
       { label: "Accounts", to: "/accounts", icon: Users },
       { label: "Runs", to: "/runs", icon: Activity },
+      { label: "Artifacts", to: "/artifacts", icon: FolderArchive },
       { label: "Notifications", to: "/notifications", icon: Bell },
     ],
   },
@@ -121,7 +123,9 @@ export function AppShellLayout({ children }: { children: ReactNode }) {
   const visibleNavSections = NAV_SECTIONS.map((section) => ({
     ...section,
     items: section.items.filter(
-      (item) => (item.to !== "/audit" && item.to !== "/users" && item.to !== "/settings") || isAdmin,
+      (item) =>
+        ((item.to !== "/audit" && item.to !== "/users" && item.to !== "/settings") || isAdmin) &&
+        (item.to !== "/artifacts" || canTriage),
     ),
   })).filter((section) => section.items.length > 0)
 

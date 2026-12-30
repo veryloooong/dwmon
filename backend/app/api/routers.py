@@ -7,6 +7,7 @@ from redis.exceptions import RedisError
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.artifacts import artifacts_router
 from app.api.deps import (
     get_auth_service,
     get_cipher,
@@ -746,3 +747,4 @@ async def list_audit_events(
 
 
 router.include_router(exports_router)
+router.include_router(artifacts_router)
