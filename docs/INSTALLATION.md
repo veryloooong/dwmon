@@ -181,13 +181,19 @@ For approved scripted collectors that need a read-only site cookie, add or remov
 
 Connections require a `dwmon_` API key; browser JWTs are rejected. Browser requests must match the request `Host` header, keys are limited to 60 requests per minute, and every tool call writes an `mcp.tool` entry to **Audit log**.
 
-## 8. Legacy CSV migration (optional)
+## 8. CSV import and merging from another instance (optional)
 
-To import a legacy 7-column CSV (`domain,username,password,date,source,validity,notes`), mount or copy the file into `api` and dry-run it first:
+`dwmon migrate-csv` imports any canonical 7-column CSV (`domain,username,password,date,source,validity,notes`) — either a legacy `dark-web-monitoring` dataset or a canonical CSV exported from another `dwmon` instance (**Findings -> Export -> CSV (canonical)** or `GET /api/v1/exports/csv`).
+
+Rows are re-classified against the target instance's `scope_rules`, deduplicated on `(username, password, domain, date, source)`, and re-encrypted with the target instance's own `DWMON_ENCRYPTION_KEY`. Parsed `notes` tokens go into `legacy_metadata`; `admin_notes`, triage history, sources, runs, and retained artifacts are not carried over by CSV import (use a full backup restore in Section 10 if you need everything).
+
+Copy the CSV into a temporary path inside `api`, dry-run first, import, then delete the temporary copy:
 
 ```bash
-docker compose exec api uv run dwmon migrate-csv /path/to/leaked-credentials.csv --dry-run
-docker compose exec api uv run dwmon migrate-csv /path/to/leaked-credentials.csv
+docker compose cp leaked-credentials.csv api:/tmp/leaked-credentials.csv
+docker compose exec api uv run dwmon migrate-csv /tmp/leaked-credentials.csv --dry-run
+docker compose exec api uv run dwmon migrate-csv /tmp/leaked-credentials.csv
+docker compose exec api rm -f /tmp/leaked-credentials.csv
 ```
 
 ## 9. Upgrades and worker rollouts
@@ -211,7 +217,7 @@ Roll out `worker` and `scheduler` once active jobs finish:
 docker compose up -d --build --no-deps worker scheduler
 ```
 
-## 10. Backups
+## 10. Backups and full instance migration
 
 Back up PostgreSQL alongside `.env`. `DWMON_ENCRYPTION_KEY` decrypts stored passwords, provider keys, chat history, and retained artifacts; if you lose it, you cannot recover encrypted fields.
 
@@ -219,6 +225,26 @@ Back up PostgreSQL alongside `.env`. `DWMON_ENCRYPTION_KEY` decrypts stored pass
 docker compose exec -T postgres pg_dump -U dwmon -Fc dwmon > dwmon-backup-$(date -u +%Y%m%d).dump
 chmod 600 dwmon-backup-*.dump
 ```
+
+### Restoring or moving to another host
+
+To clone or restore a full `dwmon` instance (preserving all findings, `admin_notes`, triage history, users, sources, schedules, audit log, and encrypted fields):
+
+1. On the target host, copy the **same `DWMON_ENCRYPTION_KEY`** from the source `.env` into the target `.env` (generate a fresh `DWMON_JWT_SECRET` if you want to invalidate old browser sessions).
+2. Optional runtime state to copy with `chmod 700` on directories and `chmod 600` on files:
+   - `data/artifacts/*.enc` — retained encrypted artifacts (must match `DWMON_ENCRYPTION_KEY`)
+   - `sessions/*.session` — Telethon Telegram sessions
+   - `secrets/readonly-cookies.json` — scripted collector cookies (owned by `10001:10001` for `script-broker`)
+3. Start PostgreSQL alone, restore the dump, run Alembic migrations, then start the full stack:
+
+```bash
+docker compose up -d postgres
+docker compose exec -T postgres pg_restore -U dwmon -d dwmon --clean --if-exists < dwmon-backup-YYYYMMDD.dump
+docker compose up -d
+docker compose exec api uv run alembic upgrade head
+```
+
+If you only need to merge findings into an existing instance that uses a *different* `DWMON_ENCRYPTION_KEY`, use the canonical CSV export + `dwmon migrate-csv` flow in Section 8 instead.
 
 ## Troubleshooting
 
