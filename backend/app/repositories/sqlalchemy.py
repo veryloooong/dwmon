@@ -383,24 +383,31 @@ class SqlAlchemyArtifactRepository:
         run_id: UUID | None = None,
         limit: int = 50,
         offset: int = 0,
-    ) -> tuple[list[Artifact], int]:
-        stmt = select(Artifact)
+    ) -> tuple[list[tuple[Artifact, str | None, str | None]], int]:
+        stmt = (
+            select(Artifact, Source.name, Source.config)
+            .outerjoin(PipelineRun, Artifact.run_id == PipelineRun.id)
+            .outerjoin(Source, PipelineRun.source_id == Source.id)
+        )
         if not include_purged:
             stmt = stmt.where(Artifact.purged_at.is_(None), Artifact.storage_path.is_not(None))
         if run_id is not None:
             stmt = stmt.where(Artifact.run_id == run_id)
         if q and q.strip():
             escaped = q.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-            stmt = stmt.where(Artifact.filename.ilike(f"%{escaped}%", escape="\\"))
+            like = f"%{escaped}%"
+            stmt = stmt.where(Artifact.filename.ilike(like, escape="\\") | Source.name.ilike(like, escape="\\"))
         total = int((await self._s.scalar(select(func.count()).select_from(stmt.subquery()))) or 0)
-        rows = list(
-            (
-                await self._s.scalars(
-                    stmt.order_by(Artifact.created_at.desc(), Artifact.id.desc()).limit(limit).offset(offset)
-                )
-            ).all()
-        )
-        return rows, total
+        raw_rows = (
+            await self._s.execute(
+                stmt.order_by(Artifact.created_at.desc(), Artifact.id.desc()).limit(limit).offset(offset)
+            )
+        ).all()
+        items: list[tuple[Artifact, str | None, str | None]] = []
+        for art, src_name, src_cfg in raw_rows:
+            channel = str(src_cfg.get("channel")) if isinstance(src_cfg, dict) and src_cfg.get("channel") else None
+            items.append((art, src_name, channel))
+        return items, total
 
     async def shorten_retention(self, now: datetime, *, ttl_days: int | None, max_bytes: int | None) -> int:
         stmt = select(Artifact).where(Artifact.purged_at.is_(None), Artifact.storage_path.is_not(None))

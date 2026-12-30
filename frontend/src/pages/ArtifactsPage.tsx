@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react"
 import { useQuery } from "@tanstack/react-query"
 import {
+  ActionIcon,
   Alert,
   Badge,
   Box,
@@ -32,6 +33,7 @@ import {
   FolderOpen,
   Lock,
   Unlock,
+  X,
 } from "lucide-react"
 import { Link, useSearchParams } from "react-router-dom"
 
@@ -60,6 +62,11 @@ function formatBytes(bytes: number): string {
 function isHtmlName(name: string): boolean {
   const low = name.toLowerCase()
   return low.endsWith(".html") || low.endsWith(".htm")
+}
+
+function telegramMsgIdFromFilename(filename: string): string | null {
+  const m = /^failed-telegram-(\d+)/i.exec(filename)
+  return m ? m[1] : null
 }
 
 function extensionsForFilename(name: string) {
@@ -259,21 +266,48 @@ export function ArtifactsPage() {
     [archiveList?.entries],
   )
 
-  const columns = useMemo(
-    () => [
-      col.accessor("filename", {
-        header: "Filename",
-        cell: (info) => (
-          <Group gap={6} wrap="nowrap">
-            {info.row.original.is_archive ? <FileArchive size={13} /> : <FileIcon size={13} />}
-            <span className="dw-mono">{info.getValue()}</span>
-          </Group>
-        ),
+  const columns = useMemo(() => {
+    const filenameCol = col.accessor("filename", {
+      header: "Filename",
+      cell: (info) => {
+        const row = info.row.original
+        const msgId = telegramMsgIdFromFilename(row.filename)
+        return (
+          <Stack gap={1}>
+            <Group gap={6} wrap="nowrap">
+              {row.is_archive ? <FileArchive size={13} style={{ flexShrink: 0 }} /> : <FileIcon size={13} style={{ flexShrink: 0 }} />}
+              <span className="dw-mono" style={{ overflowWrap: "anywhere" }}>{info.getValue()}</span>
+            </Group>
+            {selected && (row.source_name || msgId) && (
+              <Text size="10px" c="dimmed" className="dw-mono">
+                {[row.source_name, row.source_channel, msgId ? `msg #${msgId}` : null].filter(Boolean).join(" · ")}
+              </Text>
+            )}
+          </Stack>
+        )
+      },
+    })
+    const sizeCol = col.accessor("size_bytes", {
+      header: "Size",
+      cell: (info) => <span className="dw-mono">{formatBytes(info.getValue())}</span>,
+    })
+    if (selected) {
+      return [filenameCol, sizeCol]
+    }
+    return [
+      filenameCol,
+      col.accessor("source_name", {
+        header: "Source",
+        cell: (info) => {
+          const row = info.row.original
+          const msgId = telegramMsgIdFromFilename(row.filename)
+          const label = [row.source_name, row.source_channel, msgId ? `msg #${msgId}` : null]
+            .filter(Boolean)
+            .join(" · ")
+          return <span className="dw-mono">{label || "—"}</span>
+        },
       }),
-      col.accessor("size_bytes", {
-        header: "Size",
-        cell: (info) => <span className="dw-mono">{formatBytes(info.getValue())}</span>,
-      }),
+      sizeCol,
       col.accessor("retained", {
         header: "State",
         cell: (info) => (
@@ -305,9 +339,8 @@ export function ArtifactsPage() {
           <span className="dw-mono">{info.getValue().slice(0, 19).replace("T", " ")}</span>
         ),
       }),
-    ],
-    [],
-  )
+    ]
+  }, [selected])
 
   const table = useReactTable({
     data: rows,
@@ -392,106 +425,142 @@ export function ArtifactsPage() {
 
       {isError && <QueryErrorAlert error={error} label="Could not load artifacts" />}
 
-      <Box className="dw-table-wrap">
-        <table className="dw-table">
-          <thead>
-            {table.getHeaderGroups().map((hg) => (
-              <tr key={hg.id}>
-                {hg.headers.map((header) => (
-                  <th key={header.id}>
-                    {flexRender(header.column.columnDef.header, header.getContext())}
-                  </th>
+      <Box
+        data-testid="artifacts-layout"
+        style={
+          selected
+            ? {
+                display: "grid",
+                gridTemplateColumns: "minmax(260px, 360px) 1fr",
+                gap: 12,
+                alignItems: "start",
+              }
+            : undefined
+        }
+      >
+        <Stack gap="xs" style={selected ? { position: "sticky", top: 12 } : undefined}>
+          <Box
+            className="dw-table-wrap"
+            style={selected ? { maxHeight: "calc(100vh - 210px)", overflow: "auto" } : undefined}
+          >
+            <table className="dw-table">
+              <thead>
+                {table.getHeaderGroups().map((hg) => (
+                  <tr key={hg.id}>
+                    {hg.headers.map((header) => (
+                      <th key={header.id}>
+                        {flexRender(header.column.columnDef.header, header.getContext())}
+                      </th>
+                    ))}
+                  </tr>
                 ))}
-              </tr>
-            ))}
-          </thead>
-          <tbody>
-            {table.getRowModel().rows.map((row) => {
-              const active = row.original.id === selectedId
-              return (
-                <tr
-                  key={row.id}
-                  onClick={() => updateParam("artifact", row.original.id)}
-                  style={{
-                    cursor: "pointer",
-                    backgroundColor: active ? "var(--dw-surface-elevated)" : undefined,
-                  }}
-                >
-                  {row.getVisibleCells().map((cell) => (
-                    <td key={cell.id}>{flexRender(cell.column.columnDef.cell, cell.getContext())}</td>
-                  ))}
-                </tr>
-              )
-            })}
-            {!isLoading && !isError && rows.length === 0 && (
-              <tr>
-                <td colSpan={5} style={{ color: "var(--dw-text-muted)" }}>
-                  No artifacts match the current filter.
-                </td>
-              </tr>
-            )}
-          </tbody>
-        </table>
-      </Box>
+              </thead>
+              <tbody>
+                {table.getRowModel().rows.map((row) => {
+                  const active = row.original.id === selectedId
+                  return (
+                    <tr
+                      key={row.id}
+                      onClick={() => updateParam("artifact", row.original.id)}
+                      style={{
+                        cursor: "pointer",
+                        backgroundColor: active ? "var(--dw-surface-elevated)" : undefined,
+                      }}
+                    >
+                      {row.getVisibleCells().map((cell) => (
+                        <td key={cell.id}>{flexRender(cell.column.columnDef.cell, cell.getContext())}</td>
+                      ))}
+                    </tr>
+                  )
+                })}
+                {!isLoading && !isError && rows.length === 0 && (
+                  <tr>
+                    <td colSpan={selected ? 2 : 6} style={{ color: "var(--dw-text-muted)" }}>
+                      No artifacts match the current filter.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </Box>
 
-      {data && data.total > PAGE_LIMIT && (
-        <PaginationBar
-          total={data.total}
-          limit={PAGE_LIMIT}
-          offset={offset}
-          onChange={(nextOffset) => updateParam("offset", nextOffset > 0 ? String(nextOffset) : null)}
-        />
-      )}
+          {data && data.total > PAGE_LIMIT && (
+            <PaginationBar
+              total={data.total}
+              limit={PAGE_LIMIT}
+              offset={offset}
+              onChange={(nextOffset) => updateParam("offset", nextOffset > 0 ? String(nextOffset) : null)}
+            />
+          )}
+        </Stack>
 
-      {selected && (
-        <Box className="dw-panel" p="sm">
-          <Stack gap="sm">
-            <Group justify="space-between" wrap="wrap">
-              <Stack gap={2}>
-                <Group gap="xs">
-                  <Text size="sm" fw={600} className="dw-mono">
-                    {selected.filename}
+        {selected && (
+          <Box className="dw-panel" p="sm" style={{ minWidth: 0 }}>
+            <Stack gap="sm">
+              <Group justify="space-between" wrap="wrap" align="flex-start">
+                <Stack gap={2} style={{ minWidth: 0 }}>
+                  <Group gap="xs" wrap="wrap">
+                    <Text size="sm" fw={600} className="dw-mono" style={{ overflowWrap: "anywhere" }}>
+                      {selected.filename}
+                    </Text>
+                    <Badge size="xs" variant="light" color={selected.is_archive ? "cyan" : "gray"}>
+                      {selected.is_archive ? "Archive" : "File"}
+                    </Badge>
+                  </Group>
+                  <Text size="xs" c="dimmed" className="dw-mono">
+                    {[
+                      formatBytes(selected.size_bytes),
+                      selected.source_name,
+                      selected.source_channel ? `ch:${selected.source_channel}` : null,
+                      telegramMsgIdFromFilename(selected.filename)
+                        ? `msg #${telegramMsgIdFromFilename(selected.filename)}`
+                        : null,
+                      `sha256:${selected.sha256.slice(0, 16)}…`,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
                   </Text>
-                  <Badge size="xs" variant="light" color={selected.is_archive ? "cyan" : "gray"}>
-                    {selected.is_archive ? "Archive" : "File"}
-                  </Badge>
-                </Group>
-                <Text size="xs" c="dimmed" className="dw-mono">
-                  {formatBytes(selected.size_bytes)} · sha256:{selected.sha256.slice(0, 16)}…
-                </Text>
-              </Stack>
+                </Stack>
 
-              <Group gap="xs">
-                {canSandboxHtml && (
-                  <>
+                <Group gap="xs" wrap="nowrap">
+                  {canSandboxHtml && (
+                    <>
+                      <Button
+                        size="xs"
+                        variant={htmlViewMode === "source" ? "light" : "default"}
+                        onClick={() => setHtmlViewMode("source")}
+                      >
+                        Source
+                      </Button>
+                      <Button
+                        size="xs"
+                        variant={htmlViewMode === "sandbox" ? "light" : "default"}
+                        onClick={() => setHtmlViewMode("sandbox")}
+                      >
+                        Sandboxed preview
+                      </Button>
+                    </>
+                  )}
+                  {isAdmin && selected.retained && (
                     <Button
                       size="xs"
-                      variant={htmlViewMode === "source" ? "light" : "default"}
-                      onClick={() => setHtmlViewMode("source")}
+                      variant="default"
+                      leftSection={<Download size={13} />}
+                      onClick={() => void handleDownloadArtifact()}
                     >
-                      Source
+                      Download
                     </Button>
-                    <Button
-                      size="xs"
-                      variant={htmlViewMode === "sandbox" ? "light" : "default"}
-                      onClick={() => setHtmlViewMode("sandbox")}
-                    >
-                      Sandboxed preview
-                    </Button>
-                  </>
-                )}
-                {isAdmin && selected.retained && (
-                  <Button
-                    size="xs"
-                    variant="default"
-                    leftSection={<Download size={13} />}
-                    onClick={() => void handleDownloadArtifact()}
+                  )}
+                  <ActionIcon
+                    variant="subtle"
+                    color="gray"
+                    aria-label="Close viewer"
+                    onClick={() => updateParam("artifact", null)}
                   >
-                    Download
-                  </Button>
-                )}
+                    <X size={15} />
+                  </ActionIcon>
+                </Group>
               </Group>
-            </Group>
 
             {downloadError && (
               <Alert color="red" variant="light" py="xs" role="alert">
@@ -581,7 +650,8 @@ export function ArtifactsPage() {
                       <Tree
                         data={treeData}
                         tree={tree}
-                        renderNode={({ node, expanded, hasChildren, elementProps }) => {
+                        levelOffset={16}
+                        renderNode={({ node, expanded, hasChildren, level, elementProps }) => {
                           const isDir = node.nodeProps?.["data-is-dir"] === "1" || hasChildren
                           const encrypted = node.nodeProps?.["data-encrypted"] === "1"
                           const isSelectedEntry = selectedEntry === node.value
@@ -599,23 +669,26 @@ export function ArtifactsPage() {
                               style={{
                                 ...elementProps.style,
                                 cursor: "pointer",
-                                padding: "2px 4px",
+                                paddingTop: 2,
+                                paddingBottom: 2,
+                                paddingRight: 4,
+                                paddingLeft: (level - 1) * 16 + 4,
                                 borderRadius: 4,
                                 backgroundColor: isSelectedEntry ? "var(--dw-surface-elevated)" : undefined,
                               }}
                             >
                               {isDir ? (
                                 <>
-                                  {expanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-                                  {expanded ? <FolderOpen size={13} /> : <Folder size={13} />}
+                                  {expanded ? <ChevronDown size={12} style={{ flexShrink: 0 }} /> : <ChevronRight size={12} style={{ flexShrink: 0 }} />}
+                                  {expanded ? <FolderOpen size={13} style={{ flexShrink: 0 }} /> : <Folder size={13} style={{ flexShrink: 0 }} />}
                                 </>
                               ) : (
-                                <FileIcon size={13} />
+                                <FileIcon size={13} style={{ flexShrink: 0 }} />
                               )}
                               <Text size="xs" className="dw-mono" truncate>
                                 {node.label}
                               </Text>
-                              {encrypted && !isDir && <Lock size={11} />}
+                              {encrypted && !isDir && <Lock size={11} style={{ flexShrink: 0 }} />}
                             </Group>
                           )
                         }}
@@ -659,6 +732,7 @@ export function ArtifactsPage() {
           </Stack>
         </Box>
       )}
+      </Box>
     </Stack>
   )
 }

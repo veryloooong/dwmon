@@ -1212,6 +1212,10 @@ export interface components {
             sha256: string;
             /** Size Bytes */
             size_bytes: number;
+            /** Source Channel */
+            source_channel?: string | null;
+            /** Source Name */
+            source_name?: string | null;
         };
         /** ArtifactPreviewOut */
         ArtifactPreviewOut: {

@@ -53,7 +53,7 @@ async def test_streaming_decrypt_single_and_chunked_and_tamper_detection(db_sess
     assert saved is True
     rows, total = await repo.list_paginated(limit=10, offset=0)
     assert total == 2
-    chunked = next(r for r in rows if r.filename.startswith("failed-telegram-77"))
+    chunked = next(r for r, _, _ in rows if r.filename.startswith("failed-telegram-77"))
     assert chunked.filename == "failed-telegram-77_stealer_dump__1_.zip"
 
     out_big = tmp_path / "out_big.zip"
@@ -64,7 +64,7 @@ async def test_streaming_decrypt_single_and_chunked_and_tamper_detection(db_sess
     with src.open("rb") as fh:
         await retention.retain_failed_archive(uuid4(), 78, ".rar", fh, max_mb=5, ttl_days=7)
     rows2, _ = await repo.list_paginated(limit=10, offset=0)
-    fallback = next(r for r in rows2 if r.filename.startswith("failed-telegram-78"))
+    fallback = next(r for r, _, _ in rows2 if r.filename.startswith("failed-telegram-78"))
     assert fallback.filename == "failed-telegram-78.rar"
 
 
@@ -100,7 +100,7 @@ async def test_archive_list_and_read_entry_plain_zip(db_session, tmp_path: Path)
     with archive_path.open("rb") as fh:
         await retention.retain_failed_archive(uuid4(), 101, ".zip", fh, max_mb=5, ttl_days=7, original_filename="sample.zip")
     rows, _ = await repo.list_paginated(limit=10, offset=0)
-    art = rows[0]
+    art = rows[0][0]
 
     listed = browser.list_archive(art)
     assert listed.status == "ok"
@@ -131,7 +131,7 @@ async def test_archive_password_protected_7z_encrypted_headers(db_session, tmp_p
     with archive_path.open("rb") as fh:
         await retention.retain_failed_archive(uuid4(), 202, ".7z", fh, max_mb=5, ttl_days=7, original_filename="locked.7z")
     rows, _ = await repo.list_paginated(limit=10, offset=0)
-    art = rows[0]
+    art = rows[0][0]
 
     no_pw = browser.list_archive(art)
     assert no_pw.status == "password_required"

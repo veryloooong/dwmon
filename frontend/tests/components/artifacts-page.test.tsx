@@ -59,6 +59,8 @@ const ARTIFACTS = [
   {
     id: "art-zip",
     run_id: "run-2",
+    source_name: "telegram-hood-hub-3",
+    source_channel: "4356109395",
     filename: "failed-telegram-99_dump.7z",
     sha256: "b".repeat(64),
     size_bytes: 2048,
@@ -127,7 +129,7 @@ describe("ArtifactsPage", () => {
           JSON.stringify({
             status: "ok",
             entries: [
-              { path: "creds.txt", size: 24, is_dir: false, encrypted: true, modified: null },
+              { path: "nested/creds.txt", size: 24, is_dir: false, encrypted: true, modified: null },
             ],
             truncated: false,
           }),
@@ -162,9 +164,10 @@ describe("ArtifactsPage", () => {
       </QueryClientProvider>,
     )
 
-    // Select HTML artifact
+    // Select HTML artifact -> activates side-by-side split layout
     const htmlRow = await screen.findByText("capture.html")
     fireEvent.click(htmlRow)
+    expect(screen.getByTestId("artifacts-layout").style.display).toBe("grid")
 
     expect(await screen.findByTestId("codemirror-viewer")).toBeTruthy()
     expect(screen.getByTestId("codemirror-viewer").textContent).toContain("Safe Preview")
@@ -176,18 +179,28 @@ describe("ArtifactsPage", () => {
     const iframe = await screen.findByTitle("Sandboxed HTML preview")
     expect(iframe.getAttribute("sandbox")).toBe("")
 
-    // Select password-protected archive
+    // Select password-protected archive -> shows source + channel + msg #99
     fireEvent.click(screen.getByText("failed-telegram-99_dump.7z"))
+    expect(await screen.findByText(/telegram-hood-hub-3.*ch:4356109395.*msg #99/i)).toBeTruthy()
     const pwInput = await screen.findByLabelText(/Archive password/i)
     fireEvent.change(pwInput, { target: { value: "ArchivePass99" } })
     fireEvent.click(screen.getByRole("button", { name: /Unlock/i }))
 
     await waitFor(() => expect(archiveListPayloads).toHaveLength(2))
+    // Expand nested folder and verify child entry is indented
+    const folderNode = await screen.findByText("nested")
+    fireEvent.click(folderNode)
     const entryNode = await screen.findByText("creds.txt")
+    const entryContainer = entryNode.closest("[data-value]") as HTMLElement | null
+    expect(entryContainer?.style.paddingLeft).toBe("20px")
     fireEvent.click(entryNode)
 
     await waitFor(() =>
       expect(screen.getByTestId("codemirror-viewer").textContent).toContain("alice@monitored.example"),
     )
+
+    // Close viewer collapses split layout back to full-width table
+    fireEvent.click(screen.getByRole("button", { name: "Close viewer" }))
+    expect(screen.getByTestId("artifacts-layout").style.display).toBe("")
   })
 })

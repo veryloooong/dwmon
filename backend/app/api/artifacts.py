@@ -32,6 +32,8 @@ artifacts_router = APIRouter(tags=["artifacts"])
 class ArtifactOut(BaseModel):
     id: UUID
     run_id: UUID | None
+    source_name: str | None = None
+    source_channel: str | None = None
     filename: str
     sha256: str
     size_bytes: int
@@ -85,11 +87,15 @@ class ArtifactPreviewOut(BaseModel):
     detail: str | None = None
 
 
-def _to_artifact_out(art: Artifact) -> ArtifactOut:
+def _to_artifact_out(
+    art: Artifact, source_name: str | None = None, source_channel: str | None = None
+) -> ArtifactOut:
     retained = art.purged_at is None and bool(art.storage_path) and Path(art.storage_path).is_file()
     return ArtifactOut(
         id=art.id,
         run_id=art.run_id,
+        source_name=source_name,
+        source_channel=source_channel,
         filename=art.filename,
         sha256=art.sha256,
         size_bytes=art.size_bytes,
@@ -141,7 +147,7 @@ async def list_artifacts(
         q=q, include_purged=include_purged, run_id=run_id, limit=limit, offset=offset
     )
     return PaginatedArtifactsOut(
-        items=[_to_artifact_out(row) for row in rows],
+        items=[_to_artifact_out(art, src_name, src_channel) for art, src_name, src_channel in rows],
         total=total,
         limit=limit,
         offset=offset,
