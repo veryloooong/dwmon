@@ -417,6 +417,7 @@ export function ArtifactsPage() {
         </Button>
         <Checkbox
           size="xs"
+          mb={6}
           label="Include purged"
           checked={includePurged}
           onChange={(e) => updateParam("include_purged", e.currentTarget.checked ? null : "false")}
