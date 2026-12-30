@@ -216,3 +216,51 @@ async def test_list_and_delete_sessions_respects_active_flock(tmp_path: Path) ->
     finally:
         fcntl.flock(lock_fd, fcntl.LOCK_UN)
         os.close(lock_fd)
+
+
+async def test_manager_replace_overwrites_existing_session_and_cleans_sidecars(tmp_path: Path) -> None:
+    session_file = tmp_path / "tg.session"
+    session_file.write_bytes(b"stale-revoked-session")
+    wal_file = tmp_path / "tg.session-wal"
+    wal_file.write_bytes(b"stale-wal")
+
+    manager = TelegramSessionManager(
+        tmp_path,
+        api_id=12345,
+        api_hash="synthetic-hash",
+        client_factory=lambda path, aid, ah: _FakeAuthClient(path, aid, ah),
+    )
+
+    started = await manager.start_login(name="tg", phone="+15551234567", replace=True)
+    assert started.status == "code_required"
+
+    finished = await manager.verify_login(started.login_id, code="12345")
+    assert finished.status == "completed"
+    assert finished.replaced is True
+    assert finished.session is not None
+    assert finished.session.name == "tg"
+    assert session_file.read_bytes() == b"sqlite-session-bytes"
+    assert not wal_file.exists()
+    assert stat.S_IMODE(session_file.stat().st_mode) == 0o600
+
+
+async def test_manager_replace_rejects_locked_or_missing_session(tmp_path: Path) -> None:
+    manager = TelegramSessionManager(
+        tmp_path,
+        api_id=12345,
+        api_hash="synthetic-hash",
+        client_factory=lambda path, aid, ah: _FakeAuthClient(path, aid, ah),
+    )
+
+    with pytest.raises(TelegramSessionNotFoundError):
+        await manager.start_login(name="missing", phone="+15551234567", replace=True)
+
+    (tmp_path / "tg.session").write_bytes(b"existing")
+    lock_fd = os.open(tmp_path / "tg.lock", os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with pytest.raises(TelegramSessionConflictError, match="in use"):
+            await manager.start_login(name="tg", phone="+15551234567", replace=True)
+    finally:
+        fcntl.flock(lock_fd, fcntl.LOCK_UN)
+        os.close(lock_fd)

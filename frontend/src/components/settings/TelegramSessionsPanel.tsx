@@ -17,6 +17,7 @@ export function TelegramSessionsPanel() {
   const [modalOpen, setModalOpen] = useState(false)
   const [step, setStep] = useState<"credentials" | "code_required" | "password_required">("credentials")
   const [name, setName] = useState("")
+  const [nameLocked, setNameLocked] = useState(false)
   const [phone, setPhone] = useState("")
   const [loginId, setLoginId] = useState<string | null>(null)
   const [code, setCode] = useState("")
@@ -25,9 +26,10 @@ export function TelegramSessionsPanel() {
   const [formError, setFormError] = useState<string | null>(null)
   const [status, setStatus] = useState<string | null>(null)
 
-  const openModal = () => {
+  const openModal = (existingName = "") => {
     setStep("credentials")
-    setName("")
+    setName(existingName)
+    setNameLocked(Boolean(existingName))
     setPhone("")
     setLoginId(null)
     setCode("")
@@ -41,6 +43,7 @@ export function TelegramSessionsPanel() {
     setModalOpen(false)
     setStep("credentials")
     setName("")
+    setNameLocked(false)
     setPhone("")
     setLoginId(null)
     setCode("")
@@ -63,7 +66,7 @@ export function TelegramSessionsPanel() {
     try {
       const res = await apiFetch<TelegramLoginStepOut>("/telegram-sessions/login/start", {
         method: "POST",
-        body: JSON.stringify({ name: cleanName, phone: cleanPhone }),
+        body: JSON.stringify({ name: cleanName, phone: cleanPhone, replace: nameLocked }),
       })
       setName(cleanName)
       setLoginId(res.login_id)
@@ -98,15 +101,21 @@ export function TelegramSessionsPanel() {
       }
       if (res.status === "completed") {
         const savedName = res.session?.name ?? name
+        const wasRefresh = nameLocked
         setLoginId(null)
         setModalOpen(false)
         setStep("credentials")
         setName("")
+        setNameLocked(false)
         setPhone("")
         setCode("")
         setPassword("")
         await queryClient.invalidateQueries({ queryKey: ["telegram-sessions"] })
-        setStatus(`Added Telegram session "${savedName}" — available to workers immediately.`)
+        setStatus(
+          wasRefresh
+            ? `Refreshed Telegram session "${savedName}" — active on next run.`
+            : `Added Telegram session "${savedName}" — available to workers immediately.`,
+        )
       }
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "Telegram verification failed")
@@ -133,7 +142,7 @@ export function TelegramSessionsPanel() {
           <Text size="sm" fw={600}>
             Telegram Sessions ({tgSessions?.length ?? 0})
           </Text>
-          <Button size="compact-xs" color="cyan" leftSection={<Plus size={12} />} onClick={openModal}>
+          <Button size="compact-xs" color="cyan" leftSection={<Plus size={12} />} onClick={() => openModal()}>
             Add session
           </Button>
         </Group>
@@ -163,16 +172,27 @@ export function TelegramSessionsPanel() {
                   {item.updated_at ? item.updated_at.slice(0, 19).replace("T", " ") : "—"}
                 </td>
                 <td>
-                  <Button
-                    size="compact-xs"
-                    variant="subtle"
-                    color="red"
-                    disabled={item.in_use}
-                    aria-label={`Remove Telegram session ${item.name}`}
-                    onClick={() => void handleDelete(item.name)}
-                  >
-                    Remove
-                  </Button>
+                  <Group gap="xs" wrap="nowrap">
+                    <Button
+                      size="compact-xs"
+                      variant="default"
+                      disabled={item.in_use}
+                      aria-label={`Update Telegram session ${item.name}`}
+                      onClick={() => openModal(item.name)}
+                    >
+                      Update
+                    </Button>
+                    <Button
+                      size="compact-xs"
+                      variant="subtle"
+                      color="red"
+                      disabled={item.in_use}
+                      aria-label={`Remove Telegram session ${item.name}`}
+                      onClick={() => void handleDelete(item.name)}
+                    >
+                      Remove
+                    </Button>
+                  </Group>
                 </td>
               </tr>
             ))}
@@ -188,7 +208,12 @@ export function TelegramSessionsPanel() {
         {isError && <QueryErrorAlert error={error} label="Could not load Telegram sessions" />}
       </Box>
 
-      <Modal opened={modalOpen} onClose={closeModal} title="Add Telegram session" size="md">
+      <Modal
+        opened={modalOpen}
+        onClose={closeModal}
+        title={nameLocked ? `Refresh Telegram session ${name}` : "Add Telegram session"}
+        size="md"
+      >
         <Stack gap="md">
           {step === "credentials" && (
             <>
@@ -197,6 +222,7 @@ export function TelegramSessionsPanel() {
                 description="Lowercase slug (e.g. tg-sim2). Workers can auto-pick from all sessions or pin one per source."
                 placeholder="tg-sim2"
                 className="dw-mono"
+                disabled={nameLocked}
                 value={name}
                 onChange={(e) => setName(e.currentTarget.value)}
               />

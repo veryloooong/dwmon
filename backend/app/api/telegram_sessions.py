@@ -37,6 +37,7 @@ class TelegramLoginStartRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: str = Field(min_length=1, max_length=48)
     phone: str = Field(min_length=8, max_length=32)
+    replace: bool = False
 
 
 class TelegramLoginVerifyRequest(BaseModel):
@@ -79,9 +80,13 @@ async def start_telegram_session_login(
     _user: User = Depends(require_roles(Role.ADMIN, scope="admin")),
 ) -> TelegramLoginStepOut:
     try:
-        res = await _tg_session_manager(request).start_login(name=body.name, phone=body.phone)
+        res = await _tg_session_manager(request).start_login(
+            name=body.name, phone=body.phone, replace=body.replace
+        )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
+    except TelegramSessionNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except TelegramSessionConflictError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except TelegramSessionRateLimitError as exc:
@@ -127,7 +132,7 @@ async def verify_telegram_session_login(
         await SqlAlchemyAuditRepository(session).add(
             AuditEvent(
                 actor=user.username,
-                action="telegram_session.create",
+                action="telegram_session.refresh" if res.replaced else "telegram_session.create",
                 target_type="telegram_session",
                 diff={"name": res.session.name},
             )

@@ -103,6 +103,7 @@ class TelegramLoginStepResult:
     login_id: str
     status: Literal["code_required", "password_required", "completed"]
     session: TelegramSessionSummary | None = None
+    replaced: bool = False
 
 
 @dataclass
@@ -114,6 +115,7 @@ class _PendingLogin:
     temp_stem: Path
     client: Any
     expires_at: float
+    replace: bool = False
     stage: Literal["code_required", "password_required"] = "code_required"
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
@@ -208,13 +210,19 @@ class TelegramSessionManager:
         for item in expired:
             await self._discard_pending(item)
 
-    async def start_login(self, *, name: str, phone: str) -> TelegramLoginStepResult:
+    async def start_login(self, *, name: str, phone: str, replace: bool = False) -> TelegramLoginStepResult:
         await self._prune_expired()
         clean_name = validate_session_name(name)
         clean_phone = validate_phone(phone)
         api_id, api_hash = self._resolved_api_credentials()
 
-        if (self._sessions_dir / f"{clean_name}.session").exists():
+        session_exists = (self._sessions_dir / f"{clean_name}.session").exists()
+        if replace:
+            if not session_exists:
+                raise TelegramSessionNotFoundError(f"Telegram session '{clean_name}' not found")
+            if is_session_locked(self._sessions_dir / f"{clean_name}.lock"):
+                raise TelegramSessionConflictError(f"Telegram session '{clean_name}' is currently in use")
+        elif session_exists:
             raise TelegramSessionConflictError(f"Telegram session '{clean_name}' already exists")
         if any(item.name == clean_name for item in self._pending.values()):
             raise TelegramSessionConflictError(f"Login already in progress for session '{clean_name}'")
@@ -253,6 +261,7 @@ class TelegramSessionManager:
             temp_stem=temp_stem,
             client=client,
             expires_at=time.monotonic() + self._login_ttl_seconds,
+            replace=replace,
             stage="code_required",
         )
         self._pending[login_id] = pending
@@ -339,7 +348,11 @@ class TelegramSessionManager:
         if not temp_session.exists():
             _cleanup_temp_files(pending.temp_stem)
             raise TelegramLoginError("Telegram session file was not written by Telethon")
-        if final_session.exists():
+        if pending.replace:
+            if is_session_locked(self._sessions_dir / f"{pending.name}.lock"):
+                _cleanup_temp_files(pending.temp_stem)
+                raise TelegramSessionConflictError(f"Telegram session '{pending.name}' is currently in use")
+        elif final_session.exists():
             _cleanup_temp_files(pending.temp_stem)
             raise TelegramSessionConflictError(f"Telegram session '{pending.name}' already exists")
 
@@ -347,6 +360,9 @@ class TelegramSessionManager:
             os.chmod(temp_session, 0o600)
             for suffix in _SQLITE_SIDECAR_SUFFIXES:
                 Path(f"{pending.temp_stem}{suffix}").unlink(missing_ok=True)
+            if pending.replace:
+                for suffix in _SQLITE_SIDECAR_SUFFIXES:
+                    Path(f"{self._sessions_dir / pending.name}{suffix}").unlink(missing_ok=True)
             os.replace(temp_session, final_session)
             os.chmod(final_session, 0o600)
         except BaseException:
@@ -354,7 +370,12 @@ class TelegramSessionManager:
             raise
 
         summary = self._summary_for(pending.name, final_session)
-        return TelegramLoginStepResult(login_id=pending.login_id, status="completed", session=summary)
+        return TelegramLoginStepResult(
+            login_id=pending.login_id,
+            status="completed",
+            session=summary,
+            replaced=pending.replace,
+        )
 
     async def cancel_login(self, login_id: str) -> bool:
         pending = self._pending.get(login_id)

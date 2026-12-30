@@ -760,6 +760,37 @@ async def test_admin_telegram_sessions_interactive_login_rbac_and_redaction(api_
     )
     assert bad_src.status_code == 422
 
+    # Refresh existing session via replace=True (missing session returns 404)
+    missing_refresh = await api_client.post(
+        "/api/v1/telegram-sessions/login/start",
+        headers=admin_h,
+        json={"name": "no-such-session", "phone": "+15550001111", "replace": True},
+    )
+    assert missing_refresh.status_code == 404
+
+    refresh1 = await api_client.post(
+        "/api/v1/telegram-sessions/login/start",
+        headers=admin_h,
+        json={"name": "tg-sim2", "phone": "+15550001111", "replace": True},
+    )
+    assert refresh1.status_code == 200
+    refresh_id = refresh1.json()["login_id"]
+    refresh2 = await api_client.post(
+        f"/api/v1/telegram-sessions/login/{refresh_id}/verify",
+        headers=admin_h,
+        json={"code": "54321"},
+    )
+    assert refresh2.status_code == 200
+    assert refresh2.json()["status"] == "password_required"
+    refresh3 = await api_client.post(
+        f"/api/v1/telegram-sessions/login/{refresh_id}/verify",
+        headers=admin_h,
+        json={"password": "Synthetic2faPass!"},
+    )
+    assert refresh3.status_code == 200
+    assert refresh3.json()["status"] == "completed"
+    assert refresh3.json()["session"]["name"] == "tg-sim2"
+
     # Delete session returns 204
     deleted = await api_client.delete("/api/v1/telegram-sessions/tg-sim2", headers=admin_h)
     assert deleted.status_code == 204
@@ -770,7 +801,9 @@ async def test_admin_telegram_sessions_interactive_login_rbac_and_redaction(api_
     assert "54321" not in audit.text
     assert "Synthetic2faPass!" not in audit.text
     tg_actions = [e["action"] for e in audit.json()["items"] if e["target_type"] == "telegram_session"]
-    assert {"telegram_session.create", "telegram_session.delete"}.issubset(set(tg_actions))
+    assert {"telegram_session.create", "telegram_session.refresh", "telegram_session.delete"}.issubset(
+        set(tg_actions)
+    )
 
 
 async def test_admin_can_reset_source_checkpoint_seen_and_full_with_audit(api_app, api_client, login_as):

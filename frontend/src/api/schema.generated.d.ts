@@ -1700,6 +1700,11 @@ export interface components {
             name: string;
             /** Phone */
             phone: string;
+            /**
+             * Replace
+             * @default false
+             */
+            replace: boolean;
         };
         /** TelegramLoginStepOut */
         TelegramLoginStepOut: {

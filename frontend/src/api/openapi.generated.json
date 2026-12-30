@@ -1966,6 +1966,11 @@
             "minLength": 8,
             "title": "Phone",
             "type": "string"
+          },
+          "replace": {
+            "default": false,
+            "title": "Replace",
+            "type": "boolean"
           }
         },
         "required": [
